@@ -7,7 +7,7 @@ use crate::error::{ContainerError, PodbotError};
 /// Run a fallible exec future synchronously without nesting a Tokio runtime.
 /// For example, a current-thread caller uses a scoped thread with its own
 /// runtime.
-pub(super) fn block_on_runtime<F, T>(
+pub(crate) fn block_on_runtime<F, T>(
     runtime: &tokio::runtime::Handle,
     future: F,
 ) -> Result<T, PodbotError>
