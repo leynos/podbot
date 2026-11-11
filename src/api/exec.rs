@@ -10,7 +10,7 @@ use bollard::Docker;
 use serde::{Deserialize, Serialize};
 
 use crate::config::AppConfig;
-use crate::engine::{ContainerExecClient, EngineConnector, SocketResolver};
+use crate::engine::{ContainerExecClient, EngineConnector};
 use crate::error::{ConfigError, PodbotError, Result as PodbotResult};
 
 use super::CommandOutcome;
