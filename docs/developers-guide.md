@@ -89,11 +89,6 @@ decoding. `test_runner_cargo.py` re-exports its parser for existing runner
 callers and retains executable selection and runtime-environment restoration.
 The parser remains a runner-local helper rather than a general Cargo API.
 
-The workflow concurrency suite keeps its discovery and expression queries in
-`tests/workflow_contracts/concurrency_rules.py`, composed with the existing
-strict workflow reader. The test module retains workflow discovery execution
-and every parametrized assertion; these queries remain local to that suite.
-
 Windows has no standard-library binding for Job Objects, so the required
 `ctypes` interop is confined to `scripts/test_runner_windows_process.py`. The
 module remains importable across platforms; `create()` loads Windows libraries
@@ -156,6 +151,28 @@ of the parent build process, including the no-default-features CLI boundary
 test. Doctests remain a separate phase, and empty phases are reported as
 skipped.
 
+`make test` runs the runner twice unless `TEST_FLAGS` narrows the selection.
+The first call (`WARM_FLAGS` in the Makefile) selects only the registered
+trybuild targets the full pass reaches, with the pass's own build flags
+(`RUST_FLAGS`, `BUILD_JOBS` and the features and other options of `TEST_FLAGS`,
+without its target selectors), so the trybuild build trees under
+`target/tests/trybuild` are filled before the full run. Selectors combine as
+the runner combines them: a broad selector (`--all-targets`, `--tests`) reaches
+both harnesses whatever sits beside it; otherwise a named `--test NAME` or
+`--test=NAME` reaches what it names (a name with a glob character, `*`, `?` or
+`[`, may match either harness, so both are warmed; a name that matches neither
+has no warm-up); otherwise a narrow selector (`--doc`, `--lib`, `--bin(s)`,
+`--example(s)`, `--bench(es)`) reaches neither, so the run is once, as asked,
+with no warm-up; a feature-only selection such as `--features internal` reaches
+both. Arguments after a `--` are for the test binary and are never read as
+selectors or forwarded to the warm-up. Each runner call has its own
+`--timeout`, so the cold build of those trees is not charged to the full run's
+deadline. The warm-up is preparation only: if it fails, the full run still
+follows and reports the failure itself, so `--no-fail-fast` keeps its meaning.
+Keep the two calls' flags in step. The UI tests need the provisioned exact MSRV
+toolchain and refuse a workspace rustc wrapper, so unset
+`RUSTC_WORKSPACE_WRAPPER` when running them locally.
+
 The two UI verification consumers, `compile_contract` and `cli_feature_gating`,
 share only the synchronous boundary in
 `tests/test_utils/ui_verification/mod.rs`. This helper owns compiler selection
@@ -170,18 +187,34 @@ construct or consume these types; they must not become general CLI parsers or
 bypass first-error ordering by validating all tokens in advance. Its private
 profile-key predicate belongs only to the same environment boundary; it
 recognizes Cargo's exact profile prefix and backend suffix. Callers register
-fixtures inside its closure, and the helper constructs and drops
-`trybuild::TestCases` before restoring the environment. The private
-fixed-executable constructor, profile-isolation fixture and destructor probe in
+fixtures inside its closure and pass their own
+`concat!(module_path!(), "::name")`; the helper re-executes that test alone in
+a child copy of the test binary, started with `Command::env`, and the child
+constructs and drops `trybuild::TestCases`. The parent's environment is never
+changed. The private fixed-executable constructor and injected-reader builder in
 `scope_tests.rs` serve only the sibling UI scope and boundary contracts; they
 must not resolve tooling or absorb assertions. The private `run_registration`
-composition seam is used by `run_cases` and those lifecycle contracts only; its
-factory, registration callback and explicit destruction must all remain inside
-the selected scope.
+composition seam is used by the child path of `run_cases` and the lifecycle
+contract only; its factory, registration callback and explicit destruction must
+run in that order.
+
+The boundary creates one `mockable::DefaultEnv` reader per synchronous run, and
+passes it by reference to its private routing and flag helpers. Fixed-key reads
+use `Env::raw`, preserving the distinction between a missing variable, a
+Unicode value, and a non-Unicode native value, including its payload; flag
+handling retains its existing named-error behaviour for the last case. The
+private `has_workspace_wrapper` query applies only the policy for
+`RUSTC_WORKSPACE_WRAPPER` and is used by this boundary and its sibling policy
+tests. It is not a general environment adapter. Policy tests inject a mock
+reader instead of changing the process environment. These helpers follow the
+ownership limits for shared test utilities in
+[section 8.2.4](#824-shared-integration-test-utilities). Profile-backend
+rejection still enumerates the process variables, passed in as an iterator; the
+fixed-key reader does not replace that separate requirement.
 
 UI children use the package minimum supported Rust version (MSRV), currently
 1.88, and LLVM, even when the parent harness uses a development nightly. The
-root toolchain file pins the stable `1.99.1` for ordinary setup, including CI,
+root toolchain file pins a dated nightly for ordinary setup, including CI,
 coverage and audit, so the minimum is a separate install: run
 `rustup toolchain install 1.88.0` before running either consumer. The private
 UI boundary converts a two-part `Cargo.toml` MSRV to its minimum patch (`1.88`
@@ -236,8 +269,11 @@ report its normal error. A private selector helper applies that exception only
 within `_unique_selected_targets`; plural category selectors continue to filter
 against enabled features.
 
-The run has one bounded deadline. Set `TEST_TIMEOUT` as a Make variable, or
-`PODBOT_TEST_TIMEOUT` in the environment; the default is 1800 seconds. A
+Each runner call has one bounded deadline, so a `make test` that runs the
+trybuild warm-up first can take up to twice the value, each call against its
+own budget. Set `TEST_TIMEOUT` as a Make variable, or `PODBOT_TEST_TIMEOUT` in
+the environment; the default is 1800 seconds. The cold trybuild build measured
+in this repository's CI is far below it (the warm-up call took about 454 s). A
 timeout exits with status 124. An interrupt exits with 128 plus the signal
 number. Periodic and terminal diagnostics include the command, process ancestry
 and elapsed time, toolchain details, and recognized Cargo cache or target-lock
@@ -302,13 +338,14 @@ steps, rather than acting as a general workflow test helper.
 `.cargo/config.toml` holds the estate's development build defaults, so a bare
 `cargo build` gets them. The `mold` linker is the default on Linux, in a
 Linux-only target table; `mold` must be on `PATH` (CI installs it through
-`install-mold` on `setup-rust`). The repository pins stable `1.99.1`, so the
-parallel `rustc` frontend (`-Zthreads=8`) does not apply: it is a nightly flag.
+`install-mold` on `setup-rust`). The repository pins the dated nightly in
+`rust-toolchain.toml`, so the parallel `rustc` frontend (`-Zthreads=8`) applies
+beside the linker, and `[unstable] embed-metadata = false` is set.
 
 Assigning `RUSTFLAGS` replaces every `rustflags` source in the configuration, so
-`make test` and `make typecheck` add the linker flag through
-`STANDARD_RUSTFLAGS`. Coverage builds take the platform linker. The Whitaker
-route takes no repository development flags.
+`make test` and `make typecheck` add both flags through `STANDARD_RUSTFLAGS`.
+Coverage builds take the platform linker. The Whitaker route takes no
+repository development flags.
 
 `scripts/tests/make_dry_run.py` owns `dry_run_recipe`, the one helper that
 dry-runs a Make gate target (`make --dry-run`) and normalizes its output.
@@ -320,11 +357,17 @@ so the normalization stays in one place.
 
 #### 2.5.1. Cranelift
 
-Exception: Cranelift is not the development-profile backend, because Cranelift
-requires a nightly toolchain and this repository pins the stable `1.99.1`
-(recorded 2026-10-31; no measurement was taken, because a stable toolchain
-cannot select the backend). Revisit if the repository moves to a nightly pin,
-and re-measure the whole suite under Cranelift then.
+Exception: Cranelift is not the development-profile backend. Measured on
+`nightly-2026-11-13` on 2026-11-13, with the whole suite run under Cranelift
+(`make test` with the backend selected through the environment): the `podbot`
+lib test binary aborts with "fatal runtime error: failed to initiate panic,
+error 5, aborting", because a panic under Cranelift cannot unwind. The panic is
+a genuine `resume_unwind` in `src/engine/connection/exec/runtime_helpers.rs`,
+so the suite stops there. The same run showed no build-time benefit that would
+justify the exception's removal (all measures within -7% to +6%, inside noise
+under load). Revisit if Cranelift gains panic unwinding or that helper stops
+unwinding, and re-measure the whole suite then. The release is not affected: no
+release workflow builds this repository.
 
 ### 2.6. Dependabot updates
 
@@ -483,6 +526,22 @@ complete without waiting for it. Bound the child from the parent and fail if
 the selected case is ignored or runs zero tests. Keep this harness private to
 interactive-exec regressions, reusing its mock scaffolding and the existing
 `Env` boundary; do not add a production engine hook, public API, or runner.
+
+In-process integration tests never set that variable. Tests must not change the
+process-wide environment or working directory, because doing so forces the
+runner to serialize them; `clippy.toml` disallows `std::env::set_var`,
+`remove_var`, `set_current_dir` and `temp_env`'s entry points, and a site that
+cannot yet migrate carries a reasoned
+`#[expect(clippy::disallowed_methods, reason = "...")]`. Mocked-daemon tests
+that must not read the harness's stdin call the hidden, `internal`-feature
+`EngineConnector::exec_without_host_stdin` (through
+`exec_with_client_for_tests`), which selects an empty host reader through the
+private exec-session options. Configuration tests inject a `mockable::Env`. The
+UI verification harness runs trybuild in a child copy of the test binary
+started with `Command::env`, because trybuild reads the inherited environment.
+The one remaining sanctioned site is the one-shot `DOCKER_HOST` write in the
+sandbox end-to-end helpers, because `testcontainers` offers no in-process
+alternative.
 
 For screen readers: The following class diagram summarizes the stable exec
 Application Programming Interface (API) request and outcome types, the cached
@@ -1051,7 +1110,7 @@ runtime handles are not part of the semver-stable API surface.
 For the design rationale and full constraint set, see
 [docs/execplans/5-3-1-stabilize-public-library-boundaries.md](execplans/5-3-1-stabilize-public-library-boundaries.md)
 and Architecture Decision Record (ADR) 001
-([adr-001-define-the-stable-public-library-boundary.md](adr-001-define-the-stable-public-library-boundary.md)).
+([adrs/adr-0001-define-the-stable-public-library-boundary.md](adrs/adr-0001-define-the-stable-public-library-boundary.md)).
 
 ### 11.1. Adding a new stable item
 
@@ -1353,6 +1412,17 @@ fn classify_github_api_error(error: octocrab::Error) -> GitHubError {
     // ...
 }
 ```
+
+Cognitive complexity is not gated by Clippy. Clippy's `cognitive_complexity`
+scores code after macro expansion, so it counts branching a macro generated,
+and neither `Cargo.toml` nor `clippy.toml` enables it. Whitaker's experimental
+`macro_aware_cognitive_complexity` gates it at `max_complexity = 9`,
+CodeScene's ceiling. `dylint.toml` opts in with
+`[whitaker] experimental = ["macro_aware_cognitive_complexity"]`. Fix a finding
+by extracting named helpers, never by raising the threshold. A Whitaker suite
+installed before the lint existed (v0.2.12 or earlier) does not register it and
+silently leaves the gate inactive, so rerun `whitaker-installer` to refresh the
+suite after updating a checkout.
 
 ### 15.5. En-GB-oxendict spelling
 
@@ -1920,8 +1990,6 @@ The modules that remain in `tests/workflow_contracts/` are:
 | Module                     | Subject                                                        |
 | -------------------------- | -------------------------------------------------------------- |
 | `workflow_reading.py`      | Strict parsing, trigger forms, push filters and workflow files |
-| `concurrency_rules.py`     | Workflow discovery and concurrency rule queries                |
-| `concurrency_test.py`      | Executing discovery and asserting concurrency behaviour        |
 | `markdown_wiring_*.py`     | The Markdown gates' wiring into CI                             |
 | `gitignore_test.py`        | The ignored coverage file the spelling gate writes             |
 | `workflow_reading_test.py` | The reader, driven on documents this repository lacks          |
@@ -2186,20 +2254,6 @@ repository to carry a token, and the ones here automate pull-request
 housekeeping rather than building, so cancelling one mid-flight is a hazard
 with no minutes to win.
 
-### 21.1. The cancellation contract
-
-`tests/workflow_contracts/concurrency_rules.py` reads `.github/workflows`
-through the existing strict reader and owns workflow discovery and the queries
-used to inspect concurrency settings.
-`tests/workflow_contracts/concurrency_test.py` executes discovery and asserts,
-for every workflow declaring a `pull_request` trigger, that it declares a
-concurrency group, that the group names no per-run expression, that the group
-names something that varies per pull request, and that `cancel-in-progress` is
-exactly the expression above. A further test asserts that discovery still finds
-the workflows it is expected to, so a broken read cannot empty the list and
-turn the rest into a vacuous pass. Run the binding contract with
-`make test-workflow-contracts`.
-
 ## Markdown formatting
 
 Markdown follows the estate's `markdown-formatting-baseline` rule.
@@ -2225,3 +2279,25 @@ Install mdtablefix 0.6.0 or later locally with
 `cargo install --locked mdtablefix@0.6.1`. Install markdownlint-cli2 with
 `bun add --global markdownlint-cli2` or
 `npm install --global markdownlint-cli2`.
+
+## YAML lint
+
+`make lint` runs `make yamllint` and `make actionlint` as prerequisites.
+`make yamllint` runs `yamllint --strict` over every tracked `.yml` and `.yaml`
+file, reading `.yamllint.yml`, which extends the estate base
+`.yamllint-estate.yml` (a verbatim copy of the concordat canon; do not edit
+it). The base ignores Helm chart templates (`**/charts/**/templates/`), so a
+tracked file there is passed to yamllint but not checked, and a local `ignore`
+in `.yamllint.yml` replaces that entry rather than adding to it. Run it from
+the repository root, because yamllint resolves `extends` against the current
+directory. `make actionlint` checks the GitHub Actions workflows, accepting the
+runner labels in `.github/actionlint.yaml`, and runs ShellCheck over their
+`run:` scripts when it is on `PATH`.
+
+Install the tools locally at the versions CI uses:
+`uv tool install yamllint==1.38.0`, and the `actionlint` 1.7.12 and
+`shellcheck` 0.11.0 release binaries (a package manager's builds can differ and
+change what the lint reports). CI installs the same pinned versions with the
+`install-yaml-lint` action of `leynos/shared-actions` before it runs
+`make lint`. The `YAMLLINT` and `ACTIONLINT` variables name the commands when
+they are not on `PATH`.
