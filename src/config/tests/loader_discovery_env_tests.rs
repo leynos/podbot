@@ -3,9 +3,10 @@
 use mockable::MockEnv;
 use ortho_config::EnvSource;
 
+use crate::config::loader::DISCOVERY_ENV_VARS;
 use crate::config::loader::discovery_env;
 
-#[cfg(any(unix, target_os = "redox"))]
+use std::collections::HashMap;
 use std::ffi::OsStr;
 #[cfg(any(unix, target_os = "redox"))]
 use std::sync::Arc;
@@ -25,6 +26,31 @@ fn env_with(values: &[(&str, &str)]) -> MockEnv {
     env.expect_string()
         .returning(move |key| mapped.get(key).cloned());
     env
+}
+
+#[test]
+fn snapshot_forwards_every_discovery_variable() {
+    let values = [
+        ("XDG_CONFIG_HOME", "/xdg-home"),
+        ("XDG_CONFIG_DIRS", "/xdg-dirs"),
+        ("APPDATA", "/appdata"),
+        ("LOCALAPPDATA", "/localappdata"),
+        ("HOME", "/home"),
+        ("USERPROFILE", "/userprofile"),
+    ];
+    let expected: HashMap<&str, &str> = values.into_iter().collect();
+    let source = discovery_env(&env_with(&values));
+
+    for &name in DISCOVERY_ENV_VARS {
+        let value = expected
+            .get(name)
+            .expect("every discovery variable must have a test value");
+        assert_eq!(
+            source.get(name).as_deref(),
+            Some(OsStr::new(value)),
+            "the snapshot must forward {name}"
+        );
+    }
 }
 
 #[cfg(any(unix, target_os = "redox"))]

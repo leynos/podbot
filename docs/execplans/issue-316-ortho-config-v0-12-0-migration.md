@@ -336,6 +336,11 @@ are conservative first estimates.
   46983953220 passed build-test and MSRV on `d50ccf5`, and CodeScene approved
   that head. Gecko is configured for initial PR open only and states that prior
   results apply; the per-head CI dependency audit covers the merge candidate.
+- [x] (2026-12-03 00:20Z) The refreshed pre-merge report found no test that
+  covers every name in `DISCOVERY_ENV_VARS`.
+  `snapshot_forwards_every_discovery_variable` now sets distinct values for all
+  six names and asserts each is forwarded; the discovery unit suite passes 5
+  tests, and `cs check` scores the loader module and its test file at 10.00.
 - [x] `EP-M5` Publish: the full gate set passes, and draft PR #318 is open
   with hosted CI green.
 - [ ] `EP-M5` Merge: complete the remaining assessments, readiness, and formal
@@ -581,12 +586,12 @@ The migration is implemented on branch
 - Local gates passed: check-fmt, lint, markdownlint, both workflow-contract
   suites, nixie, `cargo check --no-default-features`, the no-default-features
   boundary gate, `cargo +1.89.0 check --all-targets --all-features --locked`,
-  and `make audit`. Focused tests cover 12 discovery cases, 4 loader unit
+  and `make audit`. Focused tests cover 12 discovery cases, 5 loader unit
   cases, 16 loader integration cases, and 2 CLI contracts; the serial harnesses
   passed 115 and 109 tests. A clean serialized all-features suite
   (`--all-targets --all-features -- --test-threads=1`) passed 1,091 tests
-  across 44 harness invocations with no failures or skips; the final head's
-  rerun with the portable metadata and unreadable-file guards passed 1,092.
+  across 44 harness invocations with no failures or skips; the portable-fixture
+  head's rerun passed 1,092, and later heads add the discovery-variable guard.
   Default-feature `cargo test --lib --bins` passed 590 tests and
   `cargo test --doc` passed 7 with 2 ignored; a default-feature all-targets
   build is unsupported because the integration tests use feature-gated

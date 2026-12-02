@@ -19,7 +19,7 @@ use ortho_config::MapEnv;
 /// Discovery names filesystem locations through these variables. Snapshotting
 /// only this bounded set keeps an injected load closed over the caller's
 /// values without copying unrelated variables into the discovery source.
-const DISCOVERY_ENV_VARS: &[&str] = &[
+pub(crate) const DISCOVERY_ENV_VARS: &[&str] = &[
     "XDG_CONFIG_HOME",
     "XDG_CONFIG_DIRS",
     "APPDATA",
