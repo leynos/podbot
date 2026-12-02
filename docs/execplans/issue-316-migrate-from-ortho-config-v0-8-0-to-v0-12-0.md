@@ -198,6 +198,13 @@ roughly 50 percent contingency on code and documentation.
   now compares the two candidates an explicit home actually produces; the
   provenance mapping names the nested-environment fragment. All four changed
   files score 10.00 under `cs check`.
+- [x] (2026-12-02 22:35Z) The local CodeRabbit review of `ddafc31` raised
+  three minor findings: the implicit candidate filter used a prefix, and two
+  subprocess calls lacked deadlines. The filter now matches only the two
+  candidates the platform default adds, so a supplied `HOME` beneath `/etc/xdg`
+  survives; a local bounded runner in `tests/bounded_process` drives the CLI
+  boundary and defaults child tests. The plan forbids adding
+  `ortho_config_test_helpers`.
 - [ ] `EP-M5` CodeRabbit assessments, readiness, and merge. The repaired
   candidate needs one more gate pass and the two bound assessment follow-ups.
 
@@ -267,6 +274,14 @@ roughly 50 percent contingency on code and documentation.
   six similar functions in each file. Impact: the cases were consolidated into
   parameterized `rstest` functions and a shared `Locations` fixture, which
   restored a 10.00 score in all four changed files.
+
+- Observation: the upstream v0.11.0 guide recommends
+  `ortho_config_test_helpers::run_with_deadline` for test subprocesses, but
+  this plan forbids a direct dependency on that crate. Evidence: the constraint
+  section and the resolved dependency graph contain no such crate. Impact: a
+  local bounded runner in `tests/bounded_process` supplies the deadline and
+  pipe-draining behaviour without widening the dependency graph. It is shared
+  by the CLI boundary and defaults child tests.
 
 ## Decision log
 
@@ -750,3 +765,7 @@ b19d19d05c644829585e5e78f7972d7d68487ff35501695890ea4fddad5f98da  v0-11-0-migrat
   follow-up commit; the test evidence was consolidated and the provenance
   mapping gained the nested-environment fragment. The files and code budgets
   were revised under D8.
+- 2026-12-02: Third review round. The local CodeRabbit review of `ddafc31`
+  was addressed by matching only the platform's two implicit system candidates
+  and by adding a repository-local bounded subprocess runner, since the plan
+  forbids the upstream helper dependency.
