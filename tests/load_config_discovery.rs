@@ -6,6 +6,8 @@
 
 mod load_config_discovery_helpers;
 
+use std::process::Command;
+
 use crate::load_config_discovery_helpers::{
     env_with, temp_config_tree, temp_dir, temp_subdirectory,
 };
@@ -13,6 +15,9 @@ use camino::Utf8Path;
 use mockable::MockEnv;
 use podbot::config::{ConfigLoadOptions, load_config_with_env};
 use rstest::rstest;
+
+/// Environment marker used to run the defaults case in a child process.
+const DEFAULTS_CHILD_MARKER: &str = "PODBOT_DISCOVERY_DEFAULTS_CHILD";
 
 /// Options that permit automatic discovery with no explicit hint.
 fn discovering() -> ConfigLoadOptions {
@@ -117,8 +122,37 @@ fn selected_directory_is_rejected() {
 }
 
 /// Discovery with no candidate files keeps the built-in defaults.
+///
+/// The builder adds the discovery source's working directory as a project
+/// root, and an unpinned source reports the process working directory. A
+/// `.podbot.toml` in the package root would therefore be discovered. Run the
+/// assertion in a child process whose working directory is an empty temporary
+/// directory, leaving production discovery and this process's directory
+/// untouched.
 #[rstest]
 fn injected_discovery_without_files_uses_defaults() {
+    if std::env::var_os(DEFAULTS_CHILD_MARKER).is_some() {
+        assert_default_discovery();
+        return;
+    }
+
+    let working_dir = temp_dir().expect("temporary working directory should be created");
+    let status = Command::new(std::env::current_exe().expect("test executable should resolve"))
+        .args([
+            "--exact",
+            "injected_discovery_without_files_uses_defaults",
+            "--nocapture",
+        ])
+        .env(DEFAULTS_CHILD_MARKER, "1")
+        .current_dir(working_dir.path())
+        .status()
+        .expect("child defaults test should start");
+
+    assert!(status.success(), "child defaults test should pass");
+}
+
+/// Assert that empty controlled discovery locations yield the built-in defaults.
+fn assert_default_discovery() {
     let xdg_home = temp_dir().expect("temporary XDG home should be created");
     let xdg_dirs = temp_dir().expect("temporary XDG dirs should be created");
     let home = temp_dir().expect("temporary home should be created");
