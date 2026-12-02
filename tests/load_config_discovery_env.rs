@@ -187,6 +187,12 @@ fn injected_environment_without_a_home_does_not_use_the_host() {
     // Pin the process working directory so a project-root `.podbot.toml` in
     // the checkout cannot satisfy discovery and make this assertion flaky.
     let tree = DiscoveryTree::new(None).expect("the temporary discovery tree should be created");
+    // Populate the process HOME with a valid configuration. The injected
+    // environment omits HOME, so reading it would be a host fallback; the
+    // assertion would fail if the closed source ever consulted it.
+    let host = DiscoveryTree::new(None).expect("the host discovery tree should be created");
+    host.write_in_home(".podbot.toml", "image = \"host-home:v1\"\n")
+        .expect("the host configuration should be written");
     let output =
         Command::new(std::env::current_exe().expect("the test binary path should resolve"))
             .args([
@@ -196,6 +202,7 @@ fn injected_environment_without_a_home_does_not_use_the_host() {
             ])
             .current_dir(&tree.root_path)
             .env(ISOLATION_CHILD_MARKER, "1")
+            .env("HOME", host.home.as_str())
             .output()
             .expect("the isolation child should run");
 
@@ -204,6 +211,11 @@ fn injected_environment_without_a_home_does_not_use_the_host() {
         "the isolation child failed: {}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("1 passed"),
+        "the isolation child must run exactly one test: {stdout}"
     );
 }
 
@@ -301,5 +313,87 @@ fn malformed_env_selected_file_is_reported() {
     assert!(
         error.to_string().contains("failed to parse"),
         "the parse failure must remain visible rather than falling back: {error}"
+    );
+}
+
+#[rstest]
+fn malformed_selector_fails_even_with_a_valid_automatic_candidate() {
+    let tree = DiscoveryTree::new(Some("image = \"automatic:v1\"\n"))
+        .expect("the temporary discovery tree should be created");
+    let malformed = tree.path("malformed-selector.toml");
+    tree.write("malformed-selector.toml", "this is not TOML {{{\n")
+        .expect("the malformed selector should be written");
+    let env = env_with(&[
+        ("PODBOT_CONFIG_PATH", malformed.as_str()),
+        ("XDG_CONFIG_HOME", tree.xdg_config_home.as_str()),
+        ("XDG_CONFIG_DIRS", tree.xdg_config_dirs.as_str()),
+        ("HOME", tree.home.as_str()),
+    ]);
+
+    let error = load_config_with_env(&env, &ConfigLoadOptions::default())
+        .expect_err("the malformed explicit selector must fail closed");
+
+    assert!(
+        error.to_string().contains("failed to parse"),
+        "the selected-file failure must not be hidden by automatic discovery: {error}"
+    );
+}
+
+#[cfg(unix)]
+#[rstest]
+fn unreadable_selector_fails_even_with_a_valid_automatic_candidate() {
+    use cap_std::fs::{Permissions, PermissionsExt};
+
+    let tree = DiscoveryTree::new(Some("image = \"automatic:v1\"\n"))
+        .expect("the temporary discovery tree should be created");
+    let unreadable = tree.path("unreadable-selector.toml");
+    tree.write("unreadable-selector.toml", "image = \"secret:v1\"\n")
+        .expect("the unreadable selector should be written");
+    let dir = Dir::open_ambient_dir(&tree.root_path, ambient_authority())
+        .expect("the fixture root should open");
+    dir.set_permissions("unreadable-selector.toml", Permissions::from_mode(0o000))
+        .expect("the selector should be made unreadable");
+    let env = env_with(&[
+        ("PODBOT_CONFIG_PATH", unreadable.as_str()),
+        ("XDG_CONFIG_HOME", tree.xdg_config_home.as_str()),
+        ("XDG_CONFIG_DIRS", tree.xdg_config_dirs.as_str()),
+        ("HOME", tree.home.as_str()),
+    ]);
+
+    let error = load_config_with_env(&env, &ConfigLoadOptions::default())
+        .expect_err("the unreadable explicit selector must fail closed");
+
+    assert!(
+        error.to_string().contains("failed to read"),
+        "the selected-file read failure must not be hidden by automatic discovery: {error}"
+    );
+}
+
+#[cfg(unix)]
+#[rstest]
+fn unsearchable_selector_parent_is_reported() {
+    use cap_std::fs::{Permissions, PermissionsExt};
+
+    let tree = DiscoveryTree::new(None).expect("the temporary discovery tree should be created");
+    let dir = Dir::open_ambient_dir(&tree.root_path, ambient_authority())
+        .expect("the fixture root should open");
+    dir.create_dir("blocked")
+        .expect("the blocked directory should be created");
+    dir.write("blocked/config.toml", "image = \"blocked:v1\"\n")
+        .expect("the blocked selector should be written");
+    let blocked_file = tree.path("blocked").join("config.toml");
+    dir.set_permissions("blocked", Permissions::from_mode(0o000))
+        .expect("the selector parent should be made unsearchable");
+    let env = env_with(&[("PODBOT_CONFIG_PATH", blocked_file.as_str())]);
+
+    let result = load_config_with_env(&env, &ConfigLoadOptions::default());
+
+    dir.set_permissions("blocked", Permissions::from_mode(0o700))
+        .expect("the selector parent permissions should be restored");
+
+    let error = result.expect_err("a metadata failure must fail the load");
+    assert!(
+        error.to_string().contains("failed to inspect"),
+        "the selector metadata failure must remain visible: {error}"
     );
 }

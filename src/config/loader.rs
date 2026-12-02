@@ -51,12 +51,12 @@
 use std::ffi::OsStr;
 use std::sync::Arc;
 
-use camino::Utf8PathBuf;
+use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::ambient_authority;
 use cap_std::fs_utf8::Dir;
 use ortho_config::discovery::ConfigDiscovery;
 use ortho_config::serde_json;
-use ortho_config::{MapEnv, MergeComposer, SharedEnvSource, toml};
+use ortho_config::{EnvSource, MapEnv, MergeComposer, SharedEnvSource, toml};
 
 use crate::config::env_vars::collect_env_vars;
 use crate::config::{AppConfig, ConfigLoadOptions, ConfigOverrides};
@@ -97,21 +97,23 @@ pub(crate) fn discovery_env<E: mockable::Env>(env: &E) -> MapEnv {
         .filter_map(|name| env.string(name).map(|value| (*name, value)))
         .collect();
 
-    if !has_usable_xdg_config_dirs(env) {
+    // Decide from the value already captured in the snapshot, never from a
+    // second read: an environment that changed between reads could otherwise
+    // leave neither a list nor the sentinel, reopening the `/etc/xdg` fallback.
+    let captured_dirs = source.get("XDG_CONFIG_DIRS");
+    if !has_usable_xdg_config_dirs(captured_dirs.as_deref()) {
         source.insert("XDG_CONFIG_DIRS", INJECTED_XDG_CONFIG_DIRS_SENTINEL);
     }
 
     source
 }
 
-/// Returns whether the injected environment names a usable system list.
+/// Returns whether the captured list names at least one usable entry.
 ///
 /// The check mirrors `OrthoConfig`'s split-and-filter rule, so an empty value
 /// or a value such as `":"` counts as no usable list.
-fn has_usable_xdg_config_dirs<E: mockable::Env>(env: &E) -> bool {
-    env.string("XDG_CONFIG_DIRS").is_some_and(|value| {
-        std::env::split_paths(OsStr::new(&value)).any(|path| !path.as_os_str().is_empty())
-    })
+fn has_usable_xdg_config_dirs(list: Option<&OsStr>) -> bool {
+    list.is_some_and(|value| std::env::split_paths(value).any(|path| !path.as_os_str().is_empty()))
 }
 
 /// Load a configuration file and push it to the composer.
@@ -219,7 +221,7 @@ fn load_config_with_discovery_source<E: mockable::Env>(
     composer.push_defaults(defaults);
 
     // Layer 2: Configuration file.
-    let config_path = resolve_config_path(env, options, discovery_source);
+    let config_path = resolve_config_path(env, options, discovery_source)?;
 
     if let Some(ref path) = config_path {
         load_config_file(path, &mut composer)?;
@@ -252,25 +254,49 @@ fn resolve_config_path<E: mockable::Env>(
     env: &E,
     options: &ConfigLoadOptions,
     discovery_source: Option<SharedEnvSource>,
-) -> Option<Utf8PathBuf> {
+) -> Result<Option<Utf8PathBuf>> {
     let Some(hint) = options.config_path_hint.as_ref() else {
-        return env_path(env)
-            .or_else(|| discover_config_path(options.discover_config, discovery_source));
+        if let Some(path) = env_path(env)? {
+            return Ok(Some(path));
+        }
+        return Ok(discover_config_path(
+            options.discover_config,
+            discovery_source,
+        ));
     };
 
-    if hint.exists() {
-        return Some(hint.clone());
+    if path_exists(hint)? {
+        return Ok(Some(hint.clone()));
     }
 
-    discover_config_path(options.discover_config, discovery_source)
+    Ok(discover_config_path(
+        options.discover_config,
+        discovery_source,
+    ))
 }
 
 /// Use `PODBOT_CONFIG_PATH` only when its injected value names an existing path.
 /// For example, `PODBOT_CONFIG_PATH` naming a missing file yields `None`.
-fn env_path<E: mockable::Env>(env: &E) -> Option<Utf8PathBuf> {
-    env.string("PODBOT_CONFIG_PATH").and_then(|raw| {
-        let path = Utf8PathBuf::from(raw);
-        path.exists().then_some(path)
+fn env_path<E: mockable::Env>(env: &E) -> Result<Option<Utf8PathBuf>> {
+    let Some(raw) = env.string("PODBOT_CONFIG_PATH") else {
+        return Ok(None);
+    };
+    let path = Utf8PathBuf::from(raw);
+    Ok(path_exists(&path)?.then_some(path))
+}
+
+/// Check a selected path without treating a metadata failure as absence.
+///
+/// `Path::exists()` collapses every metadata error to `false`, so a selected
+/// path whose parent cannot be searched would silently fall through to
+/// discovery. For example, a parent directory denying access returns
+/// `ConfigError::ParseError` rather than `false`.
+fn path_exists(path: &Utf8Path) -> Result<bool> {
+    path.as_std_path().try_exists().map_err(|error| {
+        ConfigError::ParseError {
+            message: format!("failed to inspect configuration path {path}: {error}"),
+        }
+        .into()
     })
 }
 

@@ -116,6 +116,16 @@ The criteria that still applied were carried into this migration.
   directory and race under heavy load; the serial run exercises the same
   fixtures.
 
+## Deliberate upstream behaviour change
+
+An empty `XDG_CONFIG_HOME`, `APPDATA`, or `LOCALAPPDATA` no longer contributes
+a working-directory-relative candidate. OrthoConfig v0.12.0 deliberately
+rejects empty environment bases because joining an empty path with the
+application name can load configuration from wherever the tool happens to run.
+Podbot accepts this safety fix rather than reproducing the old ambiguity; unset
+values and every documented discovery location are unchanged. The ExecPlan
+records the decision as D16.
+
 ## Validation evidence
 
 The ExecPlan at `docs/execplans/issue-316-ortho-config-v0-12-0-migration.md`

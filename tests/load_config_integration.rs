@@ -10,7 +10,8 @@ mod test_support;
 use crate::test_support::{env_with, temp_config_path};
 use camino::Utf8PathBuf;
 use podbot::config::{
-    CommandIntent, ConfigLoadOptions, ConfigOverrides, SelinuxLabelMode, load_config_with_env,
+    AgentKind, CommandIntent, ConfigLoadOptions, ConfigOverrides, SelinuxLabelMode,
+    load_config_with_env,
 };
 use rstest::rstest;
 
@@ -286,5 +287,29 @@ fn load_config_rejects_invalid_selinux_label_mode_env_var() {
     assert!(
         result.is_err(),
         "load_config should fail for invalid selinux_label_mode"
+    );
+}
+
+#[rstest]
+fn load_config_explicit_override_equal_to_default_wins_over_file_and_env() {
+    let (_config_file, config_path) = temp_config_path("[agent]\nkind = \"codex\"\n")
+        .expect("temporary config should be created");
+    let env = env_with(&[("PODBOT_AGENT_KIND", "codex")]);
+    let options = ConfigLoadOptions {
+        config_path_hint: Some(config_path),
+        discover_config: false,
+        overrides: ConfigOverrides {
+            agent_kind: Some(AgentKind::Claude),
+            ..ConfigOverrides::default()
+        },
+        command_intent: CommandIntent::Any,
+    };
+
+    let config = load_config_with_env(&env, &options).expect("load_config should succeed");
+
+    assert_eq!(
+        config.agent.kind,
+        AgentKind::Claude,
+        "an explicit host override equal to the default must win over file and environment values"
     );
 }
