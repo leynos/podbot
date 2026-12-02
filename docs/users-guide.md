@@ -206,6 +206,11 @@ path does not exist, podbot falls back only to the remaining file-based
 discovery locations (`$XDG_CONFIG_HOME/podbot/config.toml` and
 `~/.podbot.toml`) and does not consult `PODBOT_CONFIG_PATH`.
 
+If a `--config` path or `PODBOT_CONFIG_PATH` value cannot be inspected, for
+example because its parent directory denies search permission, podbot fails the
+load with a `failed to inspect configuration path` error. It does not fall back
+to automatic discovery.
+
 An empty `XDG_CONFIG_HOME` (or an empty `APPDATA`/`LOCALAPPDATA` on Windows) is
 treated as unset. It never resolves to a path relative to the current working
 directory, so podbot does not load `./podbot/config.toml` merely because the

@@ -24,6 +24,11 @@ so upgrade the toolchain before building. The [user's guide](users-guide.md) and
   caller-supplied directories, still contribute. The process-backed
   `podbot::config::load_config` keeps its platform home and
   configuration-directory fallbacks.
+- Changed from 0.1.0: a `--config` path or `PODBOT_CONFIG_PATH` value whose
+  metadata cannot be inspected, for example because its parent directory denies
+  search permission, now fails the load with a
+  `failed to inspect configuration path` error. It no longer falls back to
+  automatic discovery.
 
 ## Discovery overlay output
 
@@ -40,6 +45,9 @@ appending to them.
 3. Embedders that pass a synthetic environment to `load_config_with_env`
    should add an explicit `XDG_CONFIG_DIRS` value if they want system
    directories searched.
+4. Fix the permissions of any selected configuration path or its parent
+   directory that cannot be inspected, or remove the selector, so the load no
+   longer fails with a configuration path inspection error.
 
 See the [Podbot design](podbot-design.md#configuration) for the rationale
 behind the injected-discovery boundary.

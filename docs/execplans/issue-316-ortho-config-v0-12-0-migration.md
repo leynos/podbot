@@ -287,6 +287,13 @@ are conservative first estimates.
   `docs/podbot-0.2.0-migration-guide.md` is linked from `docs/contents.md`; and
   the developer guide has section 8.4 on configuration loading and discovery
   isolation. The EP-M4 progress claim is corrected.
+- [x] (2026-12-02 21:33Z) The refreshed pre-merge report kept one
+  User-Facing Documentation warning: the fail-closed metadata behaviour of a
+  `--config` hint or `PODBOT_CONFIG_PATH` value was not documented. The user
+  guide's Configuration file section now states that an uninspectable selected
+  path fails with a `failed to inspect configuration path` error instead of
+  falling back, and the 0.2.0 migration guide records it as a change from 0.1.0
+  with an upgrade step.
 - [ ] `EP-M5` Run the full gate set, CodeRabbit review, push, open the draft
   PR, and drive it to merge under the operator's explicit instruction.
 
