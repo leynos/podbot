@@ -32,6 +32,15 @@ recorded as not applicable with the evidence that keeps them out of scope.
 | 11. Add agent-facing context               | Not applicable   | Podbot does not ship agent-context metadata.                                                                         |
 | 12. Do not depend on proposed errors       | Reviewed         | Podbot wraps `OrthoError` and constructs only `OrthoError::Validation`; no absent-variant matching exists.           |
 
+The v0.9.0 guide's `default-features = false` example is a multiline inline
+table. Cargo 1.94 and later parse TOML 1.1 and accept it; earlier Cargo rejects
+it. Podbot keeps the default features and does not use the example, but a
+reader on an older Cargo can use the single-line form:
+
+```toml
+ortho_config = { version = "0.9.0", default-features = false, features = ["serde_json", "yaml"] }
+```
+
 ## v0.10.0 migration guide
 
 | Section                                    | Status         | Evidence or action                                                                                                         |
@@ -103,5 +112,7 @@ The criteria that still applied were carried into this migration.
 
 ## Validation evidence
 
-The exact commands and results are recorded in the ExecPlan at
-`docs/execplans/issue-316-ortho-config-v0-12-0-migration.md`.
+The ExecPlan at `docs/execplans/issue-316-ortho-config-v0-12-0-migration.md`
+lists the exact commands. Its `Progress` and `Outcomes & retrospective`
+sections will record the completed results before delivery; until then,
+validation is pending.

@@ -89,7 +89,9 @@ configuration.
 - Keep the pinned nightly toolchain `nightly-2026-11-13` unless a test proves
   it cannot build the upgraded graph. Do not update dated compiler pins
   speculatively.
-- Leave merge and release to the maintainer.
+- The issue's default is to leave merge and release to the maintainer. This
+  session's explicit operator instruction authorizes merging the pull request
+  once it reaches equilibrium; release itself remains out of scope.
 
 ## Tolerances (exception triggers)
 
@@ -174,7 +176,7 @@ are conservative first estimates.
 - [ ] `EP-M4` Record the migration-guide applicability matrix and update the
   design, developer, and user documentation.
 - [ ] `EP-M5` Run the full gate set, CodeRabbit review, push, open the draft
-  PR, and drive it to merge.
+  PR, and drive it to merge under the operator's explicit instruction.
 
 ## Surprises & discoveries
 
@@ -476,7 +478,8 @@ spelling and Markdown gates, and every claim cites a test or code location.
 ### EP-M5 — Validate and deliver
 
 Assigned: all. End state: the full gate set passes, CodeRabbit has no
-unresolved findings, the branch is pushed, a draft PR closes #316, and the PR
-is driven to equilibrium and merged. Acceptance: CI green; `gh pr view` shows
-the draft/ready state; the merge commit exists. Recovery: each gate logs to
-`/tmp` so a failure can be diagnosed without re-running unrelated gates.
+unresolved findings, the branch is pushed, a draft PR closes #316, and, under
+the operator's explicit instruction, the PR is driven to equilibrium and
+merged. Acceptance: CI green; `gh pr view` shows the draft/ready state; the
+merge commit exists. Release remains with the maintainer. Recovery: each gate
+logs to `/tmp` so a failure can be diagnosed without re-running unrelated gates.
