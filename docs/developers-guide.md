@@ -369,6 +369,20 @@ under load). Revisit if Cranelift gains panic unwinding or that helper stops
 unwinding, and re-measure the whole suite then. The release is not affected: no
 release workflow builds this repository.
 
+### 2.6. Dependency upgrades
+
+Update a runtime dependency and every manifest that inherits it as one change.
+For OrthoConfig, raise `rust-version` to at least the published floor, prefer a
+targeted `cargo update -p ortho_config --precise <version>` over an
+unrestricted graph update, and verify the resolved versions with
+`cargo metadata` and `cargo tree -i ortho_config`. Import the release user
+guide and intervening migration guides byte-for-byte, record their tag, commit,
+paths, hashes and relative-link mappings in
+[the provenance record](ortho-config-doc-provenance.md), and record the
+applicability of each migration section in
+[the migration notes](ortho-config-migration-notes.md). Run the supported
+compiler and feature combinations rather than editing the version alone.
+
 ## 3. Repository layout (exec subsystem)
 
 The exec subsystem lives under `src/engine/connection/exec/` and implements

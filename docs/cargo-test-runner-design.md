@@ -85,7 +85,7 @@ The registered nested targets `compile_contract` and `cli_feature_gating` share
 launches each harness after its outer Cargo build exits; inside that harness,
 `run_cases` owns the synchronous trybuild lifetime and the MSRV/LLVM route. The
 helper converts the package MSRV to its exact minimum toolchain selector:
-`1.88` means `1.88.0`, while a declared patch remains exact. It never chooses
+`1.89` means `1.89.0`, while a declared patch remains exact. It never chooses
 an ambient nightly or the newest installed patch. Both Rustup executable
 lookups, the Cargo version check, and nested `RUSTUP_TOOLCHAIN` use this same
 selector. Already provisioned tooling can therefore resolve without refreshing
