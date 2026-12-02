@@ -322,7 +322,9 @@ are conservative first estimates.
   tests and the two blocked-parent tests are now parameterized, error
   assertions share one helper, and the blocked fixture takes a `BlockedConfig`
   parameter object. Local `cs check` reports 10.00 for both changed test files,
-  and the focused suite still passes 12 tests.
+  the focused suite passes 12 tests, CodeScene passes the pushed head, and the
+  full serialized all-features suite passes 1,092 tests with 0 failed and 0
+  ignored using the invocation recorded at 21:07Z.
 - [x] `EP-M5` Publish: the full gate set passes, and draft PR #318 is open
   with hosted CI green.
 - [ ] `EP-M5` Merge: complete the remaining assessments, readiness, and formal
@@ -568,11 +570,12 @@ The migration is implemented on branch
 - Local gates passed: check-fmt, lint, markdownlint, both workflow-contract
   suites, nixie, `cargo check --no-default-features`, the no-default-features
   boundary gate, `cargo +1.89.0 check --all-targets --all-features --locked`,
-  and `make audit`. Focused tests cover 11 discovery cases, 4 loader unit
+  and `make audit`. Focused tests cover 12 discovery cases, 4 loader unit
   cases, 16 loader integration cases, and 2 CLI contracts; the serial harnesses
   passed 115 and 109 tests. A clean serialized all-features suite
-  (`--all-targets --all-features -- --test-threads=1`) then passed 1,091 tests
-  across 44 harness invocations with no failures or skips. Default-feature
+  (`--all-targets --all-features -- --test-threads=1`) passed 1,091 tests
+  across 44 harness invocations with no failures or skips, and the final head's
+  rerun passed 1,092 with the added hint-metadata guard. Default-feature
   `cargo test --lib --bins` passed 590 tests and `cargo test --doc` passed 7
   with 2 ignored; a default-feature all-targets build is unsupported because
   the integration tests use feature-gated surfaces. The Windows warning-denied
