@@ -122,6 +122,28 @@ fn injected_discovery_ignores_empty_location_variables() {
     );
 }
 
+/// A supplied home beneath `/etc/xdg` keeps its own candidates.
+#[cfg(unix)]
+#[test]
+fn injected_discovery_keeps_supplied_home_under_system_prefix() {
+    let candidates = discovery_candidates(
+        source(&[("HOME", "/etc/xdg/podbot-home")]),
+        DiscoveryIsolation::Injected,
+    );
+
+    assert!(
+        !has_implicit_system_candidate(&candidates),
+        "the implicit system candidates must still be dropped: {candidates:?}"
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate
+                == Path::new("/etc/xdg/podbot-home/.config/podbot/config.toml")),
+        "a supplied home beneath /etc/xdg must survive: {candidates:?}"
+    );
+}
+
 /// An explicit `/etc` home keeps only its own candidates, not `/etc/xdg`.
 #[cfg(unix)]
 #[test]

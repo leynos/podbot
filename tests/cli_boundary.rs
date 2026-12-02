@@ -6,14 +6,21 @@
 
 #![cfg(feature = "cli")]
 
+mod bounded_process;
+
 use std::process::{Command, Output};
+use std::time::Duration;
+
+use crate::bounded_process::run_with_deadline;
+
+/// Deadline for one CLI invocation.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Run the compiled `podbot` binary with `args`.
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_podbot"))
-        .args(args)
-        .output()
-        .expect("podbot binary should execute")
+    let mut command = Command::new(env!("CARGO_BIN_EXE_podbot"));
+    command.args(args);
+    run_with_deadline(&mut command, COMMAND_TIMEOUT).expect("podbot binary should execute")
 }
 
 /// Help is a successful request written to standard output.

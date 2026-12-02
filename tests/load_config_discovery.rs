@@ -4,10 +4,13 @@
 //! location that environment names, so the result never depends on the host's
 //! home or XDG directories.
 
+mod bounded_process;
 mod load_config_discovery_helpers;
 
 use std::process::Command;
+use std::time::Duration;
 
+use crate::bounded_process::run_with_deadline;
 use crate::load_config_discovery_helpers::{
     TempDirUtf8, env_with, temp_config_tree, temp_dir, temp_subdirectory, write_config,
 };
@@ -291,18 +294,20 @@ fn injected_discovery_without_files_uses_defaults() {
     }
 
     let working_dir = temp_dir().expect("temporary working directory should be created");
-    let status = Command::new(std::env::current_exe().expect("test executable should resolve"))
+    let mut command =
+        Command::new(std::env::current_exe().expect("test executable should resolve"));
+    command
         .args([
             "--exact",
             "injected_discovery_without_files_uses_defaults",
             "--nocapture",
         ])
         .env(DEFAULTS_CHILD_MARKER, "1")
-        .current_dir(working_dir.path())
-        .status()
-        .expect("child defaults test should start");
+        .current_dir(working_dir.path());
+    let output = run_with_deadline(&mut command, Duration::from_secs(60))
+        .expect("child defaults test should run");
 
-    assert!(status.success(), "child defaults test should pass");
+    assert!(output.status.success(), "child defaults test should pass");
 }
 
 /// Assert that empty controlled discovery locations yield the built-in defaults.

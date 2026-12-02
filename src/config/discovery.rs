@@ -153,7 +153,7 @@ pub(super) fn discovery_candidates(
         .into_iter()
         .filter(|path| {
             !(suppress_system_default
-                && is_platform_system_candidate(path)
+                && is_implicit_system_candidate(path)
                 && !explicit_home_candidates.contains(path))
         })
         .collect()
@@ -214,13 +214,23 @@ fn has_explicit_xdg_dirs(source: &SharedEnvSource) -> bool {
         .is_some_and(|value| std::env::split_paths(&value).any(|path| !path.as_os_str().is_empty()))
 }
 
-/// Whether `path` can only come from the platform's implicit system directory.
+/// The two candidates the platform default adds under `/etc/xdg`.
 #[cfg(unix)]
-fn is_platform_system_candidate(path: &Path) -> bool {
-    path.starts_with("/etc/xdg")
+const IMPLICIT_SYSTEM_CANDIDATES: &[&str] =
+    &["/etc/xdg/podbot/config.toml", "/etc/xdg/.podbot.toml"];
+
+/// Whether `path` is one of the platform's implicit system candidates.
+///
+/// Only these exact paths come from the default. A supplied `HOME` such as
+/// `/etc/xdg/podbot-home` names different paths and must survive.
+#[cfg(unix)]
+fn is_implicit_system_candidate(path: &Path) -> bool {
+    IMPLICIT_SYSTEM_CANDIDATES
+        .iter()
+        .any(|candidate| path == Path::new(candidate))
 }
 
 #[cfg(not(unix))]
-fn is_platform_system_candidate(_path: &Path) -> bool {
+fn is_implicit_system_candidate(_path: &Path) -> bool {
     false
 }
