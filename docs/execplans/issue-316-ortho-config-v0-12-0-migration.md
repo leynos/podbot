@@ -411,7 +411,7 @@ parsed is an error, not a fallthrough.
   manifest:
 
   ```sh
-  checkout=/home/leynos/.lody/repos/github---leynos---podbot/worktrees/affda58b-80d6-4ae9-a91e-dce0f93f3267
+  checkout=$(git rev-parse --show-toplevel)
   cd /tmp
   cargo +1.89.0 check --all-targets --all-features --locked \
     --manifest-path "$checkout/Cargo.toml"

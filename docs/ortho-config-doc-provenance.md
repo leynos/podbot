@@ -74,6 +74,24 @@ Links in the imported documents are unchanged. Resolve them as follows.
 The upstream base for every "Not vendored" row is
 <https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/>.
 
+### Retained historical guide link mappings
+
+Moving the local v0.8.0 guide into `docs/archive/` changed the resolution of
+its two relative links. The archive stays byte-identical; resolve them as
+follows.
+
+| Link target                         | Resolution                                                               |
+| ----------------------------------- | ------------------------------------------------------------------------ |
+| `../README.md`                      | `README.md` at the repository root (two levels above the archive)        |
+| `../examples/hello_world/README.md` | Not present locally; see the upstream example at the provenance base URL |
+
+### Imported-content caveats
+
+The v0.9.0 guide's `default-features = false` example is a multiline inline
+table. Cargo 1.94 and later accept it; earlier Cargo rejects it. The
+single-line form and the applicability note are in
+[the migration notes](ortho-config-migration-notes.md#v090-migration-guide).
+
 ## Update procedure
 
 When importing a later release, replace the five byte-for-byte documents,
