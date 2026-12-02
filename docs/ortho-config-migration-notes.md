@@ -64,7 +64,7 @@ recorded as not applicable with the evidence that keeps them out of scope.
 | ---------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Update dependencies                            | Applied        | `ortho_config = "0.12.0"`; lockfile resolves 0.12.0.                                                                                                                                 |
 | Check nested environment keys                  | Verified       | Podbot's own environment layer already merges siblings; `ENV_VAR_SPECS` rejects overlapping paths. A regression test covers sibling variables.                                       |
-| Review CLI and key precedence                  | Verified       | The manual composer applies CLI last; new tests cover nested merges, array replacement, and an override equal to the default.                                                        |
+| Review CLI and key precedence                  | Verified       | The manual composer applies CLI last; existing and new tests cover nested merges, array replacement, and an override equal to the default.                                           |
 | Handle missing required values                 | Not applicable | Podbot uses `ConfigError::MissingRequired` after its own merge; it does not match `MissingRequiredValues`.                                                                           |
 | Update subcommand bounds                       | Not applicable | No typed subcommand loaders.                                                                                                                                                         |
 | Check explicit configuration selectors         | Reviewed       | Podbot does not set `ConfigDiscoveryBuilder::env_var` or `add_required_path`. Its documented `--config` and `PODBOT_CONFIG_PATH` fallback policy is application-owned and unchanged. |
@@ -103,5 +103,54 @@ The criteria that still applied were carried into this migration.
 
 ## Validation evidence
 
-The exact commands and results are recorded in the ExecPlan at
-`docs/execplans/issue-316-migrate-from-ortho-config-v0-8-0-to-v0-12-0.md`.
+Code candidate: `07fca4e15182e10f211063a81f6699c828928c2c`.
+
+The full gate suite ran at `b0a2c07`; the only later code change is the
+test-only working-directory fix in `07fca4e`, revalidated with the focused
+discovery suite and a full Clippy pass.
+
+- Dependency resolution: `cargo update -p ortho_config --precise 0.12.0`
+  removed the duplicate `cap-std 3.4.6` and its closure, moved `dirs` to 7.0.0,
+  and left 199 other dependencies unchanged. `cargo metadata --locked` reports
+  `ortho_config 0.12.0`, `ortho_config_macros 0.12.0` and `ortho_l10n 0.12.0`;
+  inverse trees show `ortho_config` as the sole direct owner and the other two
+  as transitive.
+- Compile: `cargo check --all-targets --all-features` is clean.
+  `cargo check --no-default-features` passes and reports only the pre-existing
+  unused-dependency manifest warnings for `eyre`, `metrics`, `octocrab` and
+  `tar`.
+- Focused tests: 595 lib tests, 6 discovery integration tests, 9 loader
+  integration tests, 15 image-resolution tests and 5 hosting-loader tests pass
+  with no failures or ignores.
+- CodeScene: `cs delta <merge-base> HEAD` reports no issues, and focused
+  `cs check` reports a 10.00 code-health score for every changed source file.
+- Full local gates:
+  - `make check-fmt`: pass; 74 files unchanged.
+  - `make markdownlint`: pass; spelling current, 0 Markdown issues.
+  - `make nixie`: pass; all diagrams validated.
+  - `make test-workflow-contracts`: 108 passed.
+  - `make workflow-contracts`: 390 passed, 1 skipped.
+  - `make lint`: pass; `cargo doc`, Clippy and the Whitaker suite are clean.
+  - `cargo check --no-default-features`: pass.
+  - No-default feature tests: `cli_feature_gating` 109 passed and
+    `compile_contract` 114 passed.
+  - Internal feature tests: 1043 passed, 0 failed, 4 ignored doctests; each
+    ignored doctest is an engine example marked `ignore` because it needs a
+    live container engine.
+  - `make test` (all targets and features): 35 ordinary targets with 845
+    passed, plus `compile_contract` 115 and `cli_feature_gating` 109; 0 failed
+    and 0 ignored.
+  - MSRV: `cargo +1.89.0 check --all-targets --all-features --locked` passes
+    when run from outside the checkout.
+  - `make audit`: pass, with seven allowed warnings for pre-existing
+    unmaintained, unsound or yanked crates (`astral-tokio-tar`, `basic-toml`,
+    `chrono`, `pin-utils`, `rustix`, `tokio` and `pin-project-lite`); none are
+    introduced by the OrthoConfig upgrade.
+- Inventory: ordinary all-features targets increase from 836 to 845 tests
+  (three new unit tests and six new discovery integration tests); the nested
+  `compile_contract` target stays at 115 and `cli_feature_gating` at 109. No
+  baseline test is removed, ignored or filtered.
+- CodeRabbit: the local review completed on `b0a2c07` with one minor finding
+(the empty-discovery test did not control the process working directory). The
+finding was valid and is fixed in `07fca4e`; the six discovery tests and Clippy
+pass, and a follow-up review is retried after the service rate-limit window.

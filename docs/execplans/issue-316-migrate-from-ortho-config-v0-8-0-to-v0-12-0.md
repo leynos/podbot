@@ -177,13 +177,17 @@ roughly 50 percent contingency on code and documentation.
   `cargo check --all-targets --all-features`. Focused tests passed: 595 lib
   tests, 6 discovery tests, 9 loader integration tests, 15 image-resolution
   tests, and 5 hosting-loader tests, with no failures or ignored cases.
-- [ ] Feature checks and full repository gates.
-      `cargo check --no-default-features` is running; the nested feature
-      targets, MSRV check,
-      lint, and full test suite follow.
-- [ ] `EP-M4` Repository documentation updated for the new version and
-  applicability decisions.
-- [ ] `EP-M5` Full gates, CodeRabbit review, draft PR, and merge.
+- [x] (2026-12-02 18:59Z) Feature checks, MSRV, lint, audit and the full test
+  suite passed. No-default feature tests: 109 `cli_feature_gating` and 114
+  `compile_contract`. Internal feature tests: 1043 passed, four expected
+  `#[ignore]` doctests. Full all-features tests: 845 ordinary, 115
+  `compile_contract`, 109 `cli_feature_gating`, with no failures or skips.
+  `cargo +1.89.0 check --all-targets --all-features --locked` passed.
+  `make audit` passed with seven pre-existing allowed advisories.
+- [x] (2026-12-02 19:05Z) `EP-M4` Repository documentation updated for the
+  version, discovery seam, and applicability decisions.
+- [ ] `EP-M5` CodeRabbit review, draft PR, CI, and merge. Local gates are
+  green; the review and publication remain.
 
 ## Surprises & discoveries
 
@@ -258,16 +262,30 @@ roughly 50 percent contingency on code and documentation.
 
 - D6. Decision: revise the code tolerance from 250 to 450 net lines.
   Rationale: the initial survey undercounted the carried-forward injected
-  discovery fix, its unit test, and seven integration tests required by the
-  open predecessor criteria. The change remains bounded to one loader module,
-  two test surfaces, and the MSRV fixtures; no unrelated production code
-  changes. Date/Author: 2026-12-02, implementation agent.
+  discovery fix, its unit test, and six integration tests required by the open
+  predecessor criteria. The change remains bounded to one loader module, two
+  test surfaces, and the MSRV fixtures; no unrelated production code changes.
+  Date/Author: 2026-12-02, implementation agent.
 
 ## Outcomes & retrospective
 
-Pending. At completion this section will compare the migrated repository with
-the baseline, list the observed test-count delta, record which migration-guide
-sections were applicable, and note any residual gaps.
+Delivered the 0.12.0 migration with a clean direct dependency graph and an
+accurate Rust 1.89.0 floor. The five release documents are vendored
+byte-for-byte with verified hashes, the superseded guide is retained, and every
+migration section has a recorded disposition. The carried-forward discovery
+defect is fixed: `load_config_with_env` now gives discovery a closed snapshot
+of the injected environment, while `load_config` keeps the process fallbacks.
+
+The migrated inventory adds nine tests: three unit tests for the discovery
+snapshot and precedence/array semantics, and six discovery integration tests.
+No baseline test was removed, ignored, or filtered. The ordinary all-features
+count rises from 836 to 845; the nested targets stay at 115 and 109.
+
+The schedule was dominated by shared compile admission rather than code work.
+The baseline harness cap interrupted a duplicate nested-target re-run; the
+completed warm-up and ordinary phases supplied the baseline counts. The initial
+code budget did not anticipate the carried-forward fix and its regression
+surface, which D6 records.
 
 ## Context and orientation
 
@@ -660,3 +678,7 @@ b19d19d05c644829585e5e78f7972d7d68487ff35501695890ea4fddad5f98da  v0-11-0-migrat
 - 2026-12-02: Initial plan created after resolving the v0.12.0 release,
   verifying document hashes, and surveying the repository. Status set to IN
   PROGRESS because issue #316 and the delivery request authorize execution.
+- 2026-12-02: Gate evidence added after the full local sequence. A
+  `clippy::doc_markdown` finding in the new loader documentation was fixed in
+  `b0a2c07`; the code budget was revised under D6; the baseline harness cap and
+  compile-admission queues are recorded as environmental limitations.
