@@ -317,6 +317,12 @@ are conservative first estimates.
   Documentation: the design layout tree now lists `loader/mod.rs` and
   `loader/discovery.rs`, and the plan status and EP-M5 reflect publication. The
   focused discovery suite passes 12 tests.
+- [x] (2026-12-02 22:10Z) CodeScene failed head `df4f11e` on code duplication
+  in `tests/load_config_discovery_env.rs` (9.39). The two malformed-selector
+  tests and the two blocked-parent tests are now parameterized, error
+  assertions share one helper, and the blocked fixture takes a `BlockedConfig`
+  parameter object. Local `cs check` reports 10.00 for both changed test files,
+  and the focused suite still passes 12 tests.
 - [x] `EP-M5` Publish: the full gate set passes, and draft PR #318 is open
   with hosted CI green.
 - [ ] `EP-M5` Merge: complete the remaining assessments, readiness, and formal

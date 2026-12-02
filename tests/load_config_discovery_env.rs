@@ -16,7 +16,23 @@ use cap_std::fs::Dir;
 use podbot::config::{ConfigLoadOptions, load_config_with_env};
 use rstest::rstest;
 
+#[cfg(unix)]
+use crate::load_config_discovery_helpers::BlockedConfig;
 use crate::load_config_discovery_helpers::{DiscoveryTree, env_with};
+
+/// Assert that a configuration load failed with a message containing
+/// `expected`.
+fn assert_error_contains<T, E>(result: Result<T, E>, expected: &str)
+where
+    T: std::fmt::Debug,
+    E: std::fmt::Display,
+{
+    let error = result.expect_err("the configuration load should fail");
+    assert!(
+        error.to_string().contains(expected),
+        "expected {expected} in: {error}"
+    );
+}
 
 #[rstest]
 fn injected_xdg_config_home_discovers_the_file() {
@@ -59,14 +75,11 @@ fn selected_directory_is_rejected() {
         .expect("the fixture root should open");
     dir.create_dir("config-dir")
         .expect("the selected directory should be created");
-    let env = env_with(&[("PODBOT_CONFIG_PATH", directory.as_str())]);
+    let env = tree.env_with_selector(directory.as_str());
 
-    let error = load_config_with_env(&env, &ConfigLoadOptions::default())
-        .expect_err("a selected directory must fail rather than fall back");
-
-    assert!(
-        error.to_string().contains("failed to read"),
-        "a directory read failure must remain visible: {error}"
+    assert_error_contains(
+        load_config_with_env(&env, &ConfigLoadOptions::default()),
+        "failed to read",
     );
 }
 
@@ -156,12 +169,7 @@ fn missing_env_selector_falls_back_to_discovery() {
     let tree = DiscoveryTree::new(Some("image = \"from-xdg:v1\"\n"))
         .expect("the temporary discovery tree should be created");
     let missing = tree.path("missing.toml");
-    let env = env_with(&[
-        ("PODBOT_CONFIG_PATH", missing.as_str()),
-        ("XDG_CONFIG_HOME", tree.xdg_config_home.as_str()),
-        ("XDG_CONFIG_DIRS", tree.xdg_config_dirs.as_str()),
-        ("HOME", tree.home.as_str()),
-    ]);
+    let env = tree.env_with_selector(missing.as_str());
 
     let config = load_config_with_env(&env, &ConfigLoadOptions::default())
         .expect("a missing selector should fall back to discovery");
@@ -180,12 +188,7 @@ fn explicit_hint_suppresses_env_selector_and_discovery() {
     let env_config = tree.path("env-config.toml");
     tree.write("env-config.toml", "image = \"from-env-selector:v1\"\n")
         .expect("the env-selected file should be written");
-    let env = env_with(&[
-        ("PODBOT_CONFIG_PATH", env_config.as_str()),
-        ("XDG_CONFIG_HOME", tree.xdg_config_home.as_str()),
-        ("XDG_CONFIG_DIRS", tree.xdg_config_dirs.as_str()),
-        ("HOME", tree.home.as_str()),
-    ]);
+    let env = tree.env_with_selector(env_config.as_str());
     let missing_hint = tree.path("missing-hint.toml");
     let options = ConfigLoadOptions {
         config_path_hint: Some(missing_hint),
@@ -203,42 +206,19 @@ fn explicit_hint_suppresses_env_selector_and_discovery() {
 }
 
 #[rstest]
-fn malformed_env_selected_file_is_reported() {
-    let tree = DiscoveryTree::new(None).expect("the temporary discovery tree should be created");
-    let malformed = tree.path("malformed.toml");
-    tree.write("malformed.toml", "this is not TOML {{{\n")
-        .expect("the malformed file should be written");
-    let env = env_with(&[("PODBOT_CONFIG_PATH", malformed.as_str())]);
-
-    let error = load_config_with_env(&env, &ConfigLoadOptions::default())
-        .expect_err("a malformed selected file must fail the load");
-
-    assert!(
-        error.to_string().contains("failed to parse"),
-        "the parse failure must remain visible rather than falling back: {error}"
-    );
-}
-
-#[rstest]
-fn malformed_selector_fails_even_with_a_valid_automatic_candidate() {
-    let tree = DiscoveryTree::new(Some("image = \"automatic:v1\"\n"))
-        .expect("the temporary discovery tree should be created");
-    let malformed = tree.path("malformed-selector.toml");
-    tree.write("malformed-selector.toml", "this is not TOML {{{\n")
+#[case::selector_only(None, "malformed.toml")]
+#[case::with_automatic_candidate(Some("image = \"automatic:v1\"\n"), "malformed-selector.toml")]
+fn malformed_selector_is_reported(#[case] config_content: Option<&str>, #[case] file_name: &str) {
+    let tree =
+        DiscoveryTree::new(config_content).expect("the temporary discovery tree should be created");
+    let malformed = tree.path(file_name);
+    tree.write(file_name, "this is not TOML {{{\n")
         .expect("the malformed selector should be written");
-    let env = env_with(&[
-        ("PODBOT_CONFIG_PATH", malformed.as_str()),
-        ("XDG_CONFIG_HOME", tree.xdg_config_home.as_str()),
-        ("XDG_CONFIG_DIRS", tree.xdg_config_dirs.as_str()),
-        ("HOME", tree.home.as_str()),
-    ]);
+    let env = tree.env_with_selector(malformed.as_str());
 
-    let error = load_config_with_env(&env, &ConfigLoadOptions::default())
-        .expect_err("the malformed explicit selector must fail closed");
-
-    assert!(
-        error.to_string().contains("failed to parse"),
-        "the selected-file failure must not be hidden by automatic discovery: {error}"
+    assert_error_contains(
+        load_config_with_env(&env, &ConfigLoadOptions::default()),
+        "failed to parse",
     );
 }
 
@@ -262,110 +242,47 @@ fn unreadable_selector_fails_even_with_a_valid_automatic_candidate() {
         dir.read_to_string("unreadable-selector.toml").is_err(),
         "this test requires mode-000 enforcement; run it as an unprivileged user"
     );
-    let env = env_with(&[
-        ("PODBOT_CONFIG_PATH", unreadable.as_str()),
-        ("XDG_CONFIG_HOME", tree.xdg_config_home.as_str()),
-        ("XDG_CONFIG_DIRS", tree.xdg_config_dirs.as_str()),
-        ("HOME", tree.home.as_str()),
-    ]);
+    let env = tree.env_with_selector(unreadable.as_str());
 
-    let error = load_config_with_env(&env, &ConfigLoadOptions::default())
-        .expect_err("the unreadable explicit selector must fail closed");
-
-    assert!(
-        error.to_string().contains("failed to read"),
-        "the selected-file read failure must not be hidden by automatic discovery: {error}"
+    assert_error_contains(
+        load_config_with_env(&env, &ConfigLoadOptions::default()),
+        "failed to read",
     );
 }
 
 #[cfg(unix)]
 #[rstest]
-fn unsearchable_selector_parent_is_reported() {
-    use cap_std::fs::{Permissions, PermissionsExt};
-
+#[case::env_selector("blocked", false)]
+#[case::config_hint("hint-blocked", true)]
+fn unsearchable_parent_is_reported(#[case] directory: &str, #[case] use_hint: bool) {
     let tree = DiscoveryTree::new(Some("image = \"automatic:v1\"\n"))
         .expect("the temporary discovery tree should be created");
-    let dir = Dir::open_ambient_dir(&tree.root_path, ambient_authority())
-        .expect("the fixture root should open");
-    dir.create_dir("blocked")
-        .expect("the blocked directory should be created");
-    dir.write("blocked/config.toml", "image = \"blocked:v1\"\n")
-        .expect("the blocked selector should be written");
-    let blocked_file = tree.path("blocked").join("config.toml");
-    dir.set_permissions("blocked", Permissions::from_mode(0o000))
-        .expect("the selector parent should be made unsearchable");
-    // A privileged process can bypass mode bits, which this test cannot
-    // observe. Fail explicitly rather than pass without asserting the denial.
-    let is_blocked = dir.read_to_string("blocked/config.toml").is_err();
-    if !is_blocked {
-        dir.set_permissions("blocked", Permissions::from_mode(0o700))
-            .expect("the selector parent permissions should be restored");
-    }
+    let blocked = tree
+        .block_config(BlockedConfig {
+            directory,
+            content: "image = \"selected:v1\"\n",
+        })
+        .expect("the blocked selector should be created");
+
     assert!(
-        is_blocked,
+        blocked.is_blocked(),
         "this test requires mode-000 enforcement; run it as an unprivileged user"
     );
-    let env = env_with(&[
-        ("PODBOT_CONFIG_PATH", blocked_file.as_str()),
-        ("XDG_CONFIG_HOME", tree.xdg_config_home.as_str()),
-        ("XDG_CONFIG_DIRS", tree.xdg_config_dirs.as_str()),
-        ("HOME", tree.home.as_str()),
-    ]);
 
-    let result = load_config_with_env(&env, &ConfigLoadOptions::default());
-
-    dir.set_permissions("blocked", Permissions::from_mode(0o700))
-        .expect("the selector parent permissions should be restored");
-
-    let error = result.expect_err("a metadata failure must fail the load");
-    assert!(
-        error.to_string().contains("failed to inspect"),
-        "the selector metadata failure must remain visible: {error}"
-    );
-}
-
-#[cfg(unix)]
-#[rstest]
-fn unsearchable_hint_parent_is_reported() {
-    use cap_std::fs::{Permissions, PermissionsExt};
-
-    let tree = DiscoveryTree::new(Some("image = \"automatic:v1\"\n"))
-        .expect("the temporary discovery tree should be created");
-    let dir = Dir::open_ambient_dir(&tree.root_path, ambient_authority())
-        .expect("the fixture root should open");
-    dir.create_dir("hint-blocked")
-        .expect("the hint directory should be created");
-    dir.write("hint-blocked/config.toml", "image = \"hint:v1\"\n")
-        .expect("the hint file should be written");
-    let hint = tree.path("hint-blocked").join("config.toml");
-    dir.set_permissions("hint-blocked", Permissions::from_mode(0o000))
-        .expect("the hint parent should be made unsearchable");
-    // A privileged process can bypass mode bits, which this test cannot
-    // observe. Fail explicitly rather than pass without asserting the denial.
-    let is_blocked = dir.read_to_string("hint-blocked/config.toml").is_err();
-    if !is_blocked {
-        dir.set_permissions("hint-blocked", Permissions::from_mode(0o700))
-            .expect("the hint parent permissions should be restored");
-    }
-    assert!(
-        is_blocked,
-        "this test requires mode-000 enforcement; run it as an unprivileged user"
-    );
-    let options = ConfigLoadOptions {
-        config_path_hint: Some(hint),
-        ..ConfigLoadOptions::default()
+    let result = if use_hint {
+        let options = ConfigLoadOptions {
+            config_path_hint: Some(blocked.file().to_path_buf()),
+            ..ConfigLoadOptions::default()
+        };
+        load_config_with_env(&tree.env(), &options)
+    } else {
+        let env = tree.env_with_selector(blocked.file().as_str());
+        load_config_with_env(&env, &ConfigLoadOptions::default())
     };
 
-    let result = load_config_with_env(&tree.env(), &options);
+    blocked
+        .restore()
+        .expect("the selected parent permissions should be restored");
 
-    dir.set_permissions("hint-blocked", Permissions::from_mode(0o700))
-        .expect("the hint parent permissions should be restored");
-
-    let error = result.expect_err("a hint metadata failure must fail the load");
-    assert!(
-        error
-            .to_string()
-            .contains("failed to inspect configuration path"),
-        "the hint metadata failure must remain visible: {error}"
-    );
+    assert_error_contains(result, "failed to inspect");
 }
