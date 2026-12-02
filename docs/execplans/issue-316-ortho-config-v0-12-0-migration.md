@@ -180,9 +180,10 @@ are conservative first estimates.
   flat import layout (D7) and the imported multiline inline table (D8) are
   recorded as deliberate, issue-mandated exceptions.
 - [x] (2026-12-02 12:56Z) `EP-M4` partially completed: the migration notes,
-  provenance, design, developer, and user guides now describe the 0.12.0
-  boundary, the manual composer, the injected discovery source, and Rust
-  1.89.0. Commits `e039187`, `478c191`, `dd30a8f`.
+  provenance, design, and user guides now describe the 0.12.0 boundary and the
+  manual composer, and the developer guide records Rust 1.89.0. The developer
+  guide gained the injected-discovery section later, in the pre-merge
+  documentation round. Commits `e039187`, `478c191`, `dd30a8f`.
 - [x] (2026-12-02 15:40Z) `EP-M2` aligned the manifest at
   `ortho_config = "0.12.0"` and `rust-version = "1.89.0"`. The offline targeted
   update resolves `ortho_config 0.12.0`, `ortho_config_macros 0.12.0`, and
@@ -264,6 +265,15 @@ are conservative first estimates.
   `compile_contract` (115 passed in 454 s) and `cli_feature_gating` (109
   passed). Spelling, Markdown lint, nixie, and the Windows warning-denied
   cross-checks also pass. Hosted CI and the formal review remain.
+- [x] (2026-12-02 21:20Z) The live pre-merge summary (comment 7355048894)
+  reported eight passes and two documentation warnings: User-Facing
+  Documentation asked for the Rust floor and injected `/etc/xdg` behaviour in
+  the user guide plus a 0.2.0 migration document, and Developer Documentation
+  asked for the discovery seam in the developer guide. The user guide now
+  states the 1.89 floor and the injected system-list behaviour;
+  `docs/podbot-0.2.0-migration-guide.md` is linked from `docs/contents.md`; and
+  the developer guide has section 8.4 on configuration loading and discovery
+  isolation. The EP-M4 progress claim is corrected.
 - [ ] `EP-M5` Run the full gate set, CodeRabbit review, push, open the draft
   PR, and drive it to merge under the operator's explicit instruction.
 

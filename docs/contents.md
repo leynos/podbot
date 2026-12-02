@@ -18,6 +18,8 @@ guide.
 
 ## User and contributor guides
 
+- [Podbot 0.2.0 migration guide](podbot-0.2.0-migration-guide.md) records the
+  Rust floor and configuration-discovery changes for the next minor release.
 - [OrthoConfig user's guide](ortho-config-users-guide.md) explains
   layered configuration through OrthoConfig. This is the v0.12.0 upstream
   guide, imported byte-for-byte.

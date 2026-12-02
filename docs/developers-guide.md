@@ -949,6 +949,29 @@ fn classify_error_messages(
 This reduces duplication whilst preserving independent test case execution and
 clear failure diagnostics.
 
+### 8.4. Configuration loading and discovery isolation
+
+`podbot::config::load_config` reads the process environment and keeps the
+platform home and configuration-directory fallbacks.
+`podbot::config::load_config_with_env(&impl mockable::Env, ...)` reads both the
+`PODBOT_*` value layer and the discovery inputs from the supplied environment.
+
+The injected loader snapshots six discovery inputs into a `MapEnv`:
+`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `APPDATA`, `LOCALAPPDATA`, `HOME`, and
+`USERPROFILE`. On Unix and Redox it replaces the implicit `/etc/xdg` fallback
+with `INJECTED_XDG_CONFIG_DIRS_SENTINEL` from `src/config/loader/discovery.rs`
+when the captured list is absent or empty. Explicit non-empty lists are
+preserved.
+
+Configuration tests must call `load_config_with_env`; tests must not call
+`load_config`, because it reads the host home and user configuration. Discovery
+still probes the filesystem and the process working directory, so the injected
+source is not a filesystem sandbox. Fixtures shared by the discovery
+integration tests live in `tests/load_config_discovery_helpers/`.
+
+See [podbot-design.md, Configuration](podbot-design.md#configuration) for the
+design rationale.
+
 ## 9. Error handling boundary
 
 The exec subsystem maps failures to `PodbotError` via the `exec_failed` helper,

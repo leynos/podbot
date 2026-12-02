@@ -1,0 +1,45 @@
+# Podbot 0.2.0 migration guide
+
+This guide records the changes between Podbot 0.1.0 and the next minor release,
+0.2.0, that can affect source builds, configuration discovery, or library
+embedders.
+
+## Rust 1.89 or later
+
+The minimum supported Rust version moves from 1.88 to 1.89.0, matching the
+`ortho_config` v0.12.0 floor. Source builds on Rust 1.88 and earlier now fail,
+so upgrade the toolchain before building. The [user's guide](users-guide.md) and
+[developer's guide](developers-guide.md) state the same floor.
+
+## Configuration discovery
+
+- An empty `XDG_CONFIG_HOME`, `APPDATA`, or `LOCALAPPDATA` value is treated as
+  unset. It no longer contributes a working-directory-relative candidate, so a
+  configuration file beside the current directory is not loaded through an
+  empty environment base. Unset values and all documented discovery locations
+  behave as before.
+- An injected load through `podbot::config::load_config_with_env` does not add
+  the implicit `/etc/xdg` system directory when its environment leaves
+  `XDG_CONFIG_DIRS` absent or empty. Explicit non-empty system lists, including
+  caller-supplied directories, still contribute. The process-backed
+  `podbot::config::load_config` keeps its platform home and
+  configuration-directory fallbacks.
+
+## Discovery overlay output
+
+Generated discovery metadata, configuration keys, environment variable names,
+CLI flags, and localization outputs are unchanged. Arrays supplied through the
+raw `merge_value` overlay still replace lower-layer arrays rather than
+appending to them.
+
+## Upgrade steps
+
+1. Upgrade the Rust toolchain to 1.89.0 or later.
+2. Audit configuration directories that relied on an empty XDG or Windows
+   environment base, and name the intended directory explicitly.
+3. Embedders that pass a synthetic environment to `load_config_with_env`
+   should add an explicit `XDG_CONFIG_DIRS` value if they want system
+   directories searched.
+
+See the [Podbot design](podbot-design.md#configuration) for the rationale
+behind the injected-discovery boundary.

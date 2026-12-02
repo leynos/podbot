@@ -12,6 +12,10 @@ infrastructure while the agent container operates in a low-trust playpen.
 
 ## Installation
 
+Podbot requires Rust 1.89 or later. The
+[0.2.0 migration guide](podbot-0.2.0-migration-guide.md) records the
+requirements that changed since the previous release.
+
 Build and install from source. On Linux, the repository's `.cargo/config.toml`
 selects the `mold` linker, so `mold` must be on `PATH` before you build from a
 checkout.
@@ -688,9 +692,11 @@ tests that must avoid process-wide state call
 it reads both the `PODBOT_*` value layer and the discovery inputs
 (`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `APPDATA`, `LOCALAPPDATA`, `HOME`, and
 `USERPROFILE`) from the supplied environment. A fake environment with no home
-or XDG inputs therefore cannot read the host user's configuration. Discovery
-still probes the filesystem, including the process working directory; the
-injected environment is not a filesystem sandbox.
+or XDG inputs therefore cannot read the host user's configuration. When
+`XDG_CONFIG_DIRS` is absent or empty, an injected load does not add the implicit
+`/etc/xdg` system directory that the process-backed `load_config` may consult.
+Discovery still probes the filesystem, including the process working directory;
+the injected environment is not a filesystem sandbox.
 
 ### Available API items
 
