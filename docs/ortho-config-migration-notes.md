@@ -88,6 +88,19 @@ The criteria that still applied were carried into this migration.
   `LOCALAPPDATA`, `HOME`, `USERPROFILE`) from the injected environment, so a
   fake environment neither reads nor falls back to the host's home directory.
   `load_config` keeps the process-backed source and its platform fallbacks.
+- System-directory isolation: v0.12.0 adds `/etc/xdg` when `XDG_CONFIG_DIRS`
+  is absent or contains no usable entries. Injected discovery now drops those
+  implicit candidates, while keeping a system directory the caller names
+  explicitly through `XDG_CONFIG_DIRS` or `XDG_CONFIG_HOME`. Production
+  discovery keeps the implicit system directory, matching v0.8.0.
+- Empty location variables: v0.8.0 treated a set-but-empty
+  `XDG_CONFIG_HOME`, `HOME`, `USERPROFILE`, `APPDATA` or `LOCALAPPDATA` as a
+  base directory relative to the process working directory. v0.12.0 treats
+  those values as unset. Production discovery wraps the process source in a
+  compatibility adapter that maps an empty value back to `.`, preserving the
+  pre-migration candidate list. Injected discovery keeps the v0.12.0
+  empty-as-unset rule because an injected source does not own a working
+  directory.
 - Selected-file policy: the documented `--config` hint and
   `PODBOT_CONFIG_PATH` precedence, including fallback from a missing hint and
   the rule that a supplied hint suppresses `PODBOT_CONFIG_PATH`, is unchanged.
