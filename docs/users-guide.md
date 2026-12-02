@@ -197,6 +197,13 @@ path does not exist, podbot falls back only to the remaining file-based
 discovery locations (`$XDG_CONFIG_HOME/podbot/config.toml` and
 `~/.podbot.toml`) and does not consult `PODBOT_CONFIG_PATH`.
 
+Library embedders that call `podbot::config::load_config_with_env` inject one
+environment for both value reads and file discovery. Discovery reads only the
+variables that name filesystem locations (`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`,
+`APPDATA`, `LOCALAPPDATA`, `HOME`, and `USERPROFILE`), and an injected
+environment does not fall back to the host's home directory. `load_config`
+keeps the process-backed discovery source and its platform fallbacks.
+
 **Note:** GitHub App credentials (`app_id`, `installation_id`,
 `private_key_path`) are validated only when GitHub operations are performed.
 Commands like `podbot ps` or `podbot stop` do not require GitHub configuration.

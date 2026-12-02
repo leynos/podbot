@@ -40,7 +40,7 @@ recorded as not applicable with the evidence that keeps them out of scope.
 | 2. Expect explicit CLI values to win       | Verified       | Podbot's manual composer always pushes a supplied override; a new precedence test covers an override equal to the default. |
 | 3. Re-key Fluent catalogues for IR 2.0     | Not applicable | No Fluent catalogues or documentation IR.                                                                                  |
 | 4. Update `AgentContext` and `DocMetadata` | Not applicable | Neither type is constructed.                                                                                               |
-| 5. Review boolean flag spellings           | Not applicable | Podbot's flags are hand-written clap arguments, not derived boolean flags.                                                 |
+| 5. Review boolean flag spellings           | Not applicable | Podbot's flags are handwritten clap arguments, not derived boolean flags.                                                  |
 | 6. Adopt new capabilities                  | Not adopted    | Profiles, scoped discovery, per-field parsers, behaviour metadata and `ortho_l10n` have no consumer in podbot.             |
 
 ## v0.11.0 migration guide
@@ -98,7 +98,7 @@ The criteria that still applied were carried into this migration.
 - Feature boundaries: `cli`, `internal`, and library-only builds keep their
   existing surfaces. The `ortho_config` dependency still brings `clap` into the
   transitive graph; that is unchanged and documented in the design.
-- MSRV: the declared floor moves to Rust 1.89.0, matching the release. The
+- MSRV: the declared floor is Rust 1.89.0, matching the release. The
   pinned nightly is unchanged because it already compiles the locked graph.
 
 ## Validation evidence

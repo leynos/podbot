@@ -35,17 +35,55 @@
 //! String fields (e.g., `PODBOT_ENGINE_SOCKET`) are always accepted. Typed fields
 //! like booleans (`PODBOT_SANDBOX_PRIVILEGED`) or integers (`PODBOT_GITHUB_APP_ID`)
 //! must have valid values or the configuration loading will fail with a clear error.
+//!
+//! # Discovery Environment
+//!
+//! `load_config_with_env` also supplies the injected environment to file
+//! discovery. Discovery reads only the variables that name filesystem
+//! locations (`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `APPDATA`, `LOCALAPPDATA`,
+//! `HOME`, and `USERPROFILE`), and a source built from an injected environment
+//! has no platform fallback, so a fake environment cannot read the host's home
+//! or XDG configuration. `load_config` keeps the process-backed source and its
+//! platform fallbacks.
+
+use std::sync::Arc;
 
 use camino::Utf8PathBuf;
 use cap_std::ambient_authority;
 use cap_std::fs_utf8::Dir;
 use ortho_config::discovery::ConfigDiscovery;
 use ortho_config::serde_json;
-use ortho_config::{MergeComposer, toml};
+use ortho_config::{MapEnv, MergeComposer, SharedEnvSource, process_env_source, toml};
 
 use crate::config::env_vars::collect_env_vars;
 use crate::config::{AppConfig, ConfigLoadOptions, ConfigOverrides};
 use crate::error::{ConfigError, Result};
+
+/// Environment variables that OrthoConfig's discovery consults.
+///
+/// Discovery names filesystem locations through these variables. Snapshotting
+/// only this bounded set keeps an injected load closed over the caller's values
+/// without copying unrelated variables into the discovery source.
+const DISCOVERY_ENV_VARS: &[&str] = &[
+    "XDG_CONFIG_HOME",
+    "XDG_CONFIG_DIRS",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "HOME",
+    "USERPROFILE",
+];
+
+/// Build a discovery source closed over an injected environment's values.
+///
+/// The returned source has no platform home or configuration-directory
+/// fallback, so an injected load cannot read the host's locations.
+fn discovery_env_source<E: mockable::Env>(env: &E) -> SharedEnvSource {
+    let values = DISCOVERY_ENV_VARS
+        .iter()
+        .filter_map(|name| env.string(name).map(|value| (*name, value)))
+        .collect::<MapEnv>();
+    Arc::new(values)
+}
 
 /// Load a configuration file and push it to the composer.
 ///
@@ -79,7 +117,7 @@ fn load_config_file(path: &Utf8PathBuf, composer: &mut MergeComposer) -> Result<
     Ok(())
 }
 
-/// Load configuration with full layer precedence.
+/// Load configuration with full layer precedence from the process environment.
 ///
 /// This function loads configuration from all available sources:
 /// 1. Application defaults defined in the struct
@@ -89,6 +127,9 @@ fn load_config_file(path: &Utf8PathBuf, composer: &mut MergeComposer) -> Result<
 ///
 /// Later sources override earlier ones. After merging, the configuration is
 /// semantically validated via `AppConfig::normalize_and_validate`.
+///
+/// File discovery uses the process-backed environment source, including its
+/// platform home and configuration-directory fallbacks.
 ///
 /// # Errors
 ///
@@ -101,14 +142,17 @@ fn load_config_file(path: &Utf8PathBuf, composer: &mut MergeComposer) -> Result<
 ///   `(command_intent, agent.mode)` combinations or missing host mount paths
 pub fn load_config(options: &ConfigLoadOptions) -> Result<AppConfig> {
     let env = mockable::DefaultEnv;
-    load_config_with_env(&env, options)
+    load_config_with_source(&env, process_env_source(), options)
 }
 
 /// Load configuration with full layer precedence using an injected environment.
 ///
 /// This function enables deterministic unit and behavioural testing without
-/// mutating the process environment. After merging, the configuration is
-/// semantically validated via `AppConfig::normalize_and_validate`.
+/// mutating the process environment. Both the `PODBOT_*` value layer and file
+/// discovery read the supplied environment; discovery is closed over the named
+/// inputs and never falls back to the host's home or XDG locations. After
+/// merging, the configuration is semantically validated via
+/// `AppConfig::normalize_and_validate`.
 ///
 /// # Errors
 ///
@@ -123,6 +167,17 @@ pub fn load_config_with_env<E: mockable::Env>(
     env: &E,
     options: &ConfigLoadOptions,
 ) -> Result<AppConfig> {
+    let discovery_source = discovery_env_source(env);
+    load_config_with_source(env, discovery_source, options)
+}
+
+/// Load configuration with full layer precedence using an explicit discovery
+/// source.
+fn load_config_with_source<E: mockable::Env>(
+    env: &E,
+    discovery_source: SharedEnvSource,
+    options: &ConfigLoadOptions,
+) -> Result<AppConfig> {
     let mut composer = MergeComposer::new();
 
     // Layer 1: Defaults (serialized from AppConfig::default()).
@@ -133,7 +188,7 @@ pub fn load_config_with_env<E: mockable::Env>(
     composer.push_defaults(defaults);
 
     // Layer 2: Configuration file.
-    let config_path = resolve_config_path(env, options);
+    let config_path = resolve_config_path(env, options, discovery_source);
 
     if let Some(ref path) = config_path {
         load_config_file(path, &mut composer)?;
@@ -165,15 +220,14 @@ pub fn load_config_with_env<E: mockable::Env>(
 fn resolve_config_path<E: mockable::Env>(
     env: &E,
     options: &ConfigLoadOptions,
+    discovery_source: SharedEnvSource,
 ) -> Option<Utf8PathBuf> {
-    options.config_path_hint.clone().map_or_else(
-        || env_path(env).or_else(|| discover_config_path(options.discover_config)),
-        |hint| {
-            hint.exists()
-                .then_some(hint)
-                .or_else(|| discover_config_path(options.discover_config))
-        },
-    )
+    match options.config_path_hint.as_ref() {
+        Some(hint) if hint.exists() => Some(hint.clone()),
+        Some(_) => discover_config_path(options.discover_config, discovery_source),
+        None => env_path(env)
+            .or_else(|| discover_config_path(options.discover_config, discovery_source)),
+    }
 }
 
 /// Use `PODBOT_CONFIG_PATH` only when its injected value names an existing path.
@@ -187,7 +241,7 @@ fn env_path<E: mockable::Env>(env: &E) -> Option<Utf8PathBuf> {
 
 /// Select the first existing UTF-8 discovery candidate when discovery is enabled.
 /// For example, disabled discovery yields `None` without probing candidates.
-fn discover_config_path(enabled: bool) -> Option<Utf8PathBuf> {
+fn discover_config_path(enabled: bool, discovery_source: SharedEnvSource) -> Option<Utf8PathBuf> {
     if !enabled {
         return None;
     }
@@ -195,6 +249,7 @@ fn discover_config_path(enabled: bool) -> Option<Utf8PathBuf> {
     let discovery = ConfigDiscovery::builder("podbot")
         .config_file_name("config.toml")
         .dotfile_name(".podbot.toml")
+        .env_source(discovery_source)
         .build();
     discovery
         .candidates()
@@ -261,4 +316,37 @@ fn serialize_agent_override<T: serde::Serialize>(
         }
         .into()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for discovery environment snapshotting.
+
+    use super::discovery_env_source;
+
+    /// The snapshot exposes only the discovery inputs and no host fallbacks.
+    #[test]
+    fn discovery_env_source_is_closed_over_named_inputs() {
+        let mut env = mockable::MockEnv::new();
+        env.expect_string().returning(|key| match key {
+            "HOME" => Some(String::from("/fake/home")),
+            "XDG_CONFIG_HOME" => Some(String::from("/fake/xdg")),
+            "UNRELATED_SECRET" => Some(String::from("secret")),
+            _ => None,
+        });
+
+        let source = discovery_env_source(&env);
+
+        assert_eq!(
+            source.get("HOME").as_deref(),
+            Some(std::ffi::OsStr::new("/fake/home"))
+        );
+        assert_eq!(
+            source.get("XDG_CONFIG_HOME").as_deref(),
+            Some(std::ffi::OsStr::new("/fake/xdg"))
+        );
+        assert!(source.get("UNRELATED_SECRET").is_none());
+        assert!(source.home_fallback().is_none());
+        assert!(source.config_dir_fallback().is_none());
+    }
 }

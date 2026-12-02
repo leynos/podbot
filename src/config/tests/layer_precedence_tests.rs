@@ -1,10 +1,10 @@
 //! Layer precedence tests for `MergeComposer` config composition.
 
-use crate::config::AppConfig;
 use crate::config::tests::helpers::{
     assert_config_has_defaults, create_composer_with_defaults, create_composer_with_file_and_env,
     merge_config,
 };
+use crate::config::{AgentMode, AppConfig};
 use ortho_config::MergeComposer;
 use ortho_config::serde_json::json;
 use rstest::rstest;
@@ -227,4 +227,39 @@ fn layer_precedence_serialized_defaults_works(
 
     // Verify the config matches the expected defaults.
     assert_config_has_defaults(&config);
+}
+
+/// An explicit override equal to the built-in default still beats a file value.
+///
+/// The composer keeps the CLI layer because the host supplied a value, not
+/// because the value differs from the defaults. This mirrors the corrected
+/// v0.10.0 precedence rule for podbot's manual loader.
+#[rstest]
+fn layer_precedence_override_equal_to_default_wins(
+    create_composer_with_defaults: Result<MergeComposer, serde_json::Error>,
+) {
+    let mut composer = create_composer_with_defaults.expect("composer creation should succeed");
+    composer.push_file(json!({ "agent": { "mode": "acp" } }), None);
+    composer.push_cli(json!({ "agent": { "mode": "podbot" } }));
+
+    let config = merge_config(composer).expect("merge should succeed");
+
+    assert_eq!(config.agent.mode, AgentMode::Podbot);
+}
+
+/// A higher-layer array replaces the lower layer's array rather than appending.
+///
+/// Podbot has no append merge strategy, so this pins the replacement contract
+/// that the v0.12.0 merge primitives keep.
+#[rstest]
+fn layer_precedence_higher_array_replaces_lower(
+    create_composer_with_defaults: Result<MergeComposer, serde_json::Error>,
+) {
+    let mut composer = create_composer_with_defaults.expect("composer creation should succeed");
+    composer.push_file(json!({ "agent": { "args": ["file-a", "file-b"] } }), None);
+    composer.push_environment(json!({ "agent": { "args": ["env-a"] } }));
+
+    let config = merge_config(composer).expect("merge should succeed");
+
+    assert_eq!(config.agent.args, vec![String::from("env-a")]);
 }
