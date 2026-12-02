@@ -59,7 +59,7 @@ use crate::config::env_vars::collect_env_vars;
 use crate::config::{AppConfig, ConfigLoadOptions, ConfigOverrides};
 use crate::error::{ConfigError, Result};
 
-/// Environment variables that OrthoConfig's discovery consults.
+/// Environment variables consulted during `OrthoConfig` discovery.
 ///
 /// Discovery names filesystem locations through these variables. Snapshotting
 /// only this bounded set keeps an injected load closed over the caller's values
