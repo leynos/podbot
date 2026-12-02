@@ -402,16 +402,19 @@ parsed is an error, not a fallthrough.
 - `INV-DEP`: `cargo metadata --format-version 1` filtered for
   `ortho_config*`; `cargo tree -i ortho_config`;
   `cargo tree -i ortho_config_macros`.
-- `INV-DISCOVERY`: new `rstest` cases in `tests/load_config_discovery.rs`,
-  including `injected_xdg_home_discovers_the_file`,
+- `INV-DISCOVERY`: new `rstest` cases in
+  `tests/load_config_discovery_env.rs`, including
+  `injected_xdg_config_home_discovers_the_file`,
+  `injected_home_dotfile_is_discovered`,
   `injected_environment_without_a_home_does_not_use_the_host`, and
   `parallel_injected_environments_do_not_cross_talk`.
 - `INV-PRECEDENCE`: new cases in
   `src/config/tests/layer_precedence_tests.rs` for an override equal to the
   default and for array replacement.
-- `INV-SELECTION`: extended cases in `tests/load_config_integration.rs` for a
-  missing `PODBOT_CONFIG_PATH` falling back to discovery and a malformed
-  selected file failing.
+- `INV-SELECTION`: new cases in `tests/load_config_discovery_env.rs` for a
+  missing `PODBOT_CONFIG_PATH` falling back to discovery, an explicit hint
+  suppressing both the selector and discovery, a malformed selected file
+  failing, and a selected directory failing.
 - `INV-FEATURES`: `cargo check --no-default-features`, the no-default-feature
   boundary tests, and the `internal` feature tests still pass:
 
