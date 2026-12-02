@@ -246,7 +246,7 @@ are conservative first estimates.
   850-line limit, the user guide documents empty discovery bases, and a
   proptest pins the sentinel invariant. The retrospective and validation tables
   are complete; final gates and hosted CI remain.
-- [x] (2026-12-02 21:35Z) The fourth assessment round (head `b3907b1`, both
+- [x] (2026-12-02 21:02Z) The fourth assessment round (head `b3907b1`, both
   assessment comments) found a Windows warning-denied build risk from the
   Unix-only imports and `mut` binding, the 411-line discovery test file, and an
   unsearchable-parent test with no valid automatic candidate. The discovery
@@ -258,7 +258,12 @@ are conservative first estimates.
   the real module and unit-test file for `x86_64-pc-windows-msvc` through a
   throwaway probe under `target/windows-probe` (lib and `--tests` both pass with
   `-D warnings`); the probe is untracked. Focused tests, clippy, and
-  `make check-fmt` pass; the full suite and hosted CI remain.
+  `make check-fmt` pass.
+- [x] (2026-12-02 21:07Z) The serialized full default-feature suite passed:
+  1,091 tests across 44 harness invocations, 0 failed and 0 ignored, including
+  `compile_contract` (115 passed in 454 s) and `cli_feature_gating` (109
+  passed). Spelling, Markdown lint, nixie, and the Windows warning-denied
+  cross-checks also pass. Hosted CI and the formal review remain.
 - [ ] `EP-M5` Run the full gate set, CodeRabbit review, push, open the draft
   PR, and drive it to merge under the operator's explicit instruction.
 
@@ -455,6 +460,12 @@ are conservative first estimates.
   directory. The submodule holds one cohesive concern and the loader re-exports
   `discovery_env` (and, under test on Unix, the sentinel), so call sites and
   unit-test paths are unchanged. Date/Author: 2026-12-02, session affda58b.
+- D23. Decision: keep the D21 950-line tolerance for the final head, which
+  measures 923 net lines across 14 `src/` and `tests/` files against
+  `origin/main`. Rationale: the 44 lines added since the 879-line measurement
+  are D22's module documentation, re-exports, and the relocated fixture module;
+  every counted line remains part of the discovery seam or its acceptance
+  evidence. Date/Author: 2026-12-02, session affda58b.
 
 ## Outcomes & retrospective
 
@@ -479,19 +490,22 @@ The migration is implemented on branch
 - Local gates passed: check-fmt, lint, markdownlint, both workflow-contract
   suites, nixie, `cargo check --no-default-features`, the no-default-features
   boundary gate, `cargo +1.89.0 check --all-targets --all-features --locked`,
-  and `make audit`. Focused tests cover 11 discovery cases, 3 loader unit
+  and `make audit`. Focused tests cover 11 discovery cases, 4 loader unit
   cases, 16 loader integration cases, and 2 CLI contracts; the serial harnesses
-  passed 115 and 109 tests. The parallel full suite passed 1074 tests with five
-  explained failures that the fixed/serial runs clear.
+  passed 115 and 109 tests. A clean serialized full default-feature suite
+  (`--all-targets --all-features -- --test-threads=1`) then passed 1,091 tests
+  across 44 harness invocations with no failures or skips, and the Windows
+  warning-denied compile probe passed (D22).
 
 Retrospective: the host's shared Cargo package-cache lock and saturated compile
-admission made full-suite runs unreliable locally, so the two UI harnesses were
-serialized and hosted CI became the authoritative full-suite gate. The MSRV
-raise exposed compiler-coupled UI fixtures and a latent parallel-trybuild race;
-both are now recorded and handled. The upstream empty-environment-base change
-is the only deliberate behavioural difference and is documented as D16.
-Remaining delivery work is the hosted CI run on the final head, the formal
-review, and the authorized merge; release remains with the maintainer.
+admission repeatedly starved full-suite runs earlier in the task. The final run
+was serialized with `--test-threads=1`, completed cleanly, and hosted CI
+remains the independent full-suite and feature-matrix gate. The MSRV raise
+exposed compiler-coupled UI fixtures and a latent parallel-trybuild race; both
+are now recorded and handled. The upstream empty-environment-base change is the
+only deliberate behavioural difference and is documented as D16. Remaining
+delivery work is the hosted CI run on the final head, the formal review, and
+the authorized merge; release remains with the maintainer.
 
 ## Context and orientation
 
