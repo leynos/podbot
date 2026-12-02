@@ -656,6 +656,13 @@ If a config-path hint is supplied but missing, podbot falls back to discovery
 and ignores `PODBOT_CONFIG_PATH` to avoid silently loading an unrelated
 configuration via the process environment.
 
+If a config-path hint or `PODBOT_CONFIG_PATH` value exists but its metadata
+cannot be inspected, podbot fails the load with a
+`failed to inspect configuration path` error. Only a path that does not exist
+triggers the fallback to discovery. Treating an inspection failure as absence
+could hide permission or path-shape errors and silently load an unrelated file.
+The [user's guide](users-guide.md) documents the user-facing behaviour.
+
 Discovery reads the injected environment. `load_config_with_env` snapshots the
 discovery inputs (`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `APPDATA`,
 `LOCALAPPDATA`, `HOME`, `USERPROFILE`) from the supplied `mockable::Env`, so a

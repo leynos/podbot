@@ -341,6 +341,11 @@ are conservative first estimates.
   `snapshot_forwards_every_discovery_variable` now sets distinct values for all
   six names and asserts each is forwarded; the discovery unit suite passes 5
   tests, and `cs check` scores the loader module and its test file at 10.00.
+- [x] (2026-12-02 23:55Z) The refreshed pre-merge report kept one Developer
+  Documentation warning: the design document's resolution order did not record
+  the metadata inspection failure. The Configuration section now records the
+  fail-closed rule for both the hint and `PODBOT_CONFIG_PATH`, states that only
+  a non-existent path falls back, and links the user guide.
 - [x] `EP-M5` Publish: the full gate set passes, and draft PR #318 is open
   with hosted CI green.
 - [ ] `EP-M5` Merge: complete the remaining assessments, readiness, and formal
