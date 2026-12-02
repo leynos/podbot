@@ -1,0 +1,458 @@
+# Migrate OrthoConfig from v0.8.0 to v0.12.0
+
+This ExecPlan (execution plan) is a living document. The sections `Constraints`,
+`Tolerances`, `Risks`, `Progress`, `Surprises & discoveries`, `Decision log`,
+`Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
+be kept up to date as work proceeds.
+
+Status: IN PROGRESS
+
+Branch: `issue-316-ortho-config-v0-12-0-migration`
+
+Issue: [leynos/podbot#316](https://github.com/leynos/podbot/issues/316).
+Related open work:
+[leynos/podbot#274](https://github.com/leynos/podbot/issues/274) and
+[leynos/podbot#183](https://github.com/leynos/podbot/issues/183).
+
+## Purpose / big picture
+
+Podbot loads its layered configuration through the `ortho_config` crate. The
+repository currently declares `ortho_config = "0.8.0"` and resolves
+`ortho_config 0.8.0` plus `ortho_config_macros 0.8.0`. The published
+`ortho_config` v0.12.0 release changes configuration discovery, merge
+precedence, environment handling, optional metadata surfaces, and the declared
+Rust floor. This plan upgrades the dependency, imports the upstream release
+documentation, and proves that podbot's observable contracts did not move:
+
+- configuration precedence remains defaults < file < environment < host or CLI
+  overrides;
+- configuration keys, `PODBOT_*` environment variables, and discovery
+  locations keep their names and meanings;
+- `podbot --help`, subcommand parsing, and exit statuses are unchanged;
+- generated and snapshot output, where podbot has any, is unchanged; and
+- the supported compiler floor is accurate for the new dependency graph.
+
+A user can observe success by running `podbot --help`, loading a configuration
+file, setting `PODBOT_*` variables, and passing explicit flags, and seeing the
+same values and diagnostics as before the upgrade. A maintainer can observe
+success by seeing `ortho_config 0.12.0` in `Cargo.lock`, clean `make check-fmt`,
+`make lint`, and `make test` runs, the CI feature combinations still passing,
+and a documented provenance record for the imported guides.
+
+Podbot does not derive `OrthoConfig` for its configuration types and does not
+use the generated CLI, subcommand loaders, documentation IR, agent context,
+Fluent localization, metrics feature, or test-helper crate. It uses the
+declarative merge primitives (`MergeComposer`, `MergeLayer`,
+`MergeProvenance`), the `PostMergeHook` contract, the process file-discovery
+helper, and the runtime re-exports of `serde_json` and `toml`. Most migration
+guide sections are therefore applicability reviews with recorded evidence
+rather than code changes.
+
+A second, related outcome closes the remaining discovery half of #183:
+`load_config_with_env` currently reads configuration *values* and
+`PODBOT_CONFIG_PATH` from the injected `mockable::Env`, but `ConfigDiscovery`
+still reads the live process environment for `XDG_CONFIG_HOME`,
+`XDG_CONFIG_DIRS`, `HOME`, and the Windows equivalents. The upgrade threads a
+snapshot of those discovery inputs into `ConfigDiscoveryBuilder::env_source`,
+so a supplied fake environment cannot fall back to the host user's
+configuration.
+
+## Constraints
+
+- Preserve the configuration precedence and public contracts documented in
+  `docs/users-guide.md`: file discovery order, `PODBOT_*` names, TOML keys, CLI
+  flags, and semantic validation rules.
+- Preserve the manual loader architecture in `src/config/loader.rs` and
+  `src/config/types.rs`. The upgrade must not replace it with derive-generated
+  loading.
+- Preserve the selected-file policy: an existing `--config` hint wins; a
+  missing hint falls back to file discovery and suppresses `PODBOT_CONFIG_PATH`;
+  `PODBOT_CONFIG_PATH` is used only when it names an existing file; otherwise
+  discovery runs when enabled.
+- Keep the `cli`, `internal`, and library-only Cargo feature surfaces working,
+  including `cargo check --no-default-features` and the `cli_feature_gating` and
+  `compile_contract` targets.
+- Do not add a direct dependency on `ortho_config_macros`, `ortho_l10n`,
+  `ortho_config_test_helpers`, or `cargo-orthohelp`.
+- Do not change runtime behaviour to accommodate the migration. If v0.12.0
+  makes a behaviour change unavoidable, record it in `Decision log` and
+  escalate before accepting it.
+- Import five release documents byte-for-byte from annotated tag `v0.12.0`
+  (commit `00d273c3bf3fa0b8009195c67be354df907c4a41`) and verify each SHA-256
+  against the values in the issue.
+- Keep the pre-existing OrthoConfig guide as a historical document instead of
+  deleting it, and record every relative-link mapping introduced by the import
+  prefix.
+- Keep all prose in en-GB-oxendict spelling.
+- Use Makefile targets for quality gates and capture long output with `tee`
+  and `set -o pipefail`.
+- Keep the pinned nightly toolchain `nightly-2026-11-13` unless a test proves
+  it cannot build the upgraded graph. Do not update dated compiler pins
+  speculatively.
+- Leave merge and release to the maintainer.
+
+## Tolerances (exception triggers)
+
+The comparison base is the worktree at commit `a9b7f93` on
+`issue-316-ortho-config-v0-12-0-migration`. ExecPlan files are excluded from
+every size count. Counts are net lines (additions minus deletions) from
+`git diff --numstat` against that commit. Historical evidence: the completed
+`docs/execplans/adopt-ortho-config-v0-8-0.md` (362 lines) performed a similar
+but smaller upgrade with scope-based rather than numeric tolerances; no prior
+plan in this repository records a repeatedly raised numeric budget, so these
+are conservative first estimates.
+
+- Files: if implementation changes more than 25 non-ExecPlan files, stop and
+  escalate.
+- Code: if production source, test, and executable-script changes exceed 400
+  net lines, stop and escalate.
+- Configuration: if manifest, lockfile, and CI changes exceed 400 net lines,
+  stop and escalate. A targeted lockfile update that rewrites unrelated
+  packages breaches this limit.
+- Documentation: if documentation changes, including the mandated byte-for-byte
+  imports, exceed 8,000 net lines, stop and escalate.
+- Interface: any public API removal, rename, or signature change beyond
+  extending `load_config_with_env`'s documented discovery behaviour requires
+  escalation.
+- Dependencies: any new direct dependency, feature change, or transitive
+  version outside the `ortho_config` 0.12.0 graph requires escalation.
+- Architecture: replacing the manual `MergeComposer` pipeline, or making
+  `load_config` lose its process-backed platform fallbacks, requires escalation.
+- Iterations: if compile or test failures remain after three focused repair
+  rounds, stop and document the remaining errors before proceeding.
+- Ambiguity: if the repository and the prompt disagree about the target issue,
+  repository, or required deliverable, record the evidence and choose the
+  interpretation that matches the checked-out repository, then report the
+  deviation.
+
+## Risks
+
+- Risk: the v0.12.0 `OrthoError`, `MergeLayer`, `PostMergeContext`, or discovery
+  APIs changed in a way that breaks podbot's manual merge. Severity: medium.
+  Likelihood: low. Mitigation: bump the dependency first, run a narrow
+  `cargo check`, and adapt only the affected code before touching docs.
+- Risk: `MapEnv` injection changes discovery in production because the
+  process-backed path accidentally loses platform home fallbacks. Severity:
+  high. Likelihood: low. Mitigation: keep `load_config` on the default
+  `ProcessEnv` source and test the injected path separately.
+- Risk: the injected snapshot omits a discovery variable that ortho_config
+  consults, so a fake environment silently reads the host. Severity: high.
+  Likelihood: low. Mitigation: enumerate the six documented inputs, add a
+  hermetic test, and cross-check against the upstream candidate source.
+- Risk: raising `rust-version` to 1.89.0 breaks the UI tests that spawn the
+  exact MSRV toolchain. Severity: medium. Likelihood: low. Mitigation: confirm
+  `1.89.0` is installed, run the two UI consumers, and update the developer
+  guide's install command in the same change.
+- Risk: the issue's `docs/users-guide.md` checksum appears not to match because
+  a naive `sha256sum` reads the clone's default branch. Severity: low.
+  Likelihood: high. Mitigation: always hash `git show <release-commit>:<path>`
+  and import from that blob, never from the working tree.
+- Risk: a live sibling session is building the canonical `issue-316-…` branch
+  in another worktree. Severity: medium. Likelihood: high. Mitigation: use a
+  distinct branch name in this worktree, do not check out or rewrite the
+  sibling's branch, and keep this delivery self-contained.
+
+## Progress
+
+- [x] (2026-12-02 12:30Z) Surveyed the worktree, remotes, issues, and live
+  Lody sessions; identified the prompt's `mxd#759` reference as a mismatch and
+  the matching podbot issue as #316.
+- [x] (2026-12-02 12:35Z) Resolved the upstream tag object and release commit,
+  and verified all five document SHA-256 values from the release commit.
+- [x] (2026-12-02 12:56Z) Delegated the baseline gate inventory.
+- [ ] `EP-M1` Import the five release documents, archive the local v0.8.0
+  guide, and record provenance and link mappings.
+- [ ] `EP-M2` Align `ortho_config` at 0.12.0, raise the Rust floor, and update
+  the lockfile with a targeted update.
+- [ ] `EP-M3` Thread the injected environment into discovery and add the
+  regression tests.
+- [ ] `EP-M4` Record the migration-guide applicability matrix and update the
+  design, developer, and user documentation.
+- [ ] `EP-M5` Run the full gate set, CodeRabbit review, push, open the draft
+  PR, and drive it to merge.
+
+## Surprises & discoveries
+
+- Observation: the worktree's remote is `leynos/podbot`, and the same task body
+  exists on two issues: `leynos/podbot#316` (v0.8.0 → v0.12.0, matching this
+  checkout) and `leynos/mxd#759` (v0.10.0 → v0.12.0, matching a different
+  repository). Evidence: `git remote -v`, the two issue bodies, and the Lody
+  session list. Impact: the implementation targets podbot#316; the mxd issue is
+  recorded as out of scope for this checkout.
+- Observation: `origin/issue-316-migrate-from-ortho-config-v0-8-0-to-v0-12-0`
+  exists at the main tip, and a live sibling Lody session (`0680c999`) has that
+  branch checked out in another worktree with three documentation commits.
+  Evidence: `git worktree list`, `lody_session_list`. Impact: this session uses
+  a distinct branch and does not check out, rebase, or force-push the sibling's
+  branch.
+- Observation: the issue's checksum for `docs/users-guide.md` matches the
+  release commit's blob (`cf9bfb6f…`) but not the clone's default-branch
+  working tree (`62efb481…`). Evidence: `git show <commit>:docs/users-guide.md
+  | sha256sum`. Impact: imports are taken from `git show`, never from a checked
+  out default branch.
+
+## Decision log
+
+- D1. Decision: implement against `leynos/podbot#316`, not `leynos/mxd#759`.
+  Rationale: this session's worktree is a `leynos/podbot` checkout whose
+  baseline (`a9b7f93`, `ortho_config = "0.8.0"`, nightly-2026-11-13) matches
+  podbot#316 exactly; mxd#759's baseline names files and commits that do not
+  exist here, and no mxd worktree is bound to this session. Date/Author:
+  2026-12-02, session affda58b.
+- D2. Decision: use branch
+  `issue-316-ortho-config-v0-12-0-migration` rather than the canonical
+  `issue-316-migrate-from-ortho-config-v0-8-0-to-v0-12-0`. Rationale: the
+  canonical branch is checked out in a live sibling worktree, so Git refuses to
+  check it out here; a distinct name avoids disturbing that session while still
+  identifying the issue. Date/Author: 2026-12-02, session affda58b.
+- D3. Decision: inject only the six discovery inputs (`XDG_CONFIG_HOME`,
+  `XDG_CONFIG_DIRS`, `APPDATA`, `LOCALAPPDATA`, `HOME`, `USERPROFILE`) by name.
+  Rationale: `mockable::Env::all()` would enumerate unrelated process secrets,
+  which OrthoConfig's `EnvSource` contract deliberately avoids; named reads
+  match the upstream candidate source. Date/Author: 2026-12-02, session
+  affda58b.
+- D4. Decision: keep `load_config` on the default `ProcessEnv` source.
+  Rationale: the process-backed convenience entry point must retain platform
+  home and config-directory fallbacks; only the explicitly injected entry point
+  becomes hermetic. Date/Author: 2026-12-02, session affda58b.
+- D5. Decision: import the v0.9.0, v0.10.0, v0.11.0, and v0.12.0 migration
+  guides plus the v0.12.0 user's guide. Rationale: podbot starts at v0.8.0, so
+  every intervening guide is part of the migration record; the issue lists them
+  explicitly. Date/Author: 2026-12-02, session affda58b.
+- D6. Decision: archive the locally edited v0.8.0 guide unchanged rather than
+  deleting it. Rationale: the file is not byte-identical to upstream v0.8.0 (it
+  was locally edited for en-GB spelling and phrasing), so it is a repository
+  artefact worth retaining for historical guidance. Date/Author: 2026-12-02,
+  session affda58b.
+
+## Outcomes & retrospective
+
+To be completed at delivery. The intended outcome is a focused migration commit
+series with imported-document provenance, a before/after dependency graph,
+compiler and feature evidence, an applicability matrix for every guide section,
+the injected-discovery regression tests, and the exact gate commands and
+results. Merge and release remain with the maintainer.
+
+## Context and orientation
+
+`Cargo.toml` is a single-package manifest (no virtual workspace) declaring
+`ortho_config = "0.8.0"` at line 52 and `rust-version = "1.88"` at line 5.
+`rust-toolchain.toml` pins `nightly-2026-11-13` with `rustfmt` and `clippy`.
+`Cargo.lock` resolves one `ortho_config 0.8.0` and one
+`ortho_config_macros 0.8.0`.
+
+`src/config/loader.rs` owns the manual layer composition. `load_config`
+constructs `mockable::DefaultEnv` and calls `load_config_with_env`.
+`load_config_with_env` serializes `AppConfig::default()`, resolves the
+configuration path, reads a TOML file through `cap_std::fs_utf8::Dir`, collects
+`PODBOT_*` values, builds host overrides, and calls
+`AppConfig::merge_from_layers` before `normalize_and_validate`. The private
+`resolve_config_path`, `env_path`, and `discover_config_path` helpers implement
+the selected-file policy; `discover_config_path` currently calls
+`ConfigDiscovery::builder("podbot").config_file_name("config.toml").
+dotfile_name(".podbot.toml").build()`
+without an environment source, so it reads the live process environment.
+
+`src/config/env_vars.rs` maps the documented `PODBOT_*` names to JSON paths
+with fail-fast boolean and integer parsing, and validates at first use that no
+spec path is a prefix of another. `src/config/types.rs` implements
+`AppConfig::merge_from_layers` over the `ortho_config` declarative primitives
+and rejects empty or mismatched caller defaults layers.
+`src/config/validation.rs` performs post-merge semantic validation.
+
+The public boundary is
+`podbot::config::{load_config, load_config_with_env,
+ConfigLoadOptions, ConfigOverrides, AppConfig, …}`.
+The CLI adapter `podbot::cli::Cli::config_load_options` maps parsed flags to
+`ConfigLoadOptions`; `src/main.rs` maps load failures to `eyre::Report` and
+therefore a non-zero exit status.
+
+Tests live in `src/config/tests/` (unit), `tests/load_config_integration.rs`,
+`tests/load_config_image_resolution.rs`, and the `rstest-bdd` suites
+`tests/bdd_config_loader.rs` and `tests/bdd_config.rs` with features under
+`tests/features/`. Test support uses `mockable::MockEnv`; the only remaining
+process-environment mutation in the configuration area is
+`tests/bdd_repository_cloning_e2e_helpers/container.rs` setting `DOCKER_HOST`
+for `testcontainers`, which has no in-process seam.
+
+CI runs `make test-workflow-contracts`, `make workflow-contracts`,
+`make check-fmt`, `make spelling`, Markdown lint, `make audit`, `make lint`,
+`cargo check --no-default-features`, the no-default-feature boundary tests, the
+`internal` feature tests, coverage, and `make nixie`. The MSRV lane installs
+the version in `Cargo.toml` and runs
+`cargo check --all-targets --all-features --locked`. The UI verification
+consumers spawn the exact MSRV toolchain.
+
+## Conformance basis
+
+- Governing instructions: `AGENTS.md` at commit `a9b7f93`.
+- Issue: [podbot#316](https://github.com/leynos/podbot/issues/316), "Migrate
+  from ortho_config v0.8.0 to v0.12.0".
+- Carried criteria: [podbot#183](https://github.com/leynos/podbot/issues/183)
+  (injected-environment discovery) and
+  [podbot#274](https://github.com/leynos/podbot/issues/274) (v0.8.0 → v0.10.0
+  migration context).
+- Upstream release: annotated tag `v0.12.0`, tag object
+  `33317381aeab22b4639aa1733658b1c23e2baa2a`, release commit
+  `00d273c3bf3fa0b8009195c67be354df907c4a41` in
+  <https://github.com/leynos/ortho-config>.
+- Upstream guides: `docs/v0-9-0-migration-guide.md`,
+  `docs/v0-10-0-migration-guide.md`, `docs/v0-11-0-migration-guide.md`,
+  `docs/v0-12-0-migration-guide.md`, and `docs/users-guide.md` at that commit.
+- Architecture:
+  [ADR 001](adrs/adr-0001-define-the-stable-public-library-boundary.md) (stable
+  public library boundary); `docs/podbot-design.md` "Configuration" and
+  "OrthoConfig" sections.
+- Requirements and gaps:
+  - `REQ-DEP`: the declared and resolved OrthoConfig graph is 0.12.0 with no
+    stale duplicate.
+  - `REQ-DISCOVERY`: an injected environment controls discovery as well as
+    value reads, with no host home fallback.
+  - `REQ-PRECEDENCE`: defaults < file < environment < explicit overrides, even
+    when an override equals the default.
+  - `REQ-SELECTION`: the documented hint / `PODBOT_CONFIG_PATH` / discovery
+    policy and its failure visibility are unchanged.
+  - `REQ-MSRV`: the declared floor matches the locked graph and every target
+    builds on it.
+  - `REQ-DOCS`: imported guides are byte-identical, provenance is recorded, and
+    local guidance reflects the new dependency and behaviour.
+  - `GAP-DISCOVERY`: `discover_config_path` ignores the injected environment
+    (pre-existing, carried from #183).
+
+## Verification plan
+
+### Abstract model
+
+Configuration loading takes an options value (hint, discovery flag, overrides,
+command intent), an environment reader, and a filesystem. It produces either an
+`AppConfig` or a `PodbotError`. The environment reader supplies `PODBOT_*`
+values, the `PODBOT_CONFIG_PATH` selector, and the discovery inputs. Layer
+precedence is a total order over defaults, file, environment, and explicit
+overrides; later layers replace scalars and arrays and merge objects
+recursively. Discovery is a candidate sequence: the hint when it exists, then
+the environment selector when no hint was supplied and the path exists, then
+enabled automatic candidates. A selected file that exists but cannot be read or
+parsed is an error, not a fallthrough.
+
+### Invariants and lemmas
+
+- `INV-DEP`: `cargo metadata` resolves exactly one `ortho_config` at 0.12.0 and
+  exactly one `ortho_config_macros` at 0.12.0. Verified by metadata parsing.
+- `INV-DISCOVERY`: for any injected environment `E` and any host environment,
+  `load_config_with_env(E, options)` considers only discovery paths derived from
+  `E` plus the process working directory; it never consults the host's `HOME`
+  or user configuration directories. Verified by a hermetic test that supplies
+  a fake home and XDG tree, by a test that supplies none and observes defaults,
+  and by a two-thread test with distinct environments.
+- `INV-PRECEDENCE`: for every field, a higher layer's value wins over a lower
+  layer's; an explicit override equal to the default still wins. Verified by
+  `rstest` cases over the declarative composer and the public loader.
+- `INV-SELECTION`: for every combination of hint presence/existence,
+  `PODBOT_CONFIG_PATH` presence/existence, and discovery flag, the selected
+  path matches the documented policy, and a malformed selected file returns an
+  error. Verified by table tests.
+- `INV-FEATURES`: `cargo check --no-default-features`, the no-default-feature
+  boundary tests, and the `internal` feature tests still pass. Verified by CI
+  commands.
+- `INV-MSRV`: `cargo +1.89.0 check --all-targets --all-features --locked`
+  passes. Verified by the MSRV lane command.
+
+### Axioms (trusted, not verified here)
+
+- OrthoConfig's documented `EnvSource`, `ConfigDiscovery`, and declarative merge
+  semantics at the release commit behave as its guides state. This plan tests
+  podbot's use of that interface, not OrthoConfig's internals.
+- `mockable::Env` returns the values a test supplies and `None` otherwise.
+- The filesystem reports existence, readability, and content for the temporary
+  files the tests create.
+
+### Verification methods and artefacts
+
+- `INV-DEP`: `cargo metadata --format-version 1` filtered for
+  `ortho_config*`; `cargo tree -i ortho_config`;
+  `cargo tree -i ortho_config_macros`.
+- `INV-DISCOVERY`: new `rstest` cases in `tests/load_config_discovery.rs`,
+  including `injected_xdg_home_discovers_the_file`,
+  `injected_environment_without_a_home_does_not_use_the_host`, and
+  `parallel_injected_environments_do_not_cross_talk`.
+- `INV-PRECEDENCE`: new cases in
+  `src/config/tests/layer_precedence_tests.rs` for an override equal to the
+  default and for array replacement.
+- `INV-SELECTION`: extended cases in `tests/load_config_integration.rs` for a
+  missing `PODBOT_CONFIG_PATH` falling back to discovery and a malformed
+  selected file failing.
+- `INV-FEATURES`: `cargo check --no-default-features`, the no-default-feature
+  boundary tests, and the `internal` feature tests still pass:
+
+  ```sh
+  make test TEST_FLAGS='--no-default-features --test cli_feature_gating --test compile_contract'
+  make test TEST_FLAGS='--features internal'
+  ```
+
+- `INV-MSRV`: `cargo +1.89.0 check --all-targets --all-features --locked` from
+  outside the checkout (to avoid the nightly `.cargo/config.toml`), plus the
+  two UI verification consumers in the default suite.
+- Full gates: `make check-fmt`, `make lint`, `make test`, `make spelling`,
+  `make markdownlint`, `make nixie`, `make test-workflow-contracts`, and
+  `make workflow-contracts`, each with `set -o pipefail` and `tee` to
+  `/tmp/<gate>-issue-316-ortho-config-v0-12-0-migration.out`.
+
+### Non-vacuity
+
+Each new test fails if the behaviour it protects regresses: removing the
+`env_source` call makes `injected_xdg_home_discovers_the_file` and
+`parallel_injected_environments_do_not_cross_talk` fail; removing the CLI layer
+push makes the equal-to-default case fail; changing the missing-selector policy
+makes the fallback case fail. The discovery tests use real temporary files and
+assert a loaded value, not merely a `Some` path.
+
+## Milestones
+
+### EP-M1 — Import the release documentation
+
+Assigned: `REQ-DOCS`. End state: the five upstream documents exist under the
+established `docs/ortho-config-` prefix with verified hashes; the previous
+local guide is under `docs/archive/`; `docs/ortho-config-doc-provenance.md`
+records source identity, destinations, hashes, and link mappings;
+`docs/contents.md` lists the new documents. Acceptance: `sha256sum` output
+equals the values in the issue; no imported byte is rewritten; `make check-fmt`
+accepts the Markdown. Recovery: re-run the `git show` copy commands; they are
+idempotent.
+
+### EP-M2 — Align the dependency and compiler floor
+
+Assigned: `REQ-DEP`, `REQ-MSRV`. End state: `Cargo.toml` declares
+`ortho_config = "0.12.0"` and `rust-version = "1.89.0"`; `Cargo.lock` resolves
+0.12.0 for the facade and macros; `README.md` and the developer guide state
+1.89. Acceptance: `cargo metadata` shows one 0.12.0 runtime and macros crate;
+`cargo check` passes on the pinned nightly;
+`cargo +1.89.0 check --all-targets --all-features --locked` passes. Recovery:
+revert the manifest and lockfile together; never hand-edit the lockfile.
+
+### EP-M3 — Thread the injected environment into discovery
+
+Assigned: `REQ-DISCOVERY`, `GAP-DISCOVERY`. End state: `load_config_with_env`
+builds a named-variable `MapEnv` and passes it to
+`ConfigDiscoveryBuilder::env_source`; `load_config` keeps the process source;
+new tests prove hermetic discovery and parallel isolation. Acceptance: the new
+tests pass, existing discovery/selection tests pass, and no configuration test
+mutates the process environment. Recovery: the change is local to
+`src/config/loader.rs` plus tests; revert it without touching the dependency
+upgrade.
+
+### EP-M4 — Record applicability and update local guidance
+
+Assigned: `REQ-DOCS`, `REQ-PRECEDENCE`, `REQ-SELECTION`. End state:
+`docs/ortho-config-migration-notes.md` records every guide section as applied,
+verified, not applicable, or not adopted with evidence; `docs/users-guide.md`,
+`docs/developers-guide.md`, and `docs/podbot-design.md` describe the version,
+MSRV, and injected-discovery behaviour accurately. Acceptance: prose passes the
+spelling and Markdown gates, and every claim cites a test or code location.
+
+### EP-M5 — Validate and deliver
+
+Assigned: all. End state: the full gate set passes, CodeRabbit has no
+unresolved findings, the branch is pushed, a draft PR closes #316, and the PR
+is driven to equilibrium and merged. Acceptance: CI green; `gh pr view` shows
+the draft/ready state; the merge commit exists. Recovery: each gate logs to
+`/tmp` so a failure can be diagnosed without re-running unrelated gates.
