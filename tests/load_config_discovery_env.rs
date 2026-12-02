@@ -353,6 +353,11 @@ fn unreadable_selector_fails_even_with_a_valid_automatic_candidate() {
         .expect("the fixture root should open");
     dir.set_permissions("unreadable-selector.toml", Permissions::from_mode(0o000))
         .expect("the selector should be made unreadable");
+    // A privileged process can bypass mode bits; skip rather than assert a
+    // denial it cannot observe.
+    if dir.read_to_string("unreadable-selector.toml").is_ok() {
+        return;
+    }
     let env = env_with(&[
         ("PODBOT_CONFIG_PATH", unreadable.as_str()),
         ("XDG_CONFIG_HOME", tree.xdg_config_home.as_str()),
@@ -384,6 +389,13 @@ fn unsearchable_selector_parent_is_reported() {
     let blocked_file = tree.path("blocked").join("config.toml");
     dir.set_permissions("blocked", Permissions::from_mode(0o000))
         .expect("the selector parent should be made unsearchable");
+    // A privileged process can bypass mode bits; skip rather than assert a
+    // denial it cannot observe.
+    if Dir::open_ambient_dir(tree.path("blocked"), ambient_authority()).is_ok() {
+        dir.set_permissions("blocked", Permissions::from_mode(0o700))
+            .expect("the selector parent permissions should be restored");
+        return;
+    }
     let env = env_with(&[("PODBOT_CONFIG_PATH", blocked_file.as_str())]);
 
     let result = load_config_with_env(&env, &ConfigLoadOptions::default());

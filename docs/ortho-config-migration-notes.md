@@ -128,7 +128,27 @@ records the decision as D16.
 
 ## Validation evidence
 
-The ExecPlan at `docs/execplans/issue-316-ortho-config-v0-12-0-migration.md`
-lists the exact commands. Its `Progress` and `Outcomes & retrospective`
-sections will record the completed results before delivery; until then,
-validation is pending.
+Local validation used the pinned `nightly-2026-11-13` and the shared Cargo
+cache in offline mode. The two UI harnesses were serialized because parallel
+trybuild instances race under heavy host load.
+
+| Gate                                                        | Result                                                                                                                    |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `make check-fmt`                                            | PASS                                                                                                                      |
+| `make lint`                                                 | PASS                                                                                                                      |
+| `make markdownlint` (with spelling)                         | PASS                                                                                                                      |
+| `make test-workflow-contracts`                              | PASS                                                                                                                      |
+| `make workflow-contracts`                                   | PASS                                                                                                                      |
+| `make nixie`                                                | PASS                                                                                                                      |
+| `cargo check --no-default-features`                         | PASS                                                                                                                      |
+| Focused tests                                               | 11 discovery, 3 loader unit plus a sentinel property, 16 loader integration, and 2 CLI contract tests passed              |
+| Serial `compile_contract`                                   | 115 passed                                                                                                                |
+| Serial `cli_feature_gating`                                 | 109 passed                                                                                                                |
+| No-default-features boundary gate                           | PASS (114 `compile_contract` tests)                                                                                       |
+| Full default suite (parallel)                               | 1074 passed, 5 explained failures (stale MSRV assertions and parallel-trybuild races), all clear on the fixed/serial runs |
+| Hosted CI full suite                                        | 2,794 Cargo tests and 498 Python tests passed, 0 failed; no-CLI 458, internal 1,286 (4 ignored), coverage 1,050           |
+| `cargo +1.89.0 check --all-targets --all-features --locked` | PASS                                                                                                                      |
+| `make audit`                                                | PASS with seven allowed unmaintained/unsound warnings                                                                     |
+
+The ExecPlan records the exact commands, the imported-document provenance, and
+the applicability decision for every migration-guide section.

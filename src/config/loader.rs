@@ -76,33 +76,38 @@ const DISCOVERY_ENV_VARS: &[&str] = &[
     "USERPROFILE",
 ];
 
-/// A path that cannot name a directory, used to suppress the implicit
+/// A Unix path that cannot name a directory, used to suppress the implicit
 /// `/etc/xdg` fallback for an injected environment with no usable system list.
+#[cfg(any(unix, target_os = "redox"))]
 pub(crate) const INJECTED_XDG_CONFIG_DIRS_SENTINEL: &str =
     "/dev/null/ortho-config-injected-xdg-config-dirs";
 
 /// Snapshot an injected environment's discovery inputs into a closed source.
 ///
 /// The returned source has no platform home or configuration-directory
-/// fallback, so an injected load cannot read the host's locations.
+/// fallback, so an injected load cannot read the host's locations. On Unix,
 /// `OrthoConfig` otherwise falls back to `/etc/xdg` when `XDG_CONFIG_DIRS` is
 /// absent or empty; that implicit host-wide list is replaced with a path that
-/// cannot name a directory. Explicit non-empty lists, including
-/// caller-supplied system directories, are preserved. For example, an empty
-/// environment yields a source whose only candidates come from the process
-/// working directory.
+/// cannot name a directory. Windows has no such default, so no sentinel is
+/// added there. Explicit non-empty lists, including caller-supplied system
+/// directories, are preserved. For example, an empty environment yields a
+/// source whose only candidates come from the process working directory.
 pub(crate) fn discovery_env<E: mockable::Env>(env: &E) -> MapEnv {
     let mut source: MapEnv = DISCOVERY_ENV_VARS
         .iter()
         .filter_map(|name| env.string(name).map(|value| (*name, value)))
         .collect();
 
-    // Decide from the value already captured in the snapshot, never from a
-    // second read: an environment that changed between reads could otherwise
-    // leave neither a list nor the sentinel, reopening the `/etc/xdg` fallback.
-    let captured_dirs = source.get("XDG_CONFIG_DIRS");
-    if !has_usable_xdg_config_dirs(captured_dirs.as_deref()) {
-        source.insert("XDG_CONFIG_DIRS", INJECTED_XDG_CONFIG_DIRS_SENTINEL);
+    #[cfg(any(unix, target_os = "redox"))]
+    {
+        // Decide from the value already captured in the snapshot, never from a
+        // second read: an environment that changed between reads could
+        // otherwise leave neither a list nor the sentinel, reopening the
+        // `/etc/xdg` fallback.
+        let captured_dirs = source.get("XDG_CONFIG_DIRS");
+        if !has_usable_xdg_config_dirs(captured_dirs.as_deref()) {
+            source.insert("XDG_CONFIG_DIRS", INJECTED_XDG_CONFIG_DIRS_SENTINEL);
+        }
     }
 
     source
@@ -112,6 +117,7 @@ pub(crate) fn discovery_env<E: mockable::Env>(env: &E) -> MapEnv {
 ///
 /// The check mirrors `OrthoConfig`'s split-and-filter rule, so an empty value
 /// or a value such as `":"` counts as no usable list.
+#[cfg(any(unix, target_os = "redox"))]
 fn has_usable_xdg_config_dirs(list: Option<&OsStr>) -> bool {
     list.is_some_and(|value| std::env::split_paths(value).any(|path| !path.as_os_str().is_empty()))
 }

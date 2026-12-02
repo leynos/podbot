@@ -1,13 +1,19 @@
 //! Unit tests for the injected discovery environment snapshot.
 
-use std::ffi::OsStr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use mockable::MockEnv;
 use ortho_config::EnvSource;
 
-use crate::config::loader::{INJECTED_XDG_CONFIG_DIRS_SENTINEL, discovery_env};
+use crate::config::loader::discovery_env;
+
+#[cfg(any(unix, target_os = "redox"))]
+use std::ffi::OsStr;
+#[cfg(any(unix, target_os = "redox"))]
+use std::sync::Arc;
+#[cfg(any(unix, target_os = "redox"))]
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[cfg(any(unix, target_os = "redox"))]
+use crate::config::loader::INJECTED_XDG_CONFIG_DIRS_SENTINEL;
 
 /// Build a mock environment that returns only the supplied pairs.
 fn env_with(values: &[(&str, &str)]) -> MockEnv {
@@ -21,6 +27,7 @@ fn env_with(values: &[(&str, &str)]) -> MockEnv {
     env
 }
 
+#[cfg(any(unix, target_os = "redox"))]
 #[test]
 fn absent_system_dirs_use_the_non_directory_sentinel() {
     let source = discovery_env(&env_with(&[]));
@@ -31,6 +38,7 @@ fn absent_system_dirs_use_the_non_directory_sentinel() {
     );
 }
 
+#[cfg(any(unix, target_os = "redox"))]
 #[test]
 fn explicit_system_dirs_are_preserved() {
     let source = discovery_env(&env_with(&[("XDG_CONFIG_DIRS", "/opt/acme:/etc/acme")]));
@@ -41,6 +49,7 @@ fn explicit_system_dirs_are_preserved() {
     );
 }
 
+#[cfg(any(unix, target_os = "redox"))]
 #[test]
 fn changing_reads_cannot_reopen_the_system_fallback() {
     let calls = Arc::new(AtomicUsize::new(0));
@@ -66,5 +75,56 @@ fn changing_reads_cannot_reopen_the_system_fallback() {
         calls.load(Ordering::SeqCst),
         1,
         "discovery must read XDG_CONFIG_DIRS exactly once"
+    );
+}
+
+#[cfg(any(unix, target_os = "redox"))]
+mod property_tests {
+    //! Property coverage for the Unix sentinel invariant.
+
+    use std::ffi::OsString;
+
+    use ortho_config::EnvSource;
+    use proptest::prelude::*;
+
+    use super::{discovery_env, env_with};
+    use crate::config::loader::INJECTED_XDG_CONFIG_DIRS_SENTINEL;
+
+    proptest! {
+        #[test]
+        fn snapshot_always_carries_a_system_list(xdg_value in proptest::option::of(any::<String>())) {
+            let env = xdg_value.as_deref().map_or_else(
+                || env_with(&[]),
+                |list| env_with(&[("XDG_CONFIG_DIRS", list)]),
+            );
+            let source = discovery_env(&env);
+            let captured = source.get("XDG_CONFIG_DIRS");
+
+            prop_assert!(
+                captured.is_some(),
+                "the snapshot must always carry XDG_CONFIG_DIRS"
+            );
+            let usable = xdg_value.as_deref().is_some_and(|list| {
+                std::env::split_paths(std::ffi::OsStr::new(list))
+                    .any(|path| !path.as_os_str().is_empty())
+            });
+            let expected = if usable {
+                OsString::from(xdg_value.as_deref().map_or("", |list| list))
+            } else {
+                OsString::from(INJECTED_XDG_CONFIG_DIRS_SENTINEL)
+            };
+            prop_assert_eq!(captured, Some(expected));
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn absent_system_dirs_stay_absent_on_windows() {
+    let source = discovery_env(&env_with(&[]));
+
+    assert!(
+        source.get("XDG_CONFIG_DIRS").is_none(),
+        "Windows has no /etc/xdg default, so no sentinel is inserted"
     );
 }

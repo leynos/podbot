@@ -202,6 +202,11 @@ path does not exist, podbot falls back only to the remaining file-based
 discovery locations (`$XDG_CONFIG_HOME/podbot/config.toml` and
 `~/.podbot.toml`) and does not consult `PODBOT_CONFIG_PATH`.
 
+An empty `XDG_CONFIG_HOME` (or an empty `APPDATA`/`LOCALAPPDATA` on Windows) is
+treated as unset. It never resolves to a path relative to the current working
+directory, so podbot does not load `./podbot/config.toml` merely because the
+variable is present but empty.
+
 **Note:** GitHub App credentials (`app_id`, `installation_id`,
 `private_key_path`) are validated only when GitHub operations are performed.
 Commands like `podbot ps` or `podbot stop` do not require GitHub configuration.
