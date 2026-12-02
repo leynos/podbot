@@ -62,7 +62,7 @@ configuration.
 - Preserve the configuration precedence and public contracts documented in
   `docs/users-guide.md`: file discovery order, `PODBOT_*` names, TOML keys, CLI
   flags, and semantic validation rules.
-- Preserve the manual loader architecture in `src/config/loader.rs` and
+- Preserve the manual loader architecture in `src/config/loader/` and
   `src/config/types.rs`. The upgrade must not replace it with derive-generated
   loading.
 - Preserve the selected-file policy: an existing `--config` hint wins; a
@@ -246,6 +246,19 @@ are conservative first estimates.
   850-line limit, the user guide documents empty discovery bases, and a
   proptest pins the sentinel invariant. The retrospective and validation tables
   are complete; final gates and hosted CI remain.
+- [x] (2026-12-02 21:35Z) The fourth assessment round (head `b3907b1`, both
+  assessment comments) found a Windows warning-denied build risk from the
+  Unix-only imports and `mut` binding, the 411-line discovery test file, and an
+  unsearchable-parent test with no valid automatic candidate. The discovery
+  snapshot now lives in `src/config/loader/discovery.rs` with platform-gated
+  imports and no Windows `mut` (D22); the shared fixture moved to
+  `tests/load_config_discovery_helpers/mod.rs`, leaving the test file at 320
+  lines; and the metadata test now names a valid automatic candidate beside the
+  blocked selector. A warning-denied Windows check was run locally by compiling
+  the real module and unit-test file for `x86_64-pc-windows-msvc` through a
+  throwaway probe under `target/windows-probe` (lib and `--tests` both pass with
+  `-D warnings`); the probe is untracked. Focused tests, clippy, and
+  `make check-fmt` pass; the full suite and hosted CI remain.
 - [ ] `EP-M5` Run the full gate set, CodeRabbit review, push, open the draft
   PR, and drive it to merge under the operator's explicit instruction.
 
@@ -390,7 +403,8 @@ are conservative first estimates.
   Rationale: the tests made `loader.rs` 404 lines, breaching the repository's
   400-line file limit that Whitaker enforces, and the colocated config test
   module is the established home for such tests. The tested helpers become
-  `pub(crate)`. Date/Author: 2026-12-02, session affda58b.
+  `pub(crate)`; the loader itself later moved to `src/config/loader/mod.rs`
+  (D22). Date/Author: 2026-12-02, session affda58b.
 - D16. Decision: accept the v0.12.0 discovery change that an empty
   `XDG_CONFIG_HOME`, `APPDATA`, or `LOCALAPPDATA` no longer produces a
   working-directory-relative candidate. Rationale: the upstream release
@@ -433,6 +447,14 @@ are conservative first estimates.
   sentinel property test, and CLI contract coverage. Production code remains
   the 123-line discovery seam; the rest is acceptance evidence, and the total
   stays below 950. Date/Author: 2026-12-02, session affda58b.
+- D22. Decision: move the discovery-environment snapshot from
+  `src/config/loader.rs` into `src/config/loader/discovery.rs`, renaming the
+  loader to `src/config/loader/mod.rs`. Rationale: gating the Unix-only imports
+  and guard for Windows pushed the flat loader past the 400-line limit, and
+  Clippy's `self_named_module_files` denies a `loader.rs` beside a `loader/`
+  directory. The submodule holds one cohesive concern and the loader re-exports
+  `discovery_env` (and, under test on Unix, the sentinel), so call sites and
+  unit-test paths are unchanged. Date/Author: 2026-12-02, session affda58b.
 
 ## Outcomes & retrospective
 
@@ -479,7 +501,7 @@ review, and the authorized merge; release remains with the maintainer.
 `Cargo.lock` resolves one `ortho_config 0.8.0` and one
 `ortho_config_macros 0.8.0`.
 
-`src/config/loader.rs` owns the manual layer composition. `load_config`
+`src/config/loader/mod.rs` owns the manual layer composition. `load_config`
 constructs `mockable::DefaultEnv` and calls `load_config_with_env`.
 `load_config_with_env` serializes `AppConfig::default()`, resolves the
 configuration path, reads a TOML file through `cap_std::fs_utf8::Dir`, collects
@@ -642,6 +664,14 @@ parsed is an error, not a fallthrough.
   ```
 
   Also run the two UI verification consumers in the default suite.
+- Windows warning-denied compile: CI has no Windows lane, so this host compiles
+  the real `src/config/loader/discovery.rs` and
+  `src/config/tests/loader_discovery_env_tests.rs` for `x86_64-pc-windows-msvc`
+  through a throwaway probe crate under `target/windows-probe/` (untracked, with
+  `#[path]` declarations mirroring `crate::config::loader`). Both
+  `cargo check` and `cargo check --tests` pass with `RUSTFLAGS='-D warnings'`.
+  The probe cannot run Windows test binaries (no Windows host or emulator), so
+  it supplies compile-time evidence only.
 - Full gates: `make check-fmt`, `make lint`, `make test`, `make spelling`,
   `make markdownlint`, `make nixie`, `make test-workflow-contracts`, and
   `make workflow-contracts`, each with `set -o pipefail` and `tee` to
@@ -687,7 +717,7 @@ builds a named-variable `MapEnv` and passes it to
 new tests prove hermetic discovery and parallel isolation. Acceptance: the new
 tests pass, existing discovery/selection tests pass, and no configuration test
 mutates the process environment. Recovery: the change is local to
-`src/config/loader.rs` plus tests; revert it without touching the dependency
+`src/config/loader/` plus tests; revert it without touching the dependency
 upgrade.
 
 ### EP-M4 — Record applicability and update local guidance

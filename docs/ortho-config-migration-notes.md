@@ -24,7 +24,7 @@ recorded as not applicable with the evidence that keeps them out of scope.
 | 3. Review YAML files and feature selection | Not applicable   | Podbot reads TOML only and does not enable the `yaml` feature.                                                       |
 | 4. Expect clearer inheritance errors       | Not applicable   | Podbot does not use `extends`; each load reads one TOML file.                                                        |
 | 5. Adopt hermetic discovery tests          | Applied, adapted | Discovery receives a snapshot of the injected environment; configuration tests never mutate the process environment. |
-| 6. Declare discovery beside configuration  | Not applicable   | Podbot has no derive; `ConfigDiscovery` is built explicitly in `src/config/loader.rs`.                               |
+| 6. Declare discovery beside configuration  | Not applicable   | Podbot has no derive; `ConfigDiscovery` is built explicitly in `src/config/loader/mod.rs`.                           |
 | 7. Complete documentation for subcommands  | Not applicable   | Podbot does not use derived subcommand documentation.                                                                |
 | 8. Localize the whole parse path           | Not applicable   | Podbot has no Fluent catalogues or localized parse path.                                                             |
 | 9. Use dependency aliases and re-exports   | Reviewed         | The dependency is named `ortho_config`; `serde_json` and `toml` are consumed through its re-exports.                 |

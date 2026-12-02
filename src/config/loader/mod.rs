@@ -48,7 +48,6 @@
 //! supplied system directories still contribute. `load_config` keeps the
 //! process-backed source and its platform fallbacks.
 
-use std::ffi::OsStr;
 use std::sync::Arc;
 
 use camino::{Utf8Path, Utf8PathBuf};
@@ -56,71 +55,17 @@ use cap_std::ambient_authority;
 use cap_std::fs_utf8::Dir;
 use ortho_config::discovery::ConfigDiscovery;
 use ortho_config::serde_json;
-use ortho_config::{EnvSource, MapEnv, MergeComposer, SharedEnvSource, toml};
+use ortho_config::{MergeComposer, SharedEnvSource, toml};
 
 use crate::config::env_vars::collect_env_vars;
 use crate::config::{AppConfig, ConfigLoadOptions, ConfigOverrides};
 use crate::error::{ConfigError, Result};
 
-/// Environment variables that `OrthoConfig`'s discovery consults.
-///
-/// Discovery names filesystem locations through these variables. Snapshotting
-/// only this bounded set keeps an injected load closed over the caller's
-/// values without copying unrelated variables into the discovery source.
-const DISCOVERY_ENV_VARS: &[&str] = &[
-    "XDG_CONFIG_HOME",
-    "XDG_CONFIG_DIRS",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "HOME",
-    "USERPROFILE",
-];
+mod discovery;
 
-/// A Unix path that cannot name a directory, used to suppress the implicit
-/// `/etc/xdg` fallback for an injected environment with no usable system list.
-#[cfg(any(unix, target_os = "redox"))]
-pub(crate) const INJECTED_XDG_CONFIG_DIRS_SENTINEL: &str =
-    "/dev/null/ortho-config-injected-xdg-config-dirs";
-
-/// Snapshot an injected environment's discovery inputs into a closed source.
-///
-/// The returned source has no platform home or configuration-directory
-/// fallback, so an injected load cannot read the host's locations. On Unix,
-/// `OrthoConfig` otherwise falls back to `/etc/xdg` when `XDG_CONFIG_DIRS` is
-/// absent or empty; that implicit host-wide list is replaced with a path that
-/// cannot name a directory. Windows has no such default, so no sentinel is
-/// added there. Explicit non-empty lists, including caller-supplied system
-/// directories, are preserved. For example, an empty environment yields a
-/// source whose only candidates come from the process working directory.
-pub(crate) fn discovery_env<E: mockable::Env>(env: &E) -> MapEnv {
-    let mut source: MapEnv = DISCOVERY_ENV_VARS
-        .iter()
-        .filter_map(|name| env.string(name).map(|value| (*name, value)))
-        .collect();
-
-    #[cfg(any(unix, target_os = "redox"))]
-    {
-        // Decide from the value already captured in the snapshot, never from a
-        // second read: an environment that changed between reads could
-        // otherwise leave neither a list nor the sentinel, reopening the
-        // `/etc/xdg` fallback.
-        let captured_dirs = source.get("XDG_CONFIG_DIRS");
-        if !has_usable_xdg_config_dirs(captured_dirs.as_deref()) {
-            source.insert("XDG_CONFIG_DIRS", INJECTED_XDG_CONFIG_DIRS_SENTINEL);
-        }
-    }
-
-    source
-}
-
-/// Returns whether the captured list names at least one usable entry.
-///
-/// The check mirrors `OrthoConfig`'s split-and-filter rule, so an empty value
-/// or a value such as `":"` counts as no usable list.
-#[cfg(any(unix, target_os = "redox"))]
-fn has_usable_xdg_config_dirs(list: Option<&OsStr>) -> bool {
-    list.is_some_and(|value| std::env::split_paths(value).any(|path| !path.as_os_str().is_empty()))
-}
+#[cfg(all(test, any(unix, target_os = "redox")))]
+pub(crate) use discovery::INJECTED_XDG_CONFIG_DIRS_SENTINEL;
+pub(crate) use discovery::discovery_env;
 
 /// Load a configuration file and push it to the composer.
 ///
