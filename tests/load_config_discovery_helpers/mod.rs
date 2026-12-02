@@ -124,16 +124,13 @@ impl DiscoveryTree {
         ])
     }
 
-    /// Create a regular file at `name` and return a child path beneath it.
+    /// Create a regular file with non-UTF-8 content and return its path.
     ///
-    /// Metadata lookup on the returned path fails deterministically with a
-    /// not-a-directory error, so selector error tests do not depend on
-    /// permission enforcement or on the process's privilege level.
-    pub(crate) fn path_through_file(&self, name: &str) -> io::Result<Utf8PathBuf> {
-        self.write(FileSpec {
-            name,
-            content: "not a directory\n",
-        })?;
-        Ok(self.path(name).join("config.toml"))
+    /// UTF-8 validation is platform-independent, so reading the file through
+    /// `cap_std::fs_utf8` fails deterministically without permission changes.
+    pub(crate) fn path_to_non_utf8_file(&self, name: &str) -> io::Result<Utf8PathBuf> {
+        let dir = Dir::open_ambient_dir(&self.root_path, ambient_authority())?;
+        dir.write(name, [0xFF, 0xFE, 0xFD])?;
+        Ok(self.path(name))
     }
 }

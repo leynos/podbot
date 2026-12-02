@@ -11,6 +11,7 @@ mod load_config_discovery_helpers;
 use std::process::Command;
 use std::thread;
 
+use camino::Utf8PathBuf;
 use cap_std::ambient_authority;
 use cap_std::fs::Dir;
 use podbot::config::{ConfigLoadOptions, load_config_with_env};
@@ -233,14 +234,29 @@ fn malformed_selector_is_reported(#[case] config_content: Option<&str>, #[case] 
 }
 
 #[rstest]
+fn unreadable_selector_fails_even_with_a_valid_automatic_candidate() {
+    let tree = DiscoveryTree::new(Some("image = \"automatic:v1\"\n"))
+        .expect("the temporary discovery tree should be created");
+    let unreadable = tree
+        .path_to_non_utf8_file("unreadable.toml")
+        .expect("the unreadable selector should be created");
+    let env = tree.env_with_selector(unreadable.as_str());
+
+    assert_error_contains(
+        load_config_with_env(&env, &ConfigLoadOptions::default()),
+        "failed to read",
+    );
+}
+
+#[rstest]
 #[case::env_selector(false)]
 #[case::config_hint(true)]
 fn metadata_error_selector_is_reported(#[case] use_hint: bool) {
     let tree = DiscoveryTree::new(Some("image = \"automatic:v1\"\n"))
         .expect("the temporary discovery tree should be created");
-    let selector = tree
-        .path_through_file("plain-file")
-        .expect("the selector path should be created");
+    // A path containing NUL fails metadata lookup with InvalidInput on every
+    // supported platform, without depending on permissions or a filesystem.
+    let selector = Utf8PathBuf::from("invalid\0selector.toml");
 
     let result = if use_hint {
         let options = ConfigLoadOptions {

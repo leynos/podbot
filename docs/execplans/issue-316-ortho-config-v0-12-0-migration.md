@@ -327,14 +327,15 @@ are conservative first estimates.
   ignored using the invocation recorded at 21:07Z.
 - [x] (2026-12-02 22:40Z) The issue assessment on `d50ccf5` found the mode-bit
   tests non-portable and measured 978 net code lines. The metadata tests now
-  use a deterministic regular-file-in-path fixture and run without
-  `#[cfg(unix)]`; the helper also takes a `FileSpec` parameter object for file
-  writes. Both test files score 10.00 under local `cs check`, the focused suite
-  passes 11 tests, the full serialized all-features suite passes 1,091 tests,
-  and the code change measures 892 net source, test, and script lines, within
-  the 950-line tolerance. Hosted CI run 46983953220 passed build-test and MSRV
-  on `d50ccf5`, and CodeScene approved that head. Gecko provides no per-head
-  rescan; the CI dependency audit covers the current head.
+  use a NUL-path fixture and the unreadable-file test a non-UTF-8 regular file,
+  both portable and without `#[cfg(unix)]`; the helper also takes a `FileSpec`
+  parameter object for file writes. Both test files score 10.00 under local
+  `cs check`, the focused suite passes 12 tests, the full serialized
+  all-features suite passes 1,092 tests, and the code change measures 906 net
+  source, test, and script lines, within the 950-line tolerance. Hosted CI run
+  46983953220 passed build-test and MSRV on `d50ccf5`, and CodeScene approved
+  that head. Gecko is configured for initial PR open only and states that prior
+  results apply; the per-head CI dependency audit covers the merge candidate.
 - [x] `EP-M5` Publish: the full gate set passes, and draft PR #318 is open
   with hosted CI green.
 - [ ] `EP-M5` Merge: complete the remaining assessments, readiness, and formal
@@ -513,16 +514,15 @@ are conservative first estimates.
   value would be anchored to the current drive and searched as a real
   candidate. A Windows-only regression test pins the absence. Date/Author:
   2026-12-02, session affda58b.
-- D20. Decision (revised twice): the metadata-error tests use a deterministic
-  path-through-a-regular-file fixture (`ENOTDIR`) instead of mode-`000`
-  permissions. The permission version first skipped when the process could
-  bypass mode bits; a silent return counted as a pass, and an `O_PATH`
-  directory open succeeds even when traversal is denied. Failing explicitly
-  fixed that but made the suite fail on privileged runners. A regular file in
-  the path raises a metadata error for every user and platform, so the
-  `--config` and `PODBOT_CONFIG_PATH` error branches execute deterministically;
-  the selected-directory test still covers the read-failure branch.
-  Date/Author: 2026-12-02, session affda58b.
+- D20. Decision (revised three times): the metadata-error tests use a path
+  containing NUL, which fails metadata lookup with `InvalidInput` on every
+  platform, and the unreadable-file test uses a regular file containing
+  non-UTF-8 bytes, which `cap_std::fs_utf8` cannot read for any user. The
+  earlier mode-`000` versions skipped or failed depending on privilege: a
+  silent return counted as a pass, while an explicit failure broke privileged
+  runners. Both portable cases keep a valid automatic candidate, so a fallback
+  would be observed, and the selected-directory test still covers the directory
+  read failure. Date/Author: 2026-12-03, session affda58b.
 - D21. Decision: raise the final code tolerance to 950 net source and test
   lines. Rationale: the final measured change is 879 net lines across `src/` and
   `tests/`, with the growth after D18 coming entirely from the
@@ -581,16 +581,16 @@ The migration is implemented on branch
 - Local gates passed: check-fmt, lint, markdownlint, both workflow-contract
   suites, nixie, `cargo check --no-default-features`, the no-default-features
   boundary gate, `cargo +1.89.0 check --all-targets --all-features --locked`,
-  and `make audit`. Focused tests cover 11 discovery cases, 4 loader unit
+  and `make audit`. Focused tests cover 12 discovery cases, 4 loader unit
   cases, 16 loader integration cases, and 2 CLI contracts; the serial harnesses
   passed 115 and 109 tests. A clean serialized all-features suite
   (`--all-targets --all-features -- --test-threads=1`) passed 1,091 tests
   across 44 harness invocations with no failures or skips; the final head's
-  rerun with the portable metadata guards also passed 1,091. Default-feature
-  `cargo test --lib --bins` passed 590 tests and `cargo test --doc` passed 7
-  with 2 ignored; a default-feature all-targets build is unsupported because
-  the integration tests use feature-gated surfaces. The Windows warning-denied
-  compile probe passed (D22).
+  rerun with the portable metadata and unreadable-file guards passed 1,092.
+  Default-feature `cargo test --lib --bins` passed 590 tests and
+  `cargo test --doc` passed 7 with 2 ignored; a default-feature all-targets
+  build is unsupported because the integration tests use feature-gated
+  surfaces. The Windows warning-denied compile probe passed (D22).
 
 Retrospective: the host's shared Cargo package-cache lock and saturated compile
 admission repeatedly starved full-suite runs earlier in the task. The final run
