@@ -16,9 +16,7 @@ use cap_std::fs::Dir;
 use podbot::config::{ConfigLoadOptions, load_config_with_env};
 use rstest::rstest;
 
-#[cfg(unix)]
-use crate::load_config_discovery_helpers::BlockedConfig;
-use crate::load_config_discovery_helpers::{DiscoveryTree, env_with};
+use crate::load_config_discovery_helpers::{DiscoveryTree, FileSpec, env_with};
 
 /// Assert that a configuration load failed with a message containing
 /// `expected`.
@@ -53,8 +51,11 @@ fn injected_xdg_config_home_discovers_the_file() {
 #[rstest]
 fn injected_home_dotfile_is_discovered() {
     let tree = DiscoveryTree::new(None).expect("the temporary discovery tree should be created");
-    tree.write_in_home(".podbot.toml", "image = \"from-home:v1\"\n")
-        .expect("the home dotfile should be written");
+    tree.write_in_home(FileSpec {
+        name: ".podbot.toml",
+        content: "image = \"from-home:v1\"\n",
+    })
+    .expect("the home dotfile should be written");
     let env = tree.env();
 
     let config = load_config_with_env(&env, &ConfigLoadOptions::default())
@@ -107,8 +108,11 @@ fn injected_environment_without_a_home_does_not_use_the_host() {
     // environment omits HOME, so reading it would be a host fallback; the
     // assertion would fail if the closed source ever consulted it.
     let host = DiscoveryTree::new(None).expect("the host discovery tree should be created");
-    host.write_in_home(".podbot.toml", "image = \"host-home:v1\"\n")
-        .expect("the host configuration should be written");
+    host.write_in_home(FileSpec {
+        name: ".podbot.toml",
+        content: "image = \"host-home:v1\"\n",
+    })
+    .expect("the host configuration should be written");
     let output =
         Command::new(std::env::current_exe().expect("the test binary path should resolve"))
             .args([
@@ -186,8 +190,11 @@ fn explicit_hint_suppresses_env_selector_and_discovery() {
     let tree = DiscoveryTree::new(Some("image = \"from-xdg:v1\"\n"))
         .expect("the temporary discovery tree should be created");
     let env_config = tree.path("env-config.toml");
-    tree.write("env-config.toml", "image = \"from-env-selector:v1\"\n")
-        .expect("the env-selected file should be written");
+    tree.write(FileSpec {
+        name: "env-config.toml",
+        content: "image = \"from-env-selector:v1\"\n",
+    })
+    .expect("the env-selected file should be written");
     let env = tree.env_with_selector(env_config.as_str());
     let missing_hint = tree.path("missing-hint.toml");
     let options = ConfigLoadOptions {
@@ -212,8 +219,11 @@ fn malformed_selector_is_reported(#[case] config_content: Option<&str>, #[case] 
     let tree =
         DiscoveryTree::new(config_content).expect("the temporary discovery tree should be created");
     let malformed = tree.path(file_name);
-    tree.write(file_name, "this is not TOML {{{\n")
-        .expect("the malformed selector should be written");
+    tree.write(FileSpec {
+        name: file_name,
+        content: "this is not TOML {{{\n",
+    })
+    .expect("the malformed selector should be written");
     let env = tree.env_with_selector(malformed.as_str());
 
     assert_error_contains(
@@ -222,67 +232,26 @@ fn malformed_selector_is_reported(#[case] config_content: Option<&str>, #[case] 
     );
 }
 
-#[cfg(unix)]
 #[rstest]
-fn unreadable_selector_fails_even_with_a_valid_automatic_candidate() {
-    use cap_std::fs::{Permissions, PermissionsExt};
-
+#[case::env_selector(false)]
+#[case::config_hint(true)]
+fn metadata_error_selector_is_reported(#[case] use_hint: bool) {
     let tree = DiscoveryTree::new(Some("image = \"automatic:v1\"\n"))
         .expect("the temporary discovery tree should be created");
-    let unreadable = tree.path("unreadable-selector.toml");
-    tree.write("unreadable-selector.toml", "image = \"secret:v1\"\n")
-        .expect("the unreadable selector should be written");
-    let dir = Dir::open_ambient_dir(&tree.root_path, ambient_authority())
-        .expect("the fixture root should open");
-    dir.set_permissions("unreadable-selector.toml", Permissions::from_mode(0o000))
-        .expect("the selector should be made unreadable");
-    // A privileged process can bypass mode bits, which this test cannot
-    // observe. Fail explicitly rather than pass without asserting the denial.
-    assert!(
-        dir.read_to_string("unreadable-selector.toml").is_err(),
-        "this test requires mode-000 enforcement; run it as an unprivileged user"
-    );
-    let env = tree.env_with_selector(unreadable.as_str());
-
-    assert_error_contains(
-        load_config_with_env(&env, &ConfigLoadOptions::default()),
-        "failed to read",
-    );
-}
-
-#[cfg(unix)]
-#[rstest]
-#[case::env_selector("blocked", false)]
-#[case::config_hint("hint-blocked", true)]
-fn unsearchable_parent_is_reported(#[case] directory: &str, #[case] use_hint: bool) {
-    let tree = DiscoveryTree::new(Some("image = \"automatic:v1\"\n"))
-        .expect("the temporary discovery tree should be created");
-    let blocked = tree
-        .block_config(BlockedConfig {
-            directory,
-            content: "image = \"selected:v1\"\n",
-        })
-        .expect("the blocked selector should be created");
-
-    assert!(
-        blocked.is_blocked(),
-        "this test requires mode-000 enforcement; run it as an unprivileged user"
-    );
+    let selector = tree
+        .path_through_file("plain-file")
+        .expect("the selector path should be created");
 
     let result = if use_hint {
         let options = ConfigLoadOptions {
-            config_path_hint: Some(blocked.file().to_path_buf()),
+            config_path_hint: Some(selector),
             ..ConfigLoadOptions::default()
         };
         load_config_with_env(&tree.env(), &options)
     } else {
-        let env = tree.env_with_selector(blocked.file().as_str());
+        let env = tree.env_with_selector(selector.as_str());
         load_config_with_env(&env, &ConfigLoadOptions::default())
     };
-
-    blocked
-        .restore()
-        .expect("the selected parent permissions should be restored");
 
     assert_error_contains(result, "failed to inspect");
 }

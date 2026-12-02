@@ -3,15 +3,21 @@
 use std::collections::HashMap;
 use std::io;
 
-#[cfg(unix)]
-use camino::Utf8Path;
 use camino::Utf8PathBuf;
 use cap_std::ambient_authority;
 use cap_std::fs::Dir;
-#[cfg(unix)]
-use cap_std::fs::{Permissions, PermissionsExt};
 use mockable::MockEnv;
 use tempfile::TempDir;
+
+/// A file name and the content to write.
+#[derive(Clone, Copy)]
+pub(crate) struct FileSpec<'a> {
+    /// Name of the file below the target directory.
+    pub(crate) name: &'a str,
+
+    /// Content to write.
+    pub(crate) content: &'a str,
+}
 
 /// Build a mock environment from the supplied name/value pairs.
 pub(crate) fn env_with(values: &[(&str, &str)]) -> MockEnv {
@@ -87,16 +93,16 @@ impl DiscoveryTree {
         self.root_path.join(name)
     }
 
-    /// Write `content` to `name` beneath the fixture root.
-    pub(crate) fn write(&self, name: &str, content: &str) -> io::Result<()> {
+    /// Write `file` beneath the fixture root.
+    pub(crate) fn write(&self, file: FileSpec<'_>) -> io::Result<()> {
         let dir = Dir::open_ambient_dir(&self.root_path, ambient_authority())?;
-        dir.write(name, content)
+        dir.write(file.name, file.content)
     }
 
-    /// Write `content` to `name` beneath the fixture home directory.
-    pub(crate) fn write_in_home(&self, name: &str, content: &str) -> io::Result<()> {
+    /// Write `file` beneath the fixture home directory.
+    pub(crate) fn write_in_home(&self, file: FileSpec<'_>) -> io::Result<()> {
         let dir = Dir::open_ambient_dir(&self.home, ambient_authority())?;
-        dir.write(name, content)
+        dir.write(file.name, file.content)
     }
 
     /// Build an environment that names this tree's discovery directories.
@@ -118,76 +124,16 @@ impl DiscoveryTree {
         ])
     }
 
-    /// Create the blocked configuration described by `config`.
+    /// Create a regular file at `name` and return a child path beneath it.
     ///
-    /// The denial is probed by reading the protected file through the fixture
-    /// root; an `O_PATH` directory open succeeds even when traversal is
-    /// denied. Permissions are restored when the denial is not observable so
-    /// the tree can still be removed.
-    #[cfg(unix)]
-    pub(crate) fn block_config(&self, config: BlockedConfig<'_>) -> io::Result<BlockedDir> {
-        let BlockedConfig { directory, content } = config;
-        let dir = Dir::open_ambient_dir(&self.root_path, ambient_authority())?;
-        dir.create_dir(directory)?;
-        let relative = format!("{directory}/config.toml");
-        dir.write(&relative, content)?;
-        dir.set_permissions(directory, Permissions::from_mode(0o000))?;
-        let is_blocked = dir.read_to_string(&relative).is_err();
-        if !is_blocked {
-            dir.set_permissions(directory, Permissions::from_mode(0o700))?;
-        }
-
-        Ok(BlockedDir {
-            root: self.root_path.clone(),
-            name: String::from(directory),
-            file: self.root_path.join(relative),
-            is_blocked,
-        })
-    }
-}
-
-/// Directory name and content for a blocked configuration fixture.
-#[cfg(unix)]
-#[derive(Clone, Copy)]
-pub(crate) struct BlockedConfig<'a> {
-    /// Directory name below the fixture root.
-    pub(crate) directory: &'a str,
-
-    /// Configuration file content.
-    pub(crate) content: &'a str,
-}
-
-/// A configuration directory whose search permission is denied.
-#[cfg(unix)]
-pub(crate) struct BlockedDir {
-    /// Fixture root used to restore permissions.
-    root: Utf8PathBuf,
-
-    /// Directory name below the fixture root.
-    name: String,
-
-    /// Configuration file below the blocked directory.
-    file: Utf8PathBuf,
-
-    /// Whether this process observes the permission denial.
-    is_blocked: bool,
-}
-
-#[cfg(unix)]
-impl BlockedDir {
-    /// Return the configuration file below the blocked directory.
-    pub(crate) fn file(&self) -> &Utf8Path {
-        &self.file
-    }
-
-    /// Report whether this process observes the permission denial.
-    pub(crate) fn is_blocked(&self) -> bool {
-        self.is_blocked
-    }
-
-    /// Restore search permission on the blocked directory.
-    pub(crate) fn restore(&self) -> io::Result<()> {
-        let dir = Dir::open_ambient_dir(&self.root, ambient_authority())?;
-        dir.set_permissions(&self.name, Permissions::from_mode(0o700))
+    /// Metadata lookup on the returned path fails deterministically with a
+    /// not-a-directory error, so selector error tests do not depend on
+    /// permission enforcement or on the process's privilege level.
+    pub(crate) fn path_through_file(&self, name: &str) -> io::Result<Utf8PathBuf> {
+        self.write(FileSpec {
+            name,
+            content: "not a directory\n",
+        })?;
+        Ok(self.path(name).join("config.toml"))
     }
 }
