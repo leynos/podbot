@@ -30,147 +30,63 @@ fn working_dir() -> PathBuf {
     std::env::current_dir().expect("working directory should resolve")
 }
 
-/// Whether `candidate` is `relative` beneath the working directory.
-fn is_working_dir_candidate(candidate: &Path, relative: &str) -> bool {
-    candidate.starts_with(working_dir()) && candidate.ends_with(relative)
-}
-
 /// Whether any candidate is `relative` beneath the working directory.
 fn has_working_dir_candidate(candidates: &[PathBuf], relative: &str) -> bool {
     candidates
         .iter()
-        .any(|candidate| is_working_dir_candidate(candidate, relative))
+        .any(|candidate| candidate.starts_with(working_dir()) && candidate.ends_with(relative))
 }
 
-/// Injected discovery drops the implicit `/etc/xdg` default.
-#[cfg(unix)]
-#[test]
-fn injected_discovery_suppresses_implicit_system_config() {
-    let candidates = discovery_candidates(
-        source(&[("HOME", "/nonexistent-podbot-home")]),
-        DiscoveryIsolation::Injected,
-    );
-
-    assert!(
-        !candidates
-            .iter()
-            .any(|candidate| candidate.starts_with("/etc/xdg")),
-        "injected discovery must not probe the host system directory: {candidates:?}"
-    );
+/// Whether the implicit system candidate is present.
+fn has_implicit_system_candidate(candidates: &[PathBuf]) -> bool {
+    candidates
+        .iter()
+        .any(|candidate| candidate == Path::new("/etc/xdg/podbot/config.toml"))
 }
 
-/// Injected discovery drops the implicit default for unusable directory lists.
+/// The platform system directory follows the isolation mode.
 #[cfg(unix)]
 #[rstest]
-#[case::empty("")]
-#[case::separators_only(":")]
-fn injected_discovery_suppresses_unusable_system_config_dirs(#[case] dirs: &str) {
-    let candidates = discovery_candidates(
-        source(&[
-            ("HOME", "/nonexistent-podbot-home"),
-            ("XDG_CONFIG_DIRS", dirs),
-        ]),
-        DiscoveryIsolation::Injected,
-    );
+#[case::injected_absent(DiscoveryIsolation::Injected, None, false)]
+#[case::injected_empty(DiscoveryIsolation::Injected, Some(""), false)]
+#[case::injected_separators(DiscoveryIsolation::Injected, Some(":"), false)]
+#[case::injected_explicit(DiscoveryIsolation::Injected, Some("/etc/xdg"), true)]
+#[case::process_absent(DiscoveryIsolation::Process, None, true)]
+fn system_directory_policy(
+    #[case] isolation: DiscoveryIsolation,
+    #[case] xdg_dirs: Option<&str>,
+    #[case] expect_system: bool,
+) {
+    let mut values = vec![("HOME", "/nonexistent-podbot-home")];
+    if let Some(dirs) = xdg_dirs {
+        values.push(("XDG_CONFIG_DIRS", dirs));
+    }
+    let base = source(&values);
+    let discovery_source = if isolation == DiscoveryIsolation::Process {
+        legacy(base)
+    } else {
+        base
+    };
 
-    assert!(
-        !candidates
-            .iter()
-            .any(|candidate| candidate.starts_with("/etc/xdg")),
-        "an unusable XDG_CONFIG_DIRS must not expose the host system \
-         directory: {candidates:?}"
-    );
-}
+    let candidates = discovery_candidates(discovery_source, isolation);
 
-/// Injected discovery keeps `/etc/xdg` when the caller names it explicitly.
-#[cfg(unix)]
-#[test]
-fn injected_discovery_keeps_explicit_system_config_dir() {
-    let candidates = discovery_candidates(
-        source(&[
-            ("HOME", "/nonexistent-podbot-home"),
-            ("XDG_CONFIG_DIRS", "/etc/xdg"),
-        ]),
-        DiscoveryIsolation::Injected,
-    );
-
-    assert!(
-        candidates
-            .iter()
-            .any(|candidate| candidate == Path::new("/etc/xdg/podbot/config.toml")),
-        "explicit system directories must survive injection: {candidates:?}"
+    assert_eq!(
+        has_implicit_system_candidate(&candidates),
+        expect_system,
+        "unexpected system-directory decision: {candidates:?}"
     );
 }
 
-/// Production discovery keeps the platform's implicit system directory.
-#[cfg(unix)]
-#[test]
-fn production_discovery_keeps_implicit_system_config() {
-    let candidates = discovery_candidates(
-        legacy(source(&[("HOME", "/nonexistent-podbot-home")])),
-        DiscoveryIsolation::Process,
-    );
-
-    assert!(
-        candidates
-            .iter()
-            .any(|candidate| candidate == Path::new("/etc/xdg/podbot/config.toml")),
-        "production discovery must probe the system directory: {candidates:?}"
-    );
-}
-
-/// An empty `XDG_CONFIG_HOME` keeps v0.8.0's working-directory base.
-#[cfg(unix)]
-#[test]
-fn production_discovery_treats_empty_xdg_home_as_working_directory() {
-    let candidates = discovery_candidates(
-        legacy(source(&[("XDG_CONFIG_HOME", "")])),
-        DiscoveryIsolation::Process,
-    );
-
-    assert!(
-        has_working_dir_candidate(&candidates, "podbot/config.toml"),
-        "an empty XDG_CONFIG_HOME must keep its relative base: {candidates:?}"
-    );
-}
-
-/// An empty `HOME` keeps v0.8.0's working-directory `.config` base.
-#[cfg(unix)]
-#[test]
-fn production_discovery_treats_empty_home_as_working_directory() {
-    let candidates =
-        discovery_candidates(legacy(source(&[("HOME", "")])), DiscoveryIsolation::Process);
-
-    assert!(
-        has_working_dir_candidate(&candidates, ".config/podbot/config.toml"),
-        "an empty HOME must keep its relative .config base: {candidates:?}"
-    );
-}
-
-/// An empty `APPDATA` keeps v0.8.0's working-directory base.
-#[cfg(unix)]
-#[test]
-fn production_discovery_treats_empty_appdata_as_working_directory() {
-    let candidates = discovery_candidates(
-        legacy(source(&[
-            ("XDG_CONFIG_HOME", "/nonexistent-podbot-xdg"),
-            ("APPDATA", ""),
-        ])),
-        DiscoveryIsolation::Process,
-    );
-
-    assert!(
-        has_working_dir_candidate(&candidates, "podbot/config.toml"),
-        "an empty APPDATA must keep its relative base: {candidates:?}"
-    );
-}
-
-/// Empty `LOCALAPPDATA` and `USERPROFILE` keep v0.8.0's relative bases.
+/// Empty location variables keep v0.8.0's working-directory bases in
+/// production.
 #[cfg(unix)]
 #[rstest]
+#[case::xdg_home("XDG_CONFIG_HOME", "podbot/config.toml")]
+#[case::home("HOME", ".config/podbot/config.toml")]
+#[case::appdata("APPDATA", "podbot/config.toml")]
 #[case::local_appdata("LOCALAPPDATA", "podbot/config.toml")]
 #[case::user_profile("USERPROFILE", ".config/podbot/config.toml")]
-fn production_discovery_treats_other_empty_locations_as_working_directory(
+fn production_discovery_treats_empty_location_as_working_directory(
     #[case] variable: &str,
     #[case] relative: &str,
 ) {
@@ -203,5 +119,27 @@ fn injected_discovery_ignores_empty_location_variables() {
             .any(|candidate| candidate.ends_with("podbot/config.toml")),
         "an injected empty location must not become a working-directory base: \
          {candidates:?}"
+    );
+}
+
+/// An explicit `/etc` home keeps only its own candidates, not `/etc/xdg`.
+#[cfg(unix)]
+#[test]
+fn injected_discovery_does_not_exempt_implicit_system_under_a_home_prefix() {
+    let candidates = discovery_candidates(
+        source(&[("XDG_CONFIG_HOME", "/etc")]),
+        DiscoveryIsolation::Injected,
+    );
+
+    assert!(
+        !has_implicit_system_candidate(&candidates),
+        "an explicit /etc home must not re-admit the implicit system directory: \
+         {candidates:?}"
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|candidate| candidate == Path::new("/etc/podbot/config.toml")),
+        "the explicit home candidates must survive: {candidates:?}"
     );
 }

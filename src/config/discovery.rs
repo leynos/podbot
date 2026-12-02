@@ -138,10 +138,7 @@ pub(super) fn discovery_candidates(
     source: SharedEnvSource,
     isolation: DiscoveryIsolation,
 ) -> Vec<PathBuf> {
-    let explicit_home = source
-        .get("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
+    let explicit_home_candidates = explicit_home_candidates(&source);
     let suppress_system_default =
         isolation == DiscoveryIsolation::Injected && !has_explicit_xdg_dirs(&source);
 
@@ -157,11 +154,38 @@ pub(super) fn discovery_candidates(
         .filter(|path| {
             !(suppress_system_default
                 && is_platform_system_candidate(path)
-                && !explicit_home
-                    .as_ref()
-                    .is_some_and(|base| path.starts_with(base)))
+                && !explicit_home_candidates.contains(path))
         })
         .collect()
+}
+
+/// Return the candidates derived from an explicitly named `XDG_CONFIG_HOME`.
+///
+/// Only these two paths belong to the explicit home base. A prefix test would
+/// wrongly exempt `/etc/xdg/...` when the caller names `/etc` as the home
+/// directory.
+fn explicit_home_candidates(source: &SharedEnvSource) -> Vec<PathBuf> {
+    let Some(value) = source
+        .get("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+    else {
+        return Vec::new();
+    };
+    let config_home = PathBuf::from(value);
+    let anchored = if config_home.is_absolute() {
+        Some(config_home)
+    } else {
+        source
+            .current_dir()
+            .ok()
+            .map(|directory| directory.join(config_home))
+    };
+    anchored.map_or_else(Vec::new, |directory| {
+        vec![
+            directory.join("podbot").join("config.toml"),
+            directory.join(".podbot.toml"),
+        ]
+    })
 }
 
 /// Select the first existing UTF-8 discovery candidate when discovery is

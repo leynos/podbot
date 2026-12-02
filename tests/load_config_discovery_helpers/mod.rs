@@ -66,14 +66,23 @@ pub(crate) fn temp_dir() -> io::Result<TempDirUtf8> {
     Ok(TempDirUtf8 { _temp: temp, path })
 }
 
-/// Create a temporary directory containing `relative_path` with `content`.
-pub(crate) fn temp_config_tree(relative_path: &str, content: &str) -> io::Result<TempTree> {
-    let root = temp_dir()?;
-    let handle = Dir::open_ambient_dir(root.path(), ambient_authority())?;
+/// Write `content` to `relative_path` beneath an existing temporary directory.
+pub(crate) fn write_config(
+    directory: &Utf8Path,
+    relative_path: &str,
+    content: &str,
+) -> io::Result<()> {
+    let handle = Dir::open_ambient_dir(directory, ambient_authority())?;
     if let Some((parent, _)) = relative_path.rsplit_once('/') {
         handle.create_dir_all(parent)?;
     }
-    handle.write(relative_path, content)?;
+    handle.write(relative_path, content)
+}
+
+/// Create a temporary directory containing `relative_path` with `content`.
+pub(crate) fn temp_config_tree(relative_path: &str, content: &str) -> io::Result<TempTree> {
+    let root = temp_dir()?;
+    write_config(root.path(), relative_path, content)?;
     let entry = root.path().join(relative_path);
     Ok(TempTree { root, entry })
 }
