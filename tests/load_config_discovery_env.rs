@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::process::Command;
 use std::thread;
 
 use camino::Utf8PathBuf;
@@ -166,18 +167,43 @@ fn selected_directory_is_rejected() {
     );
 }
 
+/// Marker set for the child process that pins the project-discovery root.
+const ISOLATION_CHILD_MARKER: &str = "PODBOT_DISCOVERY_ISOLATION_CHILD";
+
 #[rstest]
 fn injected_environment_without_a_home_does_not_use_the_host() {
-    let tree = DiscoveryTree::new(None).expect("the temporary discovery tree should be created");
-    let absent_system_dirs = tree.xdg_config_dirs.join("absent");
-    let env = env_with(&[("XDG_CONFIG_DIRS", absent_system_dirs.as_str())]);
+    if std::env::var_os(ISOLATION_CHILD_MARKER).is_some() {
+        let env = env_with(&[]);
+        let config = load_config_with_env(&env, &ConfigLoadOptions::default())
+            .expect("discovery with no home should still resolve the defaults");
 
-    let config = load_config_with_env(&env, &ConfigLoadOptions::default())
-        .expect("discovery with no home should still resolve the defaults");
+        assert!(
+            config.image.is_none(),
+            "an injected environment with no home or user XDG root must not read the host's user configuration"
+        );
+        return;
+    }
+
+    // Pin the process working directory so a project-root `.podbot.toml` in
+    // the checkout cannot satisfy discovery and make this assertion flaky.
+    let tree = DiscoveryTree::new(None).expect("the temporary discovery tree should be created");
+    let output =
+        Command::new(std::env::current_exe().expect("the test binary path should resolve"))
+            .args([
+                "--exact",
+                "injected_environment_without_a_home_does_not_use_the_host",
+                "--nocapture",
+            ])
+            .current_dir(&tree.root_path)
+            .env(ISOLATION_CHILD_MARKER, "1")
+            .output()
+            .expect("the isolation child should run");
 
     assert!(
-        config.image.is_none(),
-        "an injected environment with no home or user XDG root must not read the host's user configuration"
+        output.status.success(),
+        "the isolation child failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 

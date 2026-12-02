@@ -44,12 +44,12 @@ sha256sum docs/ortho-config-users-guide.md \
 The previous guide was not byte-identical to upstream v0.8.0: it had been
 locally edited for en-GB spelling and phrasing. It is retained rather than
 deleted so the earlier configuration guidance remains available. The pre-move
-copy hashed to `1a7588e8…`; the archived copy retargets its two relative links
-for the new directory depth, so the table records the current hash.
+copy hashed to `1a7588e8…`; the archived copy points its two relative links at
+the upstream v0.8.0 sources, so the table records the current hash.
 
 | Document                       | Destination path                                  | SHA-256                                                            |
 | ------------------------------ | ------------------------------------------------- | ------------------------------------------------------------------ |
-| Local OrthoConfig v0.8.0 guide | `docs/archive/ortho-config-v0-8-0-users-guide.md` | `060d7990eca7af87a264979ad489ff05cf5b20ecb7469695d3e5c11cb1de7244` |
+| Local OrthoConfig v0.8.0 guide | `docs/archive/ortho-config-v0-8-0-users-guide.md` | `9d8ba0db2b31c2fd57ffed9e785394622815f5a968e60cbf44828c2eaa2f635d` |
 
 ## Relative-link mappings
 
@@ -76,14 +76,19 @@ Links in the imported documents are unchanged. Resolve them as follows.
 The upstream base for every "Not vendored" row is
 <https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/>.
 
+Podbot's `docs/users-guide.md` begins with a pointer to the imported
+OrthoConfig guide, so a reader who follows an unchanged relative
+`users-guide.md` link from an imported migration guide is routed to the
+intended document.
+
 ### Retained historical guide link retargeting
 
 The archive is a retained local guide, not a byte-for-byte import, so its two
-relative links were retargeted for the new depth rather than mapped:
+relative links point at the upstream v0.8.0 sources rather than being mapped:
 
 | Original link                       | Archived target                                                           |
 | ----------------------------------- | ------------------------------------------------------------------------- |
-| `../README.md`                      | `../../README.md` (the repository-root `README.md`)                       |
+| `../README.md`                      | <https://github.com/leynos/ortho-config/blob/v0.8.0/README.md>            |
 | `../examples/hello_world/README.md` | <https://github.com/leynos/ortho-config/tree/v0.8.0/examples/hello_world> |
 
 ### Imported-content caveats

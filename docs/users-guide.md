@@ -5,6 +5,11 @@ a secure container-based sandbox for running AI coding assistants such as
 Claude Code and Codex, treating the host container engine as high-trust
 infrastructure while the agent container operates in a low-trust playpen.
 
+> **Looking for OrthoConfig?** The imported OrthoConfig release guides keep
+> their original relative `users-guide.md` links. If one of those links brought
+> you here, the intended document is the
+> [OrthoConfig user's guide](ortho-config-users-guide.md).
+
 ## Installation
 
 Build and install from source. On Linux, the repository's `.cargo/config.toml`

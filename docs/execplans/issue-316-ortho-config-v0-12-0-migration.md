@@ -206,6 +206,13 @@ are conservative first estimates.
   when external agents again held the shared package-cache write lock. The
   parallel full run, the serial harnesses, and hosted CI together provide the
   full inventory; hosted CI is the authoritative end-to-end gate.
+- [x] (2026-12-02 18:15Z) CodeRabbit's implementation review found five minor
+  findings: the archived guide's README link, a missing pointer for the v0.9.0
+  inline-table caveat, the imported `users-guide.md` link route, project-root
+  isolation in the no-home test, and the implicit `/etc/xdg` fallback. All five
+  are addressed: upstream links, contents and users-guide pointers, a child
+  process for the test, and the sentinel in D13. Focused clippy and tests pass;
+  the full lint re-run and hosted CI remain.
 - [ ] `EP-M5` Run the full gate set, CodeRabbit review, push, open the draft
   PR, and drive it to merge under the operator's explicit instruction.
 
@@ -331,6 +338,20 @@ are conservative first estimates.
   issue's regression-test acceptance criteria; no production code was added
   beyond the discovery seam (69 net lines). Date/Author: 2026-12-02, session
   affda58b.
+- D13. Decision: suppress OrthoConfig's implicit `/etc/xdg` fallback for
+  injected loads by substituting a non-directory sentinel when the injected
+  environment names no usable `XDG_CONFIG_DIRS`. Rationale: the release falls
+  back to the host-wide system list when the variable is absent or empty, which
+  would breach the closed-environment contract; explicit non-empty lists,
+  including caller-supplied system directories, are preserved, and
+  `load_config` keeps the process-backed `/etc/xdg` behaviour. Date/Author:
+  2026-12-02, session affda58b.
+- D14. Decision: run the no-home discovery test in a child process whose
+  working directory is the fixture root. Rationale: an injected `MapEnv` cannot
+  pin the discovery working directory, and the process working directory is an
+  explicit filesystem input; the child makes the image-absence assertion
+  independent of a `.podbot.toml` in the checkout without weakening production
+  project discovery. Date/Author: 2026-12-02, session affda58b.
 
 ## Outcomes & retrospective
 

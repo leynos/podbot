@@ -43,9 +43,12 @@
 //! locations (`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `APPDATA`, `LOCALAPPDATA`,
 //! `HOME`, and `USERPROFILE`), and a source built from an injected environment
 //! has no platform fallback, so a fake environment cannot read the host's home
-//! or XDG configuration. `load_config` keeps the process-backed source and its
-//! platform fallbacks.
+//! or XDG configuration. The implicit `/etc/xdg` system list is suppressed when
+//! the injected environment names no usable `XDG_CONFIG_DIRS`; explicitly
+//! supplied system directories still contribute. `load_config` keeps the
+//! process-backed source and its platform fallbacks.
 
+use std::ffi::OsStr;
 use std::sync::Arc;
 
 use camino::Utf8PathBuf;
@@ -73,17 +76,41 @@ const DISCOVERY_ENV_VARS: &[&str] = &[
     "USERPROFILE",
 ];
 
+/// A path that cannot name a directory, used to suppress the implicit
+/// `/etc/xdg` fallback for an injected environment with no usable system list.
+const INJECTED_XDG_CONFIG_DIRS_SENTINEL: &str = "/dev/null/ortho-config-injected-xdg-config-dirs";
+
 /// Snapshot an injected environment's discovery inputs into a closed source.
 ///
 /// The returned source has no platform home or configuration-directory
-/// fallback, so an injected load cannot read the host's locations. For
-/// example, an empty environment yields a source whose only candidates come
-/// from the process working directory.
+/// fallback, so an injected load cannot read the host's locations.
+/// `OrthoConfig` otherwise falls back to `/etc/xdg` when `XDG_CONFIG_DIRS` is
+/// absent or empty; that implicit host-wide list is replaced with a path that
+/// cannot name a directory. Explicit non-empty lists, including
+/// caller-supplied system directories, are preserved. For example, an empty
+/// environment yields a source whose only candidates come from the process
+/// working directory.
 fn discovery_env<E: mockable::Env>(env: &E) -> MapEnv {
-    DISCOVERY_ENV_VARS
+    let mut source: MapEnv = DISCOVERY_ENV_VARS
         .iter()
         .filter_map(|name| env.string(name).map(|value| (*name, value)))
-        .collect()
+        .collect();
+
+    if !has_usable_xdg_config_dirs(env) {
+        source.insert("XDG_CONFIG_DIRS", INJECTED_XDG_CONFIG_DIRS_SENTINEL);
+    }
+
+    source
+}
+
+/// Returns whether the injected environment names a usable system list.
+///
+/// The check mirrors `OrthoConfig`'s split-and-filter rule, so an empty value
+/// or a value such as `":"` counts as no usable list.
+fn has_usable_xdg_config_dirs<E: mockable::Env>(env: &E) -> bool {
+    env.string("XDG_CONFIG_DIRS").is_some_and(|value| {
+        std::env::split_paths(OsStr::new(&value)).any(|path| !path.as_os_str().is_empty())
+    })
 }
 
 /// Load a configuration file and push it to the composer.
@@ -330,4 +357,48 @@ fn serialize_agent_override<T: serde::Serialize>(
         }
         .into()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for the injected discovery snapshot.
+
+    use std::ffi::OsStr;
+
+    use mockable::MockEnv;
+    use ortho_config::EnvSource;
+
+    use super::{INJECTED_XDG_CONFIG_DIRS_SENTINEL, discovery_env};
+
+    /// Build a mock environment that returns only the supplied pairs.
+    fn env_with(values: &[(&str, &str)]) -> MockEnv {
+        let values: std::collections::HashMap<String, String> = values
+            .iter()
+            .map(|(key, value)| (String::from(*key), String::from(*value)))
+            .collect();
+        let mut env = MockEnv::new();
+        env.expect_string()
+            .returning(move |key| values.get(key).cloned());
+        env
+    }
+
+    #[test]
+    fn absent_system_dirs_use_the_non_directory_sentinel() {
+        let source = discovery_env(&env_with(&[]));
+
+        assert_eq!(
+            source.get("XDG_CONFIG_DIRS").as_deref(),
+            Some(OsStr::new(INJECTED_XDG_CONFIG_DIRS_SENTINEL))
+        );
+    }
+
+    #[test]
+    fn explicit_system_dirs_are_preserved() {
+        let source = discovery_env(&env_with(&[("XDG_CONFIG_DIRS", "/opt/acme:/etc/acme")]));
+
+        assert_eq!(
+            source.get("XDG_CONFIG_DIRS").as_deref(),
+            Some(OsStr::new("/opt/acme:/etc/acme"))
+        );
+    }
 }

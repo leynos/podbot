@@ -28,7 +28,10 @@ guide.
   record the applicability of every upstream migration section and the
   outstanding criteria carried from earlier rollouts.
 - [OrthoConfig v0.9.0 migration guide](ortho-config-v0-9-0-migration-guide.md)
-  records the upstream changes reviewed for the upgrade.
+  records the upstream changes reviewed for the upgrade. Its multiline
+  dependency example needs Cargo 1.94 or later; the
+  [migration notes](ortho-config-migration-notes.md#v090-migration-guide) give
+  the single-line form for earlier Cargo.
 - [OrthoConfig v0.10.0 migration guide](ortho-config-v0-10-0-migration-guide.md)
   records the upstream changes reviewed for the upgrade.
 - [OrthoConfig v0.11.0 migration guide](ortho-config-v0-11-0-migration-guide.md)

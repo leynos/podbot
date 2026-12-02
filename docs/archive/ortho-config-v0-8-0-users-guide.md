@@ -986,7 +986,8 @@ action to perform. An enum of subcommands is annotated with
 `#[clap_dispatch(fn run(...))]`, and the `load_and_merge_subcommand_for`
 function can be called on each variant before dispatching. See the
 `Subcommand Configuration` section of the `OrthoConfig`
-[README](../../README.md) for a complete example.
+[README](https://github.com/leynos/ortho-config/blob/v0.8.0/README.md) for a
+complete example.
 
 ## Error handling
 
