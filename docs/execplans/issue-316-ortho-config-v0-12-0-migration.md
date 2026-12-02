@@ -5,7 +5,7 @@ This ExecPlan (execution plan) is a living document. The sections `Constraints`,
 `Outcomes & retrospective`, `Conformance basis`, and `Verification plan` must
 be kept up to date as work proceeds.
 
-Status: IN PROGRESS
+Status: DRAFT PR #318 OPEN — assessment, readiness, and merge pending
 
 Branch: `issue-316-ortho-config-v0-12-0-migration`
 
@@ -307,8 +307,20 @@ are conservative first estimates.
   `make test` invocation, and to verify the hosted gates; all three are now
   recorded, and the migration notes no longer call the precedence policy wholly
   unchanged.
-- [ ] `EP-M5` Run the full gate set, CodeRabbit review, push, open the draft
-  PR, and drive it to merge under the operator's explicit instruction.
+- [x] (2026-12-02 21:56Z) The pre-merge report on `93b6174` raised one error
+  and one warning. Testing (Overall): the `--config` hint metadata branch had
+  no guarding test, and the mode-`000` probes could silently pass because an
+  `O_PATH` directory open succeeds even when traversal is denied.
+  `unsearchable_hint_parent_is_reported` now covers the hint branch, and both
+  blocked-parent tests probe by reading through the fixture root and fail
+  explicitly when the denial is unobservable (D20 revised). Developer
+  Documentation: the design layout tree now lists `loader/mod.rs` and
+  `loader/discovery.rs`, and the plan status and EP-M5 reflect publication. The
+  focused discovery suite passes 12 tests.
+- [x] `EP-M5` Publish: the full gate set passes, and draft PR #318 is open
+  with hosted CI green.
+- [ ] `EP-M5` Merge: complete the remaining assessments, readiness, and formal
+  review, then merge under the operator's explicit instruction.
 
 ## Surprises & discoveries
 
@@ -483,11 +495,15 @@ are conservative first estimates.
   value would be anchored to the current drive and searched as a real
   candidate. A Windows-only regression test pins the absence. Date/Author:
   2026-12-02, session affda58b.
-- D20. Decision: the mode-`000` selector tests skip when the process can still
-  read or search the fixture. Rationale: a privileged process bypasses mode
-  bits, so asserting a denial it cannot observe would fail on such hosts; a
-  clean CI runner still exercises the denial path. Date/Author: 2026-12-02,
-  session affda58b.
+- D20. Decision (superseded): the mode-`000` selector tests originally skipped
+  when the process could still read or search the fixture. The pre-merge
+  Testing check showed that a silent return counts as a pass and that an
+  `O_PATH` directory open succeeds even when traversal is denied, so the
+  original probe could skip every run. The tests now probe by reading the
+  protected file through the fixture root and fail explicitly with "this test
+  requires mode-000 enforcement" when the denial cannot be observed. Verified
+  under uid 1000 with no `CAP_DAC_OVERRIDE` or `CAP_DAC_READ_SEARCH`.
+  Date/Author: 2026-12-02, session affda58b.
 - D21. Decision: raise the final code tolerance to 950 net source and test
   lines. Rationale: the final measured change is 879 net lines across `src/` and
   `tests/`, with the growth after D18 coming entirely from the

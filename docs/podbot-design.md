@@ -1036,7 +1036,9 @@ src/
 │   ├── mod.rs          # Module docs and re-exports
 │   ├── load_options.rs # Library-facing loader options and overrides
 │   ├── types.rs        # AppConfig, GitHubConfig, SandboxConfig, AgentConfig
-│   ├── loader.rs       # Layered loader implementation
+│   ├── loader/          # Layered configuration loading
+│   │   ├── mod.rs       # MergeComposer composition and selector policy
+│   │   └── discovery.rs # Injected discovery snapshot and sentinel
 │   └── tests.rs        # Unit tests for configuration types and loading
 ├── engine/             # Bollard wrapper: connect, create, upload, exec
 ├── github.rs           # Octocrab App authentication, token acquisition

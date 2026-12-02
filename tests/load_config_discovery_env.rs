@@ -256,11 +256,12 @@ fn unreadable_selector_fails_even_with_a_valid_automatic_candidate() {
         .expect("the fixture root should open");
     dir.set_permissions("unreadable-selector.toml", Permissions::from_mode(0o000))
         .expect("the selector should be made unreadable");
-    // A privileged process can bypass mode bits; skip rather than assert a
-    // denial it cannot observe.
-    if dir.read_to_string("unreadable-selector.toml").is_ok() {
-        return;
-    }
+    // A privileged process can bypass mode bits, which this test cannot
+    // observe. Fail explicitly rather than pass without asserting the denial.
+    assert!(
+        dir.read_to_string("unreadable-selector.toml").is_err(),
+        "this test requires mode-000 enforcement; run it as an unprivileged user"
+    );
     let env = env_with(&[
         ("PODBOT_CONFIG_PATH", unreadable.as_str()),
         ("XDG_CONFIG_HOME", tree.xdg_config_home.as_str()),
@@ -293,13 +294,17 @@ fn unsearchable_selector_parent_is_reported() {
     let blocked_file = tree.path("blocked").join("config.toml");
     dir.set_permissions("blocked", Permissions::from_mode(0o000))
         .expect("the selector parent should be made unsearchable");
-    // A privileged process can bypass mode bits; skip rather than assert a
-    // denial it cannot observe.
-    if Dir::open_ambient_dir(tree.path("blocked"), ambient_authority()).is_ok() {
+    // A privileged process can bypass mode bits, which this test cannot
+    // observe. Fail explicitly rather than pass without asserting the denial.
+    let is_blocked = dir.read_to_string("blocked/config.toml").is_err();
+    if !is_blocked {
         dir.set_permissions("blocked", Permissions::from_mode(0o700))
             .expect("the selector parent permissions should be restored");
-        return;
     }
+    assert!(
+        is_blocked,
+        "this test requires mode-000 enforcement; run it as an unprivileged user"
+    );
     let env = env_with(&[
         ("PODBOT_CONFIG_PATH", blocked_file.as_str()),
         ("XDG_CONFIG_HOME", tree.xdg_config_home.as_str()),
@@ -316,5 +321,51 @@ fn unsearchable_selector_parent_is_reported() {
     assert!(
         error.to_string().contains("failed to inspect"),
         "the selector metadata failure must remain visible: {error}"
+    );
+}
+
+#[cfg(unix)]
+#[rstest]
+fn unsearchable_hint_parent_is_reported() {
+    use cap_std::fs::{Permissions, PermissionsExt};
+
+    let tree = DiscoveryTree::new(Some("image = \"automatic:v1\"\n"))
+        .expect("the temporary discovery tree should be created");
+    let dir = Dir::open_ambient_dir(&tree.root_path, ambient_authority())
+        .expect("the fixture root should open");
+    dir.create_dir("hint-blocked")
+        .expect("the hint directory should be created");
+    dir.write("hint-blocked/config.toml", "image = \"hint:v1\"\n")
+        .expect("the hint file should be written");
+    let hint = tree.path("hint-blocked").join("config.toml");
+    dir.set_permissions("hint-blocked", Permissions::from_mode(0o000))
+        .expect("the hint parent should be made unsearchable");
+    // A privileged process can bypass mode bits, which this test cannot
+    // observe. Fail explicitly rather than pass without asserting the denial.
+    let is_blocked = dir.read_to_string("hint-blocked/config.toml").is_err();
+    if !is_blocked {
+        dir.set_permissions("hint-blocked", Permissions::from_mode(0o700))
+            .expect("the hint parent permissions should be restored");
+    }
+    assert!(
+        is_blocked,
+        "this test requires mode-000 enforcement; run it as an unprivileged user"
+    );
+    let options = ConfigLoadOptions {
+        config_path_hint: Some(hint),
+        ..ConfigLoadOptions::default()
+    };
+
+    let result = load_config_with_env(&tree.env(), &options);
+
+    dir.set_permissions("hint-blocked", Permissions::from_mode(0o700))
+        .expect("the hint parent permissions should be restored");
+
+    let error = result.expect_err("a hint metadata failure must fail the load");
+    assert!(
+        error
+            .to_string()
+            .contains("failed to inspect configuration path"),
+        "the hint metadata failure must remain visible: {error}"
     );
 }
