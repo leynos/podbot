@@ -109,6 +109,12 @@ The criteria that still applied were carried into this migration.
   transitive graph; that is unchanged and documented in the design.
 - MSRV: the declared floor moves to Rust 1.89.0, matching the release. The
   pinned nightly is unchanged because it already compiles the locked graph.
+- Compiler-coupled UI fixtures: the UI verification harness compiles its
+  fixtures with the package MSRV, so the hard-coded `1.88.0` expectations moved
+  to `1.89.0` with the floor. The two UI harnesses are run serially for local
+  validation on this host because parallel trybuild instances share one target
+  directory and race under heavy load; the serial run exercises the same
+  fixtures.
 
 ## Validation evidence
 

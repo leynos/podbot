@@ -1,10 +1,10 @@
 //! Layer precedence tests for `MergeComposer` config composition.
 
-use crate::config::AppConfig;
 use crate::config::tests::helpers::{
     assert_config_has_defaults, create_composer_with_defaults, create_composer_with_file_and_env,
     merge_config,
 };
+use crate::config::{AgentKind, AppConfig};
 use ortho_config::MergeComposer;
 use ortho_config::serde_json::json;
 use rstest::rstest;
@@ -227,4 +227,49 @@ fn layer_precedence_serialized_defaults_works(
 
     // Verify the config matches the expected defaults.
     assert_config_has_defaults(&config);
+}
+
+/// An explicit override equal to the default still wins over lower layers.
+///
+/// `OrthoConfig` v0.10.0 fixed a layering defect where an explicit CLI value
+/// that restated its own default was discarded. Podbot applies its overrides
+/// manually, so this pins that the CLI layer is never skipped.
+#[rstest]
+fn layer_precedence_cli_override_equal_to_default_wins(
+    create_composer_with_defaults: Result<MergeComposer, serde_json::Error>,
+) {
+    let mut composer = create_composer_with_defaults.expect("composer creation should succeed");
+    composer.push_file(json!({ "agent": { "kind": "codex" } }), None);
+    composer.push_environment(json!({ "agent": { "kind": "codex" } }));
+    composer.push_cli(json!({ "agent": { "kind": "claude" } }));
+
+    let config = merge_config(composer).expect("merge should succeed");
+
+    assert_eq!(
+        config.agent.kind,
+        AgentKind::Claude,
+        "an explicit override equal to the default must still win"
+    );
+}
+
+/// Raw `merge_value` overlays replace arrays rather than appending them.
+///
+/// Podbot composes layers manually, so the derive's append-vector strategy
+/// does not apply. This pins the application-visible behaviour: a higher layer
+/// supplies the whole list.
+#[rstest]
+fn layer_precedence_arrays_replace_instead_of_appending(
+    create_composer_with_defaults: Result<MergeComposer, serde_json::Error>,
+) {
+    let mut composer = create_composer_with_defaults.expect("composer creation should succeed");
+    composer.push_file(json!({ "agent": { "env_allowlist": ["FILE_ONLY"] } }), None);
+    composer.push_environment(json!({ "agent": { "env_allowlist": ["ENV_ONLY"] } }));
+
+    let config = merge_config(composer).expect("merge should succeed");
+
+    assert_eq!(
+        config.agent.env_allowlist,
+        vec![String::from("ENV_ONLY")],
+        "a higher layer must replace the array instead of appending"
+    );
 }

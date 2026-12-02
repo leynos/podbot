@@ -2,7 +2,7 @@
 name = "podbot"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89.0"
 description = "A sandboxed execution environment for running AI coding agents"
 license = "MIT"
 repository = "https://github.com/leynos/podbot"
@@ -49,7 +49,7 @@ cap-std = { version = "4.0.0", features = ["fs_utf8"] }
 camino = { version = "1.2.2", features = ["serde1"] }
 
 # Configuration management
-ortho_config = "0.8.0"
+ortho_config = "0.12.0"
 serde = { version = "1.0.228", features = ["derive"] }
 smart-default = "0.7.1"
 

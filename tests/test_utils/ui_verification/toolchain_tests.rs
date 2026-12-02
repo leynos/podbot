@@ -6,7 +6,7 @@ use super::{compatibility_toolchain, provisioned_executables, resolve_executable
 
 /// Partial manifest versions select their minimum patch, never a moving channel.
 #[rstest]
-#[case::partial("1.88", "1.88.0")]
+#[case::partial("1.89", "1.89.0")]
 #[case::explicit_patch("1.88.1", "1.88.1")]
 fn compatibility_selector_preserves_the_declared_minimum(
     #[case] msrv: &str,
@@ -39,5 +39,5 @@ fn provisioned_exact_minimum_resolves_without_distribution_access() {
         ],
     )
     .expect("the provisioned exact MSRV must resolve offline through Rustup");
-    assert_eq!(executables.toolchain, "1.88.0", "resolve the exact minimum");
+    assert_eq!(executables.toolchain, "1.89.0", "resolve the exact minimum");
 }

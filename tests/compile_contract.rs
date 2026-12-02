@@ -107,7 +107,7 @@ fn ui_registration_runs_and_propagates_destructor_failure() {
                     DefaultEnv
                         .raw("RUSTUP_TOOLCHAIN")
                         .expect("callback selector exists"),
-                    "1.88.0",
+                    "1.89.0",
                     "the real registration callback must run inside the exact scope"
                 );
                 writeln!(std::io::stdout(), "{CALLBACK_RAN_MARKER}")

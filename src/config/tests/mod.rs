@@ -8,7 +8,9 @@
 //! - [`hosting_layer_precedence_tests`] - Hosting layer precedence tests
 //! - [`hosting_types_tests`] - Hosting schema defaults and serialization tests
 //! - [`semantic_validation_tests`] - Hosted-era semantic validation tests
+//! - [`env_vars_tests`] - Environment-variable mapping and parsing tests
 
+mod env_vars_tests;
 mod helpers;
 mod hosting_layer_precedence_tests;
 mod hosting_types_tests;
