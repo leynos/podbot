@@ -669,6 +669,19 @@ The `cli` module is optional behind the `cli` feature. Hidden compatibility
 modules such as `engine` and `GitHub` integration shims are not part of the
 supported semver contract for embedders.
 
+### Configuration loading
+
+`podbot::config::load_config(&ConfigLoadOptions)` uses the real process
+environment and keeps the platform home-directory fallbacks. Embedders and
+tests that must avoid process-wide state call
+`podbot::config::load_config_with_env(&impl mockable::Env, &ConfigLoadOptions)`:
+it reads both the `PODBOT_*` value layer and the discovery inputs
+(`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `APPDATA`, `LOCALAPPDATA`, `HOME`, and
+`USERPROFILE`) from the supplied environment. A fake environment with no home
+or XDG inputs therefore cannot read the host user's configuration. Discovery
+still probes the filesystem, including the process working directory; the
+injected environment is not a filesystem sandbox.
+
 ### Available API items
 
 | Item                                         | Description                         |
