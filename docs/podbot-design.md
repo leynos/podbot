@@ -549,8 +549,15 @@ user-friendliness with diagnostic transparency.
 
 OrthoConfig provides layered configuration with predictable precedence: CLI
 flags override environment variables, which override configuration files, which
-override defaults.[^6] The derive macro generates the layering logic from
-annotated structs.
+override defaults.[^6] Podbot declares `ortho_config = "0.12.0"` with its
+default `serde_json` and `toml` features and requires Rust 1.89.0.
+
+Podbot does not derive the generated loader. It composes layers with
+`MergeComposer`, merges them through `AppConfig::merge_from_layers`, and keeps
+its own clap adapter and typed environment validation. The release's generated
+CLI, documentation IR, agent context, localization and subcommand surfaces are
+out of scope; [the migration notes](ortho-config-migration-notes.md) record the
+applicability of each upstream migration section.
 
 ## Engine connection protocol support
 
@@ -647,6 +654,14 @@ Configuration file resolution uses the following order (first match wins):
 If a config-path hint is supplied but missing, podbot falls back to discovery
 and ignores `PODBOT_CONFIG_PATH` to avoid silently loading an unrelated
 configuration via the process environment.
+
+Discovery reads the injected environment. `load_config_with_env` snapshots the
+discovery inputs (`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `APPDATA`,
+`LOCALAPPDATA`, `HOME`, `USERPROFILE`) from the supplied `mockable::Env`, so a
+fake environment cannot fall back to the host's home or XDG locations.
+`load_config` uses the process-backed discovery source and keeps the platform
+fallbacks. Filesystem probes still use the process working directory; the
+injected source is not a filesystem sandbox.
 
 Library configuration enums (for example `AgentKind`) do not derive Clap
 traits. The CLI layer defines Clap-facing `*Arg` enums and converts them into

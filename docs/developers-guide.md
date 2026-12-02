@@ -213,12 +213,12 @@ rejection still enumerates the process variables, passed in as an iterator; the
 fixed-key reader does not replace that separate requirement.
 
 UI children use the package minimum supported Rust version (MSRV), currently
-1.88, and LLVM, even when the parent harness uses a development nightly. The
+1.89, and LLVM, even when the parent harness uses a development nightly. The
 root toolchain file pins a dated nightly for ordinary setup, including CI,
 coverage and audit, so the minimum is a separate install: run
-`rustup toolchain install 1.88.0` before running either consumer. The private
-UI boundary converts a two-part `Cargo.toml` MSRV to its minimum patch (`1.88`
-becomes `1.88.0`); an explicit patch stays unchanged. It does not select the
+`rustup toolchain install 1.89.0` before running either consumer. The private
+UI boundary converts a two-part `Cargo.toml` MSRV to its minimum patch (`1.89`
+becomes `1.89.0`); an explicit patch stays unchanged. It does not select the
 caller's toolchain or the latest installed patch. The same exact selector
 drives Rustup executable resolution, Cargo validation, and nested
 `RUSTUP_TOOLCHAIN`, avoiding tracking-channel refreshes when the toolchain is
