@@ -154,14 +154,19 @@ are conservative first estimates.
 
 ## Progress
 
-- [x] (2026-12-02 12:30Z) Surveyed the worktree, remotes, issues, and live
+- [x] (2026-12-02 11:30Z) Surveyed the worktree, remotes, issues, and live
   Lody sessions; identified the prompt's `mxd#759` reference as a mismatch and
   the matching podbot issue as #316.
-- [x] (2026-12-02 12:35Z) Resolved the upstream tag object and release commit,
+- [x] (2026-12-02 11:35Z) Resolved the upstream tag object and release commit,
   and verified all five document SHA-256 values from the release commit.
-- [x] (2026-12-02 12:56Z) Delegated the baseline gate inventory.
-- [ ] `EP-M1` Import the five release documents, archive the local v0.8.0
-  guide, and record provenance and link mappings.
+- [x] (2026-12-02 11:56Z) Delegated the baseline gate inventory. The shared
+  compile queue is heavily loaded, so the baseline is still running.
+- [x] (2026-12-02 12:37Z) `EP-M1` imported the five release documents,
+  archived the local v0.8.0 guide, recorded provenance and link mappings, and
+  passed `make check-fmt` and `make markdownlint`. Committed as `85e8ccc`.
+  CodeRabbit found two actionable documentation issues (fixed in the working
+  tree) and one relocation request that conflicts with the issue's mandated
+  flat import convention (decision D7).
 - [ ] `EP-M2` Align `ortho_config` at 0.12.0, raise the Rust floor, and update
   the lockfile with a targeted update.
 - [ ] `EP-M3` Thread the injected environment into discovery and add the
@@ -224,6 +229,16 @@ are conservative first estimates.
   was locally edited for en-GB spelling and phrasing), so it is a repository
   artefact worth retaining for historical guidance. Date/Author: 2026-12-02,
   session affda58b.
+- D7. Decision: keep the imported documents in the flat
+  `docs/ortho-config-*.md` layout and resolve their unchanged relative links
+  through the provenance mapping, rather than relocating them to preserve
+  click-through resolution. Rationale: issue #316 prescribes byte-for-byte
+  imports under the `ortho-config-` filename prefix (or the established local
+  convention) and explicitly asks for relative-link mappings; rewriting the
+  links or moving the documents would either break byte identity or abandon the
+  mandated destination convention. A CodeRabbit finding suggested the
+  relocation; it is rejected for that reason, and the mapping table is the
+  supported resolution. Date/Author: 2026-12-02, session affda58b.
 
 ## Outcomes & retrospective
 
@@ -300,8 +315,8 @@ consumers spawn the exact MSRV toolchain.
   `docs/v0-10-0-migration-guide.md`, `docs/v0-11-0-migration-guide.md`,
   `docs/v0-12-0-migration-guide.md`, and `docs/users-guide.md` at that commit.
 - Architecture:
-  [ADR 001](adrs/adr-0001-define-the-stable-public-library-boundary.md) (stable
-  public library boundary); `docs/podbot-design.md` "Configuration" and
+  [ADR 001](../adrs/adr-0001-define-the-stable-public-library-boundary.md)
+  (stable public library boundary); `docs/podbot-design.md` "Configuration" and
   "OrthoConfig" sections.
 - Requirements and gaps:
   - `REQ-DEP`: the declared and resolved OrthoConfig graph is 0.12.0 with no
@@ -389,9 +404,18 @@ parsed is an error, not a fallthrough.
   make test TEST_FLAGS='--features internal'
   ```
 
-- `INV-MSRV`: `cargo +1.89.0 check --all-targets --all-features --locked` from
-  outside the checkout (to avoid the nightly `.cargo/config.toml`), plus the
-  two UI verification consumers in the default suite.
+- `INV-MSRV`: from outside the checkout, to avoid the nightly
+  `.cargo/config.toml`, run the MSRV lane command against the checkout's
+  manifest:
+
+  ```sh
+  checkout=/home/leynos/.lody/repos/github---leynos---podbot/worktrees/affda58b-80d6-4ae9-a91e-dce0f93f3267
+  cd /tmp
+  cargo +1.89.0 check --all-targets --all-features --locked \
+    --manifest-path "$checkout/Cargo.toml"
+  ```
+
+  Also run the two UI verification consumers in the default suite.
 - Full gates: `make check-fmt`, `make lint`, `make test`, `make spelling`,
   `make markdownlint`, `make nixie`, `make test-workflow-contracts`, and
   `make workflow-contracts`, each with `set -o pipefail` and `tee` to

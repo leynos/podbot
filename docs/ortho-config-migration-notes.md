@@ -40,7 +40,7 @@ recorded as not applicable with the evidence that keeps them out of scope.
 | 2. Expect explicit CLI values to win       | Verified       | Podbot's manual composer always pushes a supplied override; a new precedence test covers an override equal to the default. |
 | 3. Re-key Fluent catalogues for IR 2.0     | Not applicable | No Fluent catalogues or documentation IR.                                                                                  |
 | 4. Update `AgentContext` and `DocMetadata` | Not applicable | Neither type is constructed.                                                                                               |
-| 5. Review boolean flag spellings           | Not applicable | Podbot's flags are hand-written Clap arguments, not derived boolean flags.                                                 |
+| 5. Review boolean flag spellings           | Not applicable | Podbot's flags are handwritten Clap arguments, not derived boolean flags.                                                  |
 | 6. Adopt new capabilities                  | Not adopted    | Profiles, scoped discovery, per-field parsers, behaviour metadata, and `ortho_l10n` have no consumer in podbot.            |
 
 ## v0.11.0 migration guide
