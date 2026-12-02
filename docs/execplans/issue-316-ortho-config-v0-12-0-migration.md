@@ -264,8 +264,14 @@ are conservative first estimates.
 - [x] (2026-12-02 21:07Z) The serialized all-features suite passed: 1,091
   tests across 44 harness invocations, 0 failed and 0 ignored, including
   `compile_contract` (115 passed in 454 s) and `cli_feature_gating` (109
-  passed). Spelling, Markdown lint, nixie, and the Windows warning-denied
-  cross-checks also pass. Hosted CI and the formal review remain.
+  passed). Exact invocation:
+  `CARGO_NET_OFFLINE=true PODBOT_TEST_TIMEOUT=7200 make test WARM_FLAGS=
+  TEST_FLAGS='--all-targets --all-features -- --test-threads=1'`,
+  with `DOCKER_HOST` set for the container scenarios; the Makefile supplies
+  `RUSTFLAGS='-D warnings -Zthreads=8 -Clink-arg=-fuse-ld=mold'`. Log:
+  `/tmp/affda58b/test-full-issue-316-ortho-config-v0-12-0-migration.out`.
+  Spelling, Markdown lint, nixie, and the Windows warning-denied cross-checks
+  also pass. Hosted CI and the formal review remain.
 - [x] (2026-12-02 21:25Z) The ExecPlan and issue assessments of the earlier
   heads found no configuration correctness defect but asked for record and
   evidence repairs. A default-feature-only all-targets build is not a supported
@@ -294,6 +300,13 @@ are conservative first estimates.
   path fails with a `failed to inspect configuration path` error instead of
   falling back, and the 0.2.0 migration guide records it as a change from 0.1.0
   with an upgrade step.
+- [x] (2026-12-02 21:42Z) Hosted CI run 46974818616 passed on head `9171558`
+  (build-test and msrv success), and CodeScene approved the same head. The
+  ExecPlan assessment of that head asked to record the selector-metadata
+  behaviour as a second deliberate difference (D25), to identify the exact
+  `make test` invocation, and to verify the hosted gates; all three are now
+  recorded, and the migration notes no longer call the precedence policy wholly
+  unchanged.
 - [ ] `EP-M5` Run the full gate set, CodeRabbit review, push, open the draft
   PR, and drive it to merge under the operator's explicit instruction.
 
@@ -502,6 +515,13 @@ are conservative first estimates.
   new 0.2.0 migration guide and D22 split out the discovery module and shared
   test fixtures. Net source and test lines remain within D21/D23's 950-line
   tolerance. Date/Author: 2026-12-02, session affda58b.
+- D25. Decision: accept the local fail-closed selector-metadata behaviour as a
+  deliberate behavioural change alongside D16. Rationale: `Path::exists()` hid
+  metadata errors and silently fell back to discovery, so a selector in an
+  unsearchable directory behaved as if it were absent; `try_exists()` surfaces
+  the error and the migration guide records the change and its upgrade step.
+  This is the second deliberate difference from 0.1.0, not part of the upstream
+  release. Date/Author: 2026-12-02, session affda58b.
 
 ## Outcomes & retrospective
 
@@ -541,10 +561,12 @@ admission repeatedly starved full-suite runs earlier in the task. The final run
 was serialized with `--test-threads=1`, completed cleanly, and hosted CI
 remains the independent full-suite and feature-matrix gate. The MSRV raise
 exposed compiler-coupled UI fixtures and a latent parallel-trybuild race; both
-are now recorded and handled. The upstream empty-environment-base change is the
-only deliberate behavioural difference and is documented as D16. Remaining
-delivery work is the hosted CI run on the final head, the formal review, and
-the authorized merge; release remains with the maintainer.
+are now recorded and handled. The upstream empty-environment-base change and
+the local selector-metadata fail-closed behaviour are the two deliberate
+behavioural differences; they are documented as D16 and D25, in the user guide,
+and in the 0.2.0 migration guide. Hosted CI passed the final assessed head.
+Remaining delivery work is the formal review and the authorized merge; release
+remains with the maintainer.
 
 ## Context and orientation
 

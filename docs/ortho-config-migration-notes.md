@@ -69,21 +69,21 @@ ortho_config = { version = "0.9.0", default-features = false, features = ["serde
 
 ## v0.12.0 migration guide
 
-| Section                                        | Status         | Evidence or action                                                                                                                                                                   |
-| ---------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Update dependencies                            | Applied        | `ortho_config = "0.12.0"`; lockfile resolves 0.12.0.                                                                                                                                 |
-| Check nested environment keys                  | Verified       | Podbot's own environment layer already merges siblings; `ENV_VAR_SPECS` rejects overlapping paths. A regression test covers sibling variables.                                       |
-| Review CLI and key precedence                  | Verified       | The manual composer applies CLI last; new tests cover nested merges, array replacement, and an override equal to the default.                                                        |
-| Handle missing required values                 | Not applicable | Podbot uses `ConfigError::MissingRequired` after its own merge; it does not match `MissingRequiredValues`.                                                                           |
-| Update subcommand bounds                       | Not applicable | No typed subcommand loaders.                                                                                                                                                         |
-| Check explicit configuration selectors         | Reviewed       | Podbot does not set `ConfigDiscoveryBuilder::env_var` or `add_required_path`. Its documented `--config` and `PODBOT_CONFIG_PATH` fallback policy is application-owned and unchanged. |
-| 4. Review Windows path shapes                  | Not applicable | The supported CI target is Linux; podbot pins no injected working directory and does not use the selector policy.                                                                    |
-| 5. Optionally check very deep `extends` chains | Not applicable | Podbot does not use `extends`.                                                                                                                                                       |
-| 6. Correct nested `cli(...)` keys              | Not applicable | No derive CLI attributes.                                                                                                                                                            |
-| Update metadata construction                   | Not applicable | No `DocMetadata`, `AgentCommand`, or profile metadata literals.                                                                                                                      |
-| Update roff helper calls                       | Not applicable | No roff generation.                                                                                                                                                                  |
-| Review generated documentation                 | Not applicable | No generated man pages, agent context, or documentation snapshots.                                                                                                                   |
-| Adopt new capabilities                         | Not adopted    | Per-field environment parsers, structured output, profile redaction, skill-manifest validation, the Cargo template, and Fluent isolation have no consumer.                           |
+| Section                                        | Status         | Evidence or action                                                                                                                                                                                                                                      |
+| ---------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Update dependencies                            | Applied        | `ortho_config = "0.12.0"`; lockfile resolves 0.12.0.                                                                                                                                                                                                    |
+| Check nested environment keys                  | Verified       | Podbot's own environment layer already merges siblings; `ENV_VAR_SPECS` rejects overlapping paths. A regression test covers sibling variables.                                                                                                          |
+| Review CLI and key precedence                  | Verified       | The manual composer applies CLI last; new tests cover nested merges, array replacement, and an override equal to the default.                                                                                                                           |
+| Handle missing required values                 | Not applicable | Podbot uses `ConfigError::MissingRequired` after its own merge; it does not match `MissingRequiredValues`.                                                                                                                                              |
+| Update subcommand bounds                       | Not applicable | No typed subcommand loaders.                                                                                                                                                                                                                            |
+| Check explicit configuration selectors         | Reviewed       | Podbot does not set `ConfigDiscoveryBuilder::env_var` or `add_required_path`. Its documented `--config` and `PODBOT_CONFIG_PATH` precedence is application-owned and unchanged; a path whose metadata cannot be inspected now fails closed (see below). |
+| 4. Review Windows path shapes                  | Not applicable | The supported CI target is Linux; podbot pins no injected working directory and does not use the selector policy.                                                                                                                                       |
+| 5. Optionally check very deep `extends` chains | Not applicable | Podbot does not use `extends`.                                                                                                                                                                                                                          |
+| 6. Correct nested `cli(...)` keys              | Not applicable | No derive CLI attributes.                                                                                                                                                                                                                               |
+| Update metadata construction                   | Not applicable | No `DocMetadata`, `AgentCommand`, or profile metadata literals.                                                                                                                                                                                         |
+| Update roff helper calls                       | Not applicable | No roff generation.                                                                                                                                                                                                                                     |
+| Review generated documentation                 | Not applicable | No generated man pages, agent context, or documentation snapshots.                                                                                                                                                                                      |
+| Adopt new capabilities                         | Not adopted    | Per-field environment parsers, structured output, profile redaction, skill-manifest validation, the Cargo template, and Fluent isolation have no consumer.                                                                                              |
 
 ## Outstanding criteria carried from earlier rollouts
 
@@ -101,7 +101,9 @@ The criteria that still applied were carried into this migration.
   `PODBOT_CONFIG_PATH` precedence, including fallback from a missing hint and
   the rule that a supplied hint suppresses `PODBOT_CONFIG_PATH`, is unchanged.
   Malformed and unreadable selected files remain errors rather than silently
-  falling back to defaults.
+  falling back to defaults. A selected path whose metadata cannot be inspected
+  now also fails closed instead of being treated as absent; this local change
+  is recorded below.
 - Isolation: configuration and discovery tests use injected `mockable::Env`
   values; no configuration test mutates the process environment.
 - Feature boundaries: `cli`, `internal`, and library-only builds keep their
@@ -125,6 +127,17 @@ application name can load configuration from wherever the tool happens to run.
 Podbot accepts this safety fix rather than reproducing the old ambiguity; unset
 values and every documented discovery location are unchanged. The ExecPlan
 records the decision as D16.
+
+## Deliberate local behaviour change: selector metadata
+
+Podbot 0.1.0 used `Path::exists()` for the `--config` hint and
+`PODBOT_CONFIG_PATH`, which collapses every metadata error to `false`. A
+selected path in an unsearchable directory therefore fell back silently to
+automatic discovery. The loader now uses `try_exists()` and reports
+`failed to inspect configuration path ...` instead. This is a local robustness
+fix rather than an upstream change; the ExecPlan records it as D25, and the
+[user's guide](users-guide.md) and
+[0.2.0 migration guide](podbot-0.2.0-migration-guide.md) document it.
 
 ## Validation evidence
 
