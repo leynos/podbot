@@ -191,11 +191,21 @@ are conservative first estimates.
   tests, 98 config unit tests, and 15 loader integration tests passed.
 - [x] (2026-12-02 15:54Z) Deterministic gates completed so far: check-fmt,
   markdownlint, both workflow-contract suites, nixie, and
-  `cargo check --no-default-features` passed. `make lint` initially failed on
-  four fixable doc/shadow findings; the fixes are applied and lint is re-run
-  pending. The full default-feature run reached 41 test binaries with 1074
-  passed before 5 failures: three hard-coded MSRV assertions (fixed) and two
-  parallel-trybuild race functions (serial re-validation in progress).
+  `cargo check --no-default-features` passed. The full default-feature run
+  reached 41 test binaries with 1074 passed before 5 failures: three hard-coded
+  MSRV assertions (fixed) and two parallel-trybuild race functions.
+- [x] (2026-12-02 17:26Z) Serial UI validation passed: `compile_contract`
+  115 passed and `cli_feature_gating` 109 passed. The trybuild fixtures that
+  raced under parallel execution all pass serially.
+- [x] (2026-12-02 17:40Z) `make lint` clippy stage passed after the four
+  doc/shadow fixes; a later stage reported eight `panic_in_result_fn` findings
+  in the new discovery test. The test now returns `()` and uses `.expect(...)`;
+  focused clippy and the eight tests pass, and the full lint re-run is in
+  progress.
+- [ ] (2026-12-02 17:48Z) A clean full serial suite was attempted but stopped
+  when external agents again held the shared package-cache write lock. The
+  parallel full run, the serial harnesses, and hosted CI together provide the
+  full inventory; hosted CI is the authoritative end-to-end gate.
 - [ ] `EP-M5` Run the full gate set, CodeRabbit review, push, open the draft
   PR, and drive it to merge under the operator's explicit instruction.
 
@@ -238,6 +248,12 @@ are conservative first estimates.
   Evidence: the baseline log names that process as the holder. Impact: the
   post-migration gates set `CARGO_NET_OFFLINE=true` against the populated
   shared cache and use a 7200 s test budget.
+- Observation: the repository denies `clippy::panic_in_result_fn`, so the
+  discovery integration tests cannot return `Result` and use assertions.
+  Evidence: the first lint re-run reported eight such errors in
+  `tests/load_config_discovery_env.rs`. Impact: the tests return `()` and use
+  `.expect(...)` on fallible calls; the focused clippy check and the eight
+  tests pass after the rewrite.
 
 ## Decision log
 

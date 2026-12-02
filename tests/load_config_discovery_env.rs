@@ -7,7 +7,6 @@
 //! user configuration.
 
 use std::collections::HashMap;
-use std::error::Error;
 use std::io;
 use std::thread;
 
@@ -116,42 +115,46 @@ impl DiscoveryTree {
 }
 
 #[rstest]
-fn injected_xdg_config_home_discovers_the_file() -> Result<(), Box<dyn Error>> {
-    let tree = DiscoveryTree::new(Some("image = \"from-xdg:v1\"\n"))?;
+fn injected_xdg_config_home_discovers_the_file() {
+    let tree = DiscoveryTree::new(Some("image = \"from-xdg:v1\"\n"))
+        .expect("the temporary discovery tree should be created");
     let env = tree.env();
 
-    let config = load_config_with_env(&env, &ConfigLoadOptions::default())?;
+    let config = load_config_with_env(&env, &ConfigLoadOptions::default())
+        .expect("discovery from the injected XDG home should succeed");
 
     assert_eq!(
         config.image.as_deref(),
         Some("from-xdg:v1"),
         "the XDG configuration file named by the injected environment must load"
     );
-    Ok(())
 }
 
 #[rstest]
-fn injected_home_dotfile_is_discovered() -> Result<(), Box<dyn Error>> {
-    let tree = DiscoveryTree::new(None)?;
-    tree.write_in_home(".podbot.toml", "image = \"from-home:v1\"\n")?;
+fn injected_home_dotfile_is_discovered() {
+    let tree = DiscoveryTree::new(None).expect("the temporary discovery tree should be created");
+    tree.write_in_home(".podbot.toml", "image = \"from-home:v1\"\n")
+        .expect("the home dotfile should be written");
     let env = tree.env();
 
-    let config = load_config_with_env(&env, &ConfigLoadOptions::default())?;
+    let config = load_config_with_env(&env, &ConfigLoadOptions::default())
+        .expect("discovery from the injected home should succeed");
 
     assert_eq!(
         config.image.as_deref(),
         Some("from-home:v1"),
         "the home dotfile named by the injected environment must load"
     );
-    Ok(())
 }
 
 #[rstest]
-fn selected_directory_is_rejected() -> Result<(), Box<dyn Error>> {
-    let tree = DiscoveryTree::new(None)?;
+fn selected_directory_is_rejected() {
+    let tree = DiscoveryTree::new(None).expect("the temporary discovery tree should be created");
     let directory = tree.path("config-dir");
-    let dir = Dir::open_ambient_dir(&tree.root_path, ambient_authority())?;
-    dir.create_dir("config-dir")?;
+    let dir = Dir::open_ambient_dir(&tree.root_path, ambient_authority())
+        .expect("the fixture root should open");
+    dir.create_dir("config-dir")
+        .expect("the selected directory should be created");
     let env = env_with(&[("PODBOT_CONFIG_PATH", directory.as_str())]);
 
     let error = load_config_with_env(&env, &ConfigLoadOptions::default())
@@ -161,28 +164,29 @@ fn selected_directory_is_rejected() -> Result<(), Box<dyn Error>> {
         error.to_string().contains("failed to read"),
         "a directory read failure must remain visible: {error}"
     );
-    Ok(())
 }
 
 #[rstest]
-fn injected_environment_without_a_home_does_not_use_the_host() -> Result<(), Box<dyn Error>> {
-    let tree = DiscoveryTree::new(None)?;
+fn injected_environment_without_a_home_does_not_use_the_host() {
+    let tree = DiscoveryTree::new(None).expect("the temporary discovery tree should be created");
     let absent_system_dirs = tree.xdg_config_dirs.join("absent");
     let env = env_with(&[("XDG_CONFIG_DIRS", absent_system_dirs.as_str())]);
 
-    let config = load_config_with_env(&env, &ConfigLoadOptions::default())?;
+    let config = load_config_with_env(&env, &ConfigLoadOptions::default())
+        .expect("discovery with no home should still resolve the defaults");
 
     assert!(
         config.image.is_none(),
         "an injected environment with no home or user XDG root must not read the host's user configuration"
     );
-    Ok(())
 }
 
 #[rstest]
-fn parallel_injected_environments_do_not_cross_talk() -> Result<(), Box<dyn Error>> {
-    let first = DiscoveryTree::new(Some("image = \"first:v1\"\n"))?;
-    let second = DiscoveryTree::new(Some("image = \"second:v1\"\n"))?;
+fn parallel_injected_environments_do_not_cross_talk() {
+    let first = DiscoveryTree::new(Some("image = \"first:v1\"\n"))
+        .expect("the first tree should be created");
+    let second = DiscoveryTree::new(Some("image = \"second:v1\"\n"))
+        .expect("the second tree should be created");
     let first_env = first.env();
     let second_env = second.env();
     let options = ConfigLoadOptions::default();
@@ -200,14 +204,16 @@ fn parallel_injected_environments_do_not_cross_talk() -> Result<(), Box<dyn Erro
         )
     });
 
-    assert_eq!(first_result?.image.as_deref(), Some("first:v1"));
-    assert_eq!(second_result?.image.as_deref(), Some("second:v1"));
-    Ok(())
+    let first_config = first_result.expect("the first injected load should succeed");
+    let second_config = second_result.expect("the second injected load should succeed");
+    assert_eq!(first_config.image.as_deref(), Some("first:v1"));
+    assert_eq!(second_config.image.as_deref(), Some("second:v1"));
 }
 
 #[rstest]
-fn missing_env_selector_falls_back_to_discovery() -> Result<(), Box<dyn Error>> {
-    let tree = DiscoveryTree::new(Some("image = \"from-xdg:v1\"\n"))?;
+fn missing_env_selector_falls_back_to_discovery() {
+    let tree = DiscoveryTree::new(Some("image = \"from-xdg:v1\"\n"))
+        .expect("the temporary discovery tree should be created");
     let missing = tree.path("missing.toml");
     let env = env_with(&[
         ("PODBOT_CONFIG_PATH", missing.as_str()),
@@ -216,21 +222,23 @@ fn missing_env_selector_falls_back_to_discovery() -> Result<(), Box<dyn Error>> 
         ("HOME", tree.home.as_str()),
     ]);
 
-    let config = load_config_with_env(&env, &ConfigLoadOptions::default())?;
+    let config = load_config_with_env(&env, &ConfigLoadOptions::default())
+        .expect("a missing selector should fall back to discovery");
 
     assert_eq!(
         config.image.as_deref(),
         Some("from-xdg:v1"),
         "a missing PODBOT_CONFIG_PATH must fall back to discovery, matching the documented policy"
     );
-    Ok(())
 }
 
 #[rstest]
-fn explicit_hint_suppresses_env_selector_and_discovery() -> Result<(), Box<dyn Error>> {
-    let tree = DiscoveryTree::new(Some("image = \"from-xdg:v1\"\n"))?;
+fn explicit_hint_suppresses_env_selector_and_discovery() {
+    let tree = DiscoveryTree::new(Some("image = \"from-xdg:v1\"\n"))
+        .expect("the temporary discovery tree should be created");
     let env_config = tree.path("env-config.toml");
-    tree.write("env-config.toml", "image = \"from-env-selector:v1\"\n")?;
+    tree.write("env-config.toml", "image = \"from-env-selector:v1\"\n")
+        .expect("the env-selected file should be written");
     let env = env_with(&[
         ("PODBOT_CONFIG_PATH", env_config.as_str()),
         ("XDG_CONFIG_HOME", tree.xdg_config_home.as_str()),
@@ -243,21 +251,22 @@ fn explicit_hint_suppresses_env_selector_and_discovery() -> Result<(), Box<dyn E
         ..ConfigLoadOptions::default()
     };
 
-    let config = load_config_with_env(&env, &options)?;
+    let config = load_config_with_env(&env, &options)
+        .expect("a supplied but missing hint should use discovery");
 
     assert_eq!(
         config.image.as_deref(),
         Some("from-xdg:v1"),
         "a supplied but missing hint must use discovery and ignore PODBOT_CONFIG_PATH"
     );
-    Ok(())
 }
 
 #[rstest]
-fn malformed_env_selected_file_is_reported() -> Result<(), Box<dyn Error>> {
-    let tree = DiscoveryTree::new(None)?;
+fn malformed_env_selected_file_is_reported() {
+    let tree = DiscoveryTree::new(None).expect("the temporary discovery tree should be created");
     let malformed = tree.path("malformed.toml");
-    tree.write("malformed.toml", "this is not TOML {{{\n")?;
+    tree.write("malformed.toml", "this is not TOML {{{\n")
+        .expect("the malformed file should be written");
     let env = env_with(&[("PODBOT_CONFIG_PATH", malformed.as_str())]);
 
     let error = load_config_with_env(&env, &ConfigLoadOptions::default())
@@ -267,5 +276,4 @@ fn malformed_env_selected_file_is_reported() -> Result<(), Box<dyn Error>> {
         error.to_string().contains("failed to parse"),
         "the parse failure must remain visible rather than falling back: {error}"
     );
-    Ok(())
 }
