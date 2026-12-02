@@ -91,8 +91,10 @@ The criteria that still applied were carried into this migration.
 - System-directory isolation: v0.12.0 adds `/etc/xdg` when `XDG_CONFIG_DIRS`
   is absent or contains no usable entries. Injected discovery now drops those
   implicit candidates, while keeping a system directory the caller names
-  explicitly through `XDG_CONFIG_DIRS` or `XDG_CONFIG_HOME`. Production
-  discovery keeps the implicit system directory, matching v0.8.0.
+  explicitly through `XDG_CONFIG_DIRS` and the candidates a caller names through
+  `XDG_CONFIG_HOME`. A home such as `/etc` does not re-admit `/etc/xdg`; only
+  its own `podbot/config.toml` and `.podbot.toml` candidates survive.
+  Production discovery keeps the implicit system directory, matching v0.8.0.
 - Empty location variables: v0.8.0 treated a set-but-empty
   `XDG_CONFIG_HOME`, `HOME`, `USERPROFILE`, `APPDATA` or `LOCALAPPDATA` as a
   base directory relative to the process working directory. v0.12.0 treats

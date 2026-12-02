@@ -186,8 +186,20 @@ roughly 50 percent contingency on code and documentation.
   `make audit` passed with seven pre-existing allowed advisories.
 - [x] (2026-12-02 19:05Z) `EP-M4` Repository documentation updated for the
   version, discovery seam, and applicability decisions.
-- [ ] `EP-M5` CodeRabbit review, draft PR, CI, and merge. Local gates are
-  green; the review and publication remain.
+- [x] (2026-12-02 21:15Z) Assessment-repair candidate `ab85732` passed the
+  full local gate bundle: formatting, Markdown, spelling, Mermaid, workflow
+  contracts, Clippy/Whitaker/typecheck, no-default and internal suites, the
+  full all-features suite (1326 tests), the Rust 1.89.0 locked check, and the
+  audit. Hosted `build-test` and `msrv` passed.
+- [x] (2026-12-02 21:50Z) CodeScene flagged duplication in the two new test
+  files, and the local CodeRabbit review raised one edge case in the explicit
+  home candidate filter plus a documentation link mapping. The tests were
+  consolidated into parameterized cases and a `Locations` fixture; the filter
+  now compares the two candidates an explicit home actually produces; the
+  provenance mapping names the nested-environment fragment. All four changed
+  files score 10.00 under `cs check`.
+- [ ] `EP-M5` CodeRabbit assessments, readiness, and merge. The repaired
+  candidate needs one more gate pass and the two bound assessment follow-ups.
 
 ## Surprises & discoveries
 
@@ -241,6 +253,20 @@ roughly 50 percent contingency on code and documentation.
   Impact: production discovery gained a compatibility adapter so the migration
   does not change where an existing installation reads its configuration from.
   Injected discovery keeps the 0.12.0 rule.
+
+- Observation: a prefix test for the explicit `XDG_CONFIG_HOME` exemption
+  re-admitted `/etc/xdg` when the caller named `/etc` as the home directory.
+  Evidence: the local CodeRabbit review identified the `/etc` case, and the
+  generated candidate list confirmed that `/etc/xdg/podbot/config.toml`
+  survived. Impact: the filter now compares the two candidates an explicit home
+  actually produces, so `/etc` keeps `/etc/podbot/config.toml` and
+  `/etc/.podbot.toml` but not `/etc/xdg`.
+
+- Observation: CodeScene scored both new test files at 9.38 for structural
+  duplication even though their cases differed. Evidence: `cs check` reported
+  six similar functions in each file. Impact: the cases were consolidated into
+  parameterized `rstest` functions and a shared `Locations` fixture, which
+  restored a 10.00 score in all four changed files.
 
 ## Decision log
 
@@ -719,3 +745,8 @@ b19d19d05c644829585e5e78f7972d7d68487ff35501695890ea4fddad5f98da  v0-11-0-migrat
   `clippy::doc_markdown` finding in the new loader documentation was fixed in
   `b0a2c07`; the code budget was revised under D6; the baseline harness cap and
   compile-admission queues are recorded as environmental limitations.
+- 2026-12-02: Second review round. CodeScene duplication in the two new test
+  files and the local CodeRabbit explicit-home edge case were repaired in a
+  follow-up commit; the test evidence was consolidated and the provenance
+  mapping gained the nested-environment fragment. The files and code budgets
+  were revised under D8.

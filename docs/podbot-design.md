@@ -660,12 +660,13 @@ discovery inputs (`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `APPDATA`,
 `LOCALAPPDATA`, `HOME`, `USERPROFILE`) from the supplied `mockable::Env`, so a
 fake environment cannot fall back to the host's home or XDG locations. Injected
 discovery also drops the implicit `/etc/xdg` candidates that OrthoConfig adds
-when `XDG_CONFIG_DIRS` is absent or empty; an explicitly supplied system
-directory is kept. `load_config` uses the process-backed discovery source,
-keeps the platform fallbacks and the implicit system directory, and maps a
-set-but-empty location variable to the working directory so the v0.8.0
-candidate list is preserved. Filesystem probes still use the process working
-directory; the injected source is not a filesystem sandbox.
+when `XDG_CONFIG_DIRS` is absent or empty; a system directory supplied through
+`XDG_CONFIG_DIRS`, and the candidates supplied through `XDG_CONFIG_HOME`, are
+kept. `load_config` uses the process-backed discovery source, keeps the
+platform fallbacks and the implicit system directory, and maps a set-but-empty
+location variable to the working directory so the v0.8.0 candidate list is
+preserved. Filesystem probes still use the process working directory; the
+injected source is not a filesystem sandbox.
 
 Library configuration enums (for example `AgentKind`) do not derive Clap
 traits. The CLI layer defines Clap-facing `*Arg` enums and converts them into
