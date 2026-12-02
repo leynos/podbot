@@ -521,13 +521,17 @@ are conservative first estimates.
   2026-12-02, session affda58b.
 - D20. Decision (revised three times): the metadata-error tests use a path
   containing NUL, which fails metadata lookup with `InvalidInput` on every
-  platform, and the unreadable-file test uses a regular file containing
-  non-UTF-8 bytes, which `cap_std::fs_utf8` cannot read for any user. The
-  earlier mode-`000` versions skipped or failed depending on privilege: a
+  platform. The unreadable-file regression uses a regular file containing
+  non-UTF-8 bytes: a reliable decoding failure on the loader's `read_to_string`
+  branch that works for every user. It is deliberately not a permission-denied
+  fixture. Mode-`000` versions skipped or failed depending on privilege (a
   silent return counted as a pass, while an explicit failure broke privileged
-  runners. Both portable cases keep a valid automatic candidate, so a fallback
-  would be observed, and the selected-directory test still covers the directory
-  read failure. Date/Author: 2026-12-03, session affda58b.
+  runners), and a permission test is reliable only for an unprivileged process
+  or a child fixture whose portability cannot be guaranteed. Issue #183
+  requires a reliable unreadable-file fixture, which the decoding case provides;
+  `selected_directory_is_rejected` separately covers an operating-system read
+  denial (`EISDIR`). Both portable cases keep a valid automatic candidate, so a
+  fallback would be observed. Date/Author: 2026-12-03, session affda58b.
 - D21. Decision: raise the final code tolerance to 950 net source and test
   lines. Rationale: the final measured change is 879 net lines across `src/` and
   `tests/`, with the growth after D18 coming entirely from the
