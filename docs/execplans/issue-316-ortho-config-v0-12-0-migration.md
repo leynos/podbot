@@ -161,20 +161,28 @@ are conservative first estimates.
   the matching podbot issue as #316.
 - [x] (2026-12-02 11:35Z) Resolved the upstream tag object and release commit,
   and verified all five document SHA-256 values from the release commit.
-- [x] (2026-12-02 11:56Z) Delegated the baseline gate inventory. The shared
-  compile queue is heavily loaded, so the baseline is still running.
+- [x] (2026-12-02 11:56Z) Delegated the baseline gate inventory.
+  `make check-fmt` passed, `make lint` passed in 2507 s, and
+  `cargo check --no-default-features` passed in 198 s. The full test run
+  reached 35 test binaries with no failures before the shared Cargo package
+  cache write lock starved behind other agents' long-lived builds; the
+  remaining test and feature gates are pending in the delegated run.
 - [x] (2026-12-02 12:37Z) `EP-M1` imported the five release documents,
   archived the local v0.8.0 guide, recorded provenance and link mappings, and
   passed `make check-fmt` and `make markdownlint`. Committed as `85e8ccc`.
-  CodeRabbit found two actionable documentation issues (fixed in the working
-  tree) and one relocation request that conflicts with the issue's mandated
-  flat import convention (decision D7).
+- [x] (2026-12-02 12:55Z) Four CodeRabbit review rounds cleared the fixable
+  documentation findings: the ADR link, the external MSRV manifest path, the
+  archived guide's link navigation, and the v0.9.0 Cargo-version caveat. The
+  flat import layout (D7) and the imported multiline inline table (D8) are
+  recorded as deliberate, issue-mandated exceptions.
+- [x] (2026-12-02 12:56Z) `EP-M4` partially completed: the migration notes,
+  provenance, design, developer, and user guides now describe the 0.12.0
+  boundary, the manual composer, the injected discovery source, and Rust
+  1.89.0. Commits `e039187`, `478c191`, `dd30a8f`.
 - [ ] `EP-M2` Align `ortho_config` at 0.12.0, raise the Rust floor, and update
   the lockfile with a targeted update.
 - [ ] `EP-M3` Thread the injected environment into discovery and add the
   regression tests.
-- [ ] `EP-M4` Record the migration-guide applicability matrix and update the
-  design, developer, and user documentation.
 - [ ] `EP-M5` Run the full gate set, CodeRabbit review, push, open the draft
   PR, and drive it to merge under the operator's explicit instruction.
 
