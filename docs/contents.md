@@ -24,6 +24,9 @@ guide.
 - [OrthoConfig documentation provenance](ortho-config-doc-provenance.md)
   records the source commit, hashes, retained historical guide, and relative
   link mappings for the imported OrthoConfig documents.
+- [OrthoConfig v0.12.0 migration notes](ortho-config-migration-notes.md)
+  record the applicability of every upstream migration section and the
+  outstanding criteria carried from earlier rollouts.
 - [OrthoConfig v0.9.0 migration guide](ortho-config-v0-9-0-migration-guide.md)
   records the upstream changes reviewed for the upgrade.
 - [OrthoConfig v0.10.0 migration guide](ortho-config-v0-10-0-migration-guide.md)
