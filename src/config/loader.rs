@@ -43,47 +43,23 @@
 //! locations (`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `APPDATA`, `LOCALAPPDATA`,
 //! `HOME`, and `USERPROFILE`), and a source built from an injected environment
 //! has no platform fallback, so a fake environment cannot read the host's home
-//! or XDG configuration. `load_config` keeps the process-backed source and its
-//! platform fallbacks.
-
-use std::sync::Arc;
+//! or XDG configuration. Injected discovery also drops `OrthoConfig`'s implicit
+//! `/etc/xdg` candidates, which it would otherwise add when `XDG_CONFIG_DIRS`
+//! is absent or empty. `load_config` keeps the process-backed source, its
+//! platform fallbacks, and the implicit system directory.
 
 use camino::Utf8PathBuf;
 use cap_std::ambient_authority;
 use cap_std::fs_utf8::Dir;
-use ortho_config::discovery::ConfigDiscovery;
 use ortho_config::serde_json;
-use ortho_config::{MapEnv, MergeComposer, SharedEnvSource, process_env_source, toml};
+use ortho_config::{MergeComposer, SharedEnvSource, toml};
 
+use crate::config::discovery::{
+    DiscoveryIsolation, discover_config_path, discovery_env_source, process_discovery_env_source,
+};
 use crate::config::env_vars::collect_env_vars;
 use crate::config::{AppConfig, ConfigLoadOptions, ConfigOverrides};
 use crate::error::{ConfigError, Result};
-
-/// Environment variables consulted during `OrthoConfig` discovery.
-///
-/// Discovery names filesystem locations through these variables. Snapshotting
-/// only this bounded set keeps an injected load closed over the caller's values
-/// without copying unrelated variables into the discovery source.
-const DISCOVERY_ENV_VARS: &[&str] = &[
-    "XDG_CONFIG_HOME",
-    "XDG_CONFIG_DIRS",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "HOME",
-    "USERPROFILE",
-];
-
-/// Build a discovery source closed over an injected environment's values.
-///
-/// The returned source has no platform home or configuration-directory
-/// fallback, so an injected load cannot read the host's locations.
-fn discovery_env_source<E: mockable::Env>(env: &E) -> SharedEnvSource {
-    let values = DISCOVERY_ENV_VARS
-        .iter()
-        .filter_map(|name| env.string(name).map(|value| (*name, value)))
-        .collect::<MapEnv>();
-    Arc::new(values)
-}
 
 /// Load a configuration file and push it to the composer.
 ///
@@ -142,7 +118,12 @@ fn load_config_file(path: &Utf8PathBuf, composer: &mut MergeComposer) -> Result<
 ///   `(command_intent, agent.mode)` combinations or missing host mount paths
 pub fn load_config(options: &ConfigLoadOptions) -> Result<AppConfig> {
     let env = mockable::DefaultEnv;
-    load_config_with_source(&env, process_env_source(), options)
+    load_config_with_source(
+        &env,
+        process_discovery_env_source(),
+        options,
+        DiscoveryIsolation::Process,
+    )
 }
 
 /// Load configuration with full layer precedence using an injected environment.
@@ -168,7 +149,7 @@ pub fn load_config_with_env<E: mockable::Env>(
     options: &ConfigLoadOptions,
 ) -> Result<AppConfig> {
     let discovery_source = discovery_env_source(env);
-    load_config_with_source(env, discovery_source, options)
+    load_config_with_source(env, discovery_source, options, DiscoveryIsolation::Injected)
 }
 
 /// Load configuration with full layer precedence using an explicit discovery
@@ -177,6 +158,7 @@ fn load_config_with_source<E: mockable::Env>(
     env: &E,
     discovery_source: SharedEnvSource,
     options: &ConfigLoadOptions,
+    isolation: DiscoveryIsolation,
 ) -> Result<AppConfig> {
     let mut composer = MergeComposer::new();
 
@@ -188,7 +170,7 @@ fn load_config_with_source<E: mockable::Env>(
     composer.push_defaults(defaults);
 
     // Layer 2: Configuration file.
-    let config_path = resolve_config_path(env, options, discovery_source);
+    let config_path = resolve_config_path(env, options, discovery_source, isolation);
 
     if let Some(ref path) = config_path {
         load_config_file(path, &mut composer)?;
@@ -221,12 +203,13 @@ fn resolve_config_path<E: mockable::Env>(
     env: &E,
     options: &ConfigLoadOptions,
     discovery_source: SharedEnvSource,
+    isolation: DiscoveryIsolation,
 ) -> Option<Utf8PathBuf> {
     match options.config_path_hint.as_ref() {
         Some(hint) if hint.exists() => Some(hint.clone()),
-        Some(_) => discover_config_path(options.discover_config, discovery_source),
+        Some(_) => discover_config_path(options.discover_config, discovery_source, isolation),
         None => env_path(env)
-            .or_else(|| discover_config_path(options.discover_config, discovery_source)),
+            .or_else(|| discover_config_path(options.discover_config, discovery_source, isolation)),
     }
 }
 
@@ -237,25 +220,6 @@ fn env_path<E: mockable::Env>(env: &E) -> Option<Utf8PathBuf> {
         let path = Utf8PathBuf::from(raw);
         path.exists().then_some(path)
     })
-}
-
-/// Select the first existing UTF-8 discovery candidate when discovery is enabled.
-/// For example, disabled discovery yields `None` without probing candidates.
-fn discover_config_path(enabled: bool, discovery_source: SharedEnvSource) -> Option<Utf8PathBuf> {
-    if !enabled {
-        return None;
-    }
-
-    let discovery = ConfigDiscovery::builder("podbot")
-        .config_file_name("config.toml")
-        .dotfile_name(".podbot.toml")
-        .env_source(discovery_source)
-        .build();
-    discovery
-        .candidates()
-        .into_iter()
-        .filter(|p| p.exists())
-        .find_map(|p| Utf8PathBuf::try_from(p).ok())
 }
 
 /// Build a JSON value containing host overrides.

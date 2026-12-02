@@ -10,7 +10,8 @@ mod test_support;
 use crate::test_support::{env_with, temp_config_path};
 use camino::Utf8PathBuf;
 use podbot::config::{
-    CommandIntent, ConfigLoadOptions, ConfigOverrides, SelinuxLabelMode, load_config_with_env,
+    AgentMode, CommandIntent, ConfigLoadOptions, ConfigOverrides, SelinuxLabelMode,
+    load_config_with_env,
 };
 use rstest::rstest;
 
@@ -138,6 +139,48 @@ fn load_config_overrides_take_precedence_over_config_file() {
     );
     // File value preserved for image.
     assert_eq!(config.image.as_deref(), Some("file-image:v1"));
+}
+
+/// An override equal to the built-in default still beats a file value.
+#[rstest]
+fn load_config_override_equal_to_default_wins_over_file() {
+    let toml_content = r#"
+        [agent]
+        mode = "acp"
+    "#;
+    let (_config_file, config_path) =
+        temp_config_path(toml_content).expect("temp config file creation should succeed");
+
+    let env = env_with(&[]);
+    let options = ConfigLoadOptions {
+        config_path_hint: Some(config_path),
+        discover_config: false,
+        overrides: ConfigOverrides {
+            agent_mode: Some(AgentMode::Podbot),
+            ..ConfigOverrides::default()
+        },
+        ..ConfigLoadOptions::default()
+    };
+    let config = load_config_with_env(&env, &options).expect("load_config should succeed");
+
+    assert_eq!(config.agent.mode, AgentMode::Podbot);
+}
+
+/// An override equal to the built-in default still beats an environment value.
+#[rstest]
+fn load_config_override_equal_to_default_wins_over_environment() {
+    let env = env_with(&[("PODBOT_AGENT_MODE", "acp")]);
+    let options = ConfigLoadOptions {
+        discover_config: false,
+        overrides: ConfigOverrides {
+            agent_mode: Some(AgentMode::Podbot),
+            ..ConfigOverrides::default()
+        },
+        ..ConfigLoadOptions::default()
+    };
+    let config = load_config_with_env(&env, &options).expect("load_config should succeed");
+
+    assert_eq!(config.agent.mode, AgentMode::Podbot);
 }
 
 #[rstest]

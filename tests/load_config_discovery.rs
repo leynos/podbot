@@ -87,6 +87,98 @@ fn injected_environments_discover_independently() {
     assert_eq!(config_b.image.as_deref(), Some("image-b"));
 }
 
+/// An XDG file wins when the home dotfile also exists.
+#[cfg(unix)]
+#[rstest]
+fn injected_xdg_file_wins_over_home_dotfile() {
+    let xdg_home = temp_config_tree("podbot/config.toml", "image = \"xdg-image\"\n")
+        .expect("temporary XDG tree should be created");
+    let xdg_dirs = temp_dir().expect("temporary XDG dirs should be created");
+    let home = temp_config_tree(".podbot.toml", "image = \"home-image\"\n")
+        .expect("temporary home tree should be created");
+    let env = closed_env(xdg_home.base(), xdg_dirs.path(), home.base());
+
+    let config = load_config_with_env(&env, &discovering()).expect("discovery should succeed");
+
+    assert_eq!(config.image.as_deref(), Some("xdg-image"));
+}
+
+/// An existing explicit hint wins over a discovered file.
+#[cfg(unix)]
+#[rstest]
+fn existing_config_hint_wins_over_discovered_file() {
+    let hint = temp_config_tree("hint.toml", "image = \"hint-image\"\n")
+        .expect("temporary hint tree should be created");
+    let xdg_home = temp_config_tree("podbot/config.toml", "image = \"xdg-image\"\n")
+        .expect("temporary XDG tree should be created");
+    let xdg_dirs = temp_dir().expect("temporary XDG dirs should be created");
+    let home = temp_dir().expect("temporary home should be created");
+    let env = closed_env(xdg_home.base(), xdg_dirs.path(), home.path());
+    let options = ConfigLoadOptions {
+        config_path_hint: Some(hint.entry().to_path_buf()),
+        ..discovering()
+    };
+
+    let config = load_config_with_env(&env, &options).expect("discovery should succeed");
+
+    assert_eq!(config.image.as_deref(), Some("hint-image"));
+}
+
+/// A malformed selected file fails even when a valid candidate exists.
+#[cfg(unix)]
+#[rstest]
+fn malformed_selected_file_fails_with_valid_candidate() {
+    let malformed = temp_config_tree("malformed.toml", "image = [unclosed\n")
+        .expect("temporary malformed tree should be created");
+    let xdg_home = temp_config_tree("podbot/config.toml", "image = \"xdg-image\"\n")
+        .expect("temporary XDG tree should be created");
+    let xdg_dirs = temp_dir().expect("temporary XDG dirs should be created");
+    let home = temp_dir().expect("temporary home should be created");
+    let env = closed_env(xdg_home.base(), xdg_dirs.path(), home.path());
+    let options = ConfigLoadOptions {
+        config_path_hint: Some(malformed.entry().to_path_buf()),
+        ..discovering()
+    };
+
+    let result = load_config_with_env(&env, &options);
+
+    assert!(
+        result.is_err(),
+        "a malformed selected file must fail rather than fall back"
+    );
+}
+
+/// Two injected environments discover their own files concurrently.
+#[cfg(unix)]
+#[rstest]
+fn injected_environments_discover_independently_in_parallel() {
+    let xdg_a = temp_config_tree("podbot/config.toml", "image = \"image-a\"\n")
+        .expect("first XDG tree should be created");
+    let xdg_b = temp_config_tree("podbot/config.toml", "image = \"image-b\"\n")
+        .expect("second XDG tree should be created");
+    let xdg_dirs = temp_dir().expect("temporary XDG dirs should be created");
+    let home = temp_dir().expect("temporary home should be created");
+    let env_a = closed_env(xdg_a.base(), xdg_dirs.path(), home.path());
+    let env_b = closed_env(xdg_b.base(), xdg_dirs.path(), home.path());
+    let options = discovering();
+
+    let (result_a, result_b) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| load_config_with_env(&env_a, &options));
+        let second = scope.spawn(|| load_config_with_env(&env_b, &options));
+        (
+            first.join().expect("first discovery thread should finish"),
+            second
+                .join()
+                .expect("second discovery thread should finish"),
+        )
+    });
+
+    let config_a = result_a.expect("first discovery should succeed");
+    let config_b = result_b.expect("second discovery should succeed");
+    assert_eq!(config_a.image.as_deref(), Some("image-a"));
+    assert_eq!(config_b.image.as_deref(), Some("image-b"));
+}
+
 /// A missing explicit hint still falls back to injected discovery.
 #[cfg(unix)]
 #[rstest]
@@ -152,11 +244,18 @@ fn injected_discovery_without_files_uses_defaults() {
 }
 
 /// Assert that empty controlled discovery locations yield the built-in defaults.
+///
+/// `XDG_CONFIG_DIRS` is deliberately absent: injected discovery must not fall
+/// back to the implicit `/etc/xdg` default that `OrthoConfig` adds for an absent
+/// or empty list.
 fn assert_default_discovery() {
     let xdg_home = temp_dir().expect("temporary XDG home should be created");
-    let xdg_dirs = temp_dir().expect("temporary XDG dirs should be created");
     let home = temp_dir().expect("temporary home should be created");
-    let env = closed_env(xdg_home.path(), xdg_dirs.path(), home.path());
+    let env = env_with(&[
+        ("XDG_CONFIG_HOME", xdg_home.path().as_str()),
+        ("HOME", home.path().as_str()),
+        ("USERPROFILE", home.path().as_str()),
+    ]);
 
     let config = load_config_with_env(&env, &discovering()).expect("discovery should succeed");
 

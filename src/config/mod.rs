@@ -37,6 +37,7 @@
 //! ```
 
 mod agent;
+mod discovery;
 mod env_vars;
 mod hosting;
 mod load_options;

@@ -8,7 +8,9 @@
 //! - [`hosting_layer_precedence_tests`] - Hosting layer precedence tests
 //! - [`hosting_types_tests`] - Hosting schema defaults and serialization tests
 //! - [`semantic_validation_tests`] - Hosted-era semantic validation tests
+//! - [`discovery_tests`] - Discovery candidate and isolation policy tests
 
+mod discovery_tests;
 mod helpers;
 mod hosting_layer_precedence_tests;
 mod hosting_types_tests;
