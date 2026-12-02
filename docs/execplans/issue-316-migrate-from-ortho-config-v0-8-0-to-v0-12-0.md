@@ -157,9 +157,12 @@ roughly 50 percent contingency on code and documentation.
 - [x] (2026-12-02 12:30Z) Reconnaissance of source, tests, docs, manifests,
   CI, and upstream migration guides.
 - [ ] Baseline compiler identity, test count, skips, and feature combinations
-  recorded.
-- [ ] `EP-M1` Release documentation imported with provenance and historical
-  guide retained.
+  recorded. Source and manifests are unchanged; the all-features baseline run
+  is queued behind the shared compile admission pool.
+- [x] (2026-12-02 12:36Z) `EP-M1` Release documentation imported with
+  provenance and historical guide retained; hashes verified and committed.
+- [x] (2026-12-02 12:41Z) Migration applicability notes recorded and
+  committed; design and developer guidance updated.
 - [ ] `EP-M2` Manifest and lockfile aligned at 0.12.0 with an accurate MSRV.
 - [ ] `EP-M3` Migration regression tests added and existing suites pass.
 - [ ] `EP-M4` Repository documentation updated for the new version and
@@ -182,6 +185,12 @@ roughly 50 percent contingency on code and documentation.
   scan found zero derive uses. Impact: most derive, metadata, localization, and
   subcommand migration notes are not applicable and must be recorded as such
   rather than implemented.
+
+- Observation: the open predecessor issues still require the injected
+  environment to reach file discovery. Evidence: issues #183 and #274 both
+  identify that `discover_config_path` builds `ConfigDiscovery` without the
+  supplied environment. Impact: this migration carries that fix forward rather
+  than treating the upgrade as a manifest-only change.
 
 ## Decision log
 
@@ -207,6 +216,15 @@ roughly 50 percent contingency on code and documentation.
   document rather than rewriting links. Rationale: the issue requires
   byte-for-byte import and hash verification; rewriting links would invalidate
   the hashes. Date/Author: 2026-12-02, implementation agent.
+
+- D5. Decision: thread the injected environment into discovery with a bounded
+  snapshot rather than a borrowed adapter. Rationale: `ConfigDiscoveryBuilder`
+  holds a `'static` shared source, so borrowing `&E` from the public
+  `load_config_with_env` signature is impossible without changing that public
+  bound. Snapshotting only the six discovery inputs keeps the source closed,
+  avoids copying unrelated values, and leaves `load_config` on the process
+  source with its platform fallbacks. Date/Author: 2026-12-02, implementation
+  agent.
 
 ## Outcomes & retrospective
 
