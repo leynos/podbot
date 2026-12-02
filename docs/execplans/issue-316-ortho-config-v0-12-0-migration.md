@@ -213,6 +213,11 @@ are conservative first estimates.
   are addressed: upstream links, contents and users-guide pointers, a child
   process for the test, and the sentinel in D13. Focused clippy and tests pass;
   the full lint re-run and hosted CI remain.
+- [x] (2026-12-02 18:37Z) Hosted CI on the first pushed head failed at the lint
+  step: `clippy::shadow_reuse` in a new unit-test helper and Whitaker's
+  400-line file rule on `loader.rs` (404 lines). The helper binding was renamed
+  and the tests moved to `src/config/tests/loader_discovery_env_tests.rs`
+  (D15); the full local `make lint` now passes.
 - [ ] `EP-M5` Run the full gate set, CodeRabbit review, push, open the draft
   PR, and drive it to merge under the operator's explicit instruction.
 
@@ -352,6 +357,12 @@ are conservative first estimates.
   explicit filesystem input; the child makes the image-absence assertion
   independent of a `.podbot.toml` in the checkout without weakening production
   project discovery. Date/Author: 2026-12-02, session affda58b.
+- D15. Decision: move the injected-discovery snapshot unit tests from
+  `src/config/loader.rs` into `src/config/tests/loader_discovery_env_tests.rs`.
+  Rationale: the tests made `loader.rs` 404 lines, breaching the repository's
+  400-line file limit that Whitaker enforces, and the colocated config test
+  module is the established home for such tests. The tested helpers become
+  `pub(crate)`. Date/Author: 2026-12-02, session affda58b.
 
 ## Outcomes & retrospective
 

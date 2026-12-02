@@ -78,7 +78,8 @@ const DISCOVERY_ENV_VARS: &[&str] = &[
 
 /// A path that cannot name a directory, used to suppress the implicit
 /// `/etc/xdg` fallback for an injected environment with no usable system list.
-const INJECTED_XDG_CONFIG_DIRS_SENTINEL: &str = "/dev/null/ortho-config-injected-xdg-config-dirs";
+pub(crate) const INJECTED_XDG_CONFIG_DIRS_SENTINEL: &str =
+    "/dev/null/ortho-config-injected-xdg-config-dirs";
 
 /// Snapshot an injected environment's discovery inputs into a closed source.
 ///
@@ -90,7 +91,7 @@ const INJECTED_XDG_CONFIG_DIRS_SENTINEL: &str = "/dev/null/ortho-config-injected
 /// caller-supplied system directories, are preserved. For example, an empty
 /// environment yields a source whose only candidates come from the process
 /// working directory.
-fn discovery_env<E: mockable::Env>(env: &E) -> MapEnv {
+pub(crate) fn discovery_env<E: mockable::Env>(env: &E) -> MapEnv {
     let mut source: MapEnv = DISCOVERY_ENV_VARS
         .iter()
         .filter_map(|name| env.string(name).map(|value| (*name, value)))
@@ -357,48 +358,4 @@ fn serialize_agent_override<T: serde::Serialize>(
         }
         .into()
     })
-}
-
-#[cfg(test)]
-mod tests {
-    //! Unit tests for the injected discovery snapshot.
-
-    use std::ffi::OsStr;
-
-    use mockable::MockEnv;
-    use ortho_config::EnvSource;
-
-    use super::{INJECTED_XDG_CONFIG_DIRS_SENTINEL, discovery_env};
-
-    /// Build a mock environment that returns only the supplied pairs.
-    fn env_with(values: &[(&str, &str)]) -> MockEnv {
-        let values: std::collections::HashMap<String, String> = values
-            .iter()
-            .map(|(key, value)| (String::from(*key), String::from(*value)))
-            .collect();
-        let mut env = MockEnv::new();
-        env.expect_string()
-            .returning(move |key| values.get(key).cloned());
-        env
-    }
-
-    #[test]
-    fn absent_system_dirs_use_the_non_directory_sentinel() {
-        let source = discovery_env(&env_with(&[]));
-
-        assert_eq!(
-            source.get("XDG_CONFIG_DIRS").as_deref(),
-            Some(OsStr::new(INJECTED_XDG_CONFIG_DIRS_SENTINEL))
-        );
-    }
-
-    #[test]
-    fn explicit_system_dirs_are_preserved() {
-        let source = discovery_env(&env_with(&[("XDG_CONFIG_DIRS", "/opt/acme:/etc/acme")]));
-
-        assert_eq!(
-            source.get("XDG_CONFIG_DIRS").as_deref(),
-            Some(OsStr::new("/opt/acme:/etc/acme"))
-        );
-    }
 }
