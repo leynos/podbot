@@ -226,11 +226,11 @@ are conservative first estimates.
   guides plus the v0.12.0 user's guide. Rationale: podbot starts at v0.8.0, so
   every intervening guide is part of the migration record; the issue lists them
   explicitly. Date/Author: 2026-12-02, session affda58b.
-- D6. Decision: archive the locally edited v0.8.0 guide unchanged rather than
-  deleting it. Rationale: the file is not byte-identical to upstream v0.8.0 (it
-  was locally edited for en-GB spelling and phrasing), so it is a repository
-  artefact worth retaining for historical guidance. Date/Author: 2026-12-02,
-  session affda58b.
+- D6. Decision: archive the locally edited v0.8.0 guide rather than deleting
+  it; its two relative links are retargeted under D9. Rationale: the file is
+  not byte-identical to upstream v0.8.0 (it was locally edited for en-GB
+  spelling and phrasing), so it is a repository artefact worth retaining for
+  historical guidance. Date/Author: 2026-12-02, session affda58b.
 - D7. Decision: keep the imported documents in the flat
   `docs/ortho-config-*.md` layout and resolve their unchanged relative links
   through the provenance mapping, rather than relocating them to preserve
@@ -241,6 +241,20 @@ are conservative first estimates.
   mandated destination convention. A CodeRabbit finding suggested the
   relocation; it is rejected for that reason, and the mapping table is the
   supported resolution. Date/Author: 2026-12-02, session affda58b.
+- D8. Decision: do not rewrite the imported v0.9.0 guide's multiline inline
+  table; carry the single-line Cargo 1.93-and-earlier form as a
+  repository-owned note in the migration notes. Rationale: the imported bytes
+  are mandated to stay identical to the release commit, and podbot does not use
+  the example (it keeps the default features). CodeRabbit repeats this finding
+  against the imported file; it is rejected as an upstream-content caveat, not
+  a podbot migration defect. Date/Author: 2026-12-02, session affda58b.
+- D9. Decision: retarget the archived local guide's two relative links
+  (`../README.md` to `../../README.md`, and the hello-world example to the
+  upstream v0.8.0 URL). Rationale: unlike the five imported documents, the
+  archive is a repository-owned historical copy, so keeping navigation working
+  is more valuable than preserving its pre-move bytes; the provenance record
+  notes the original and current hashes. Date/Author: 2026-12-02, session
+  affda58b.
 
 ## Outcomes & retrospective
 

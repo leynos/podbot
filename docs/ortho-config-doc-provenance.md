@@ -43,11 +43,13 @@ sha256sum docs/ortho-config-users-guide.md \
 
 The previous guide was not byte-identical to upstream v0.8.0: it had been
 locally edited for en-GB spelling and phrasing. It is retained rather than
-deleted so the earlier configuration guidance remains available.
+deleted so the earlier configuration guidance remains available. The pre-move
+copy hashed to `1a7588e8…`; the archived copy retargets its two relative links
+for the new directory depth, so the table records the current hash.
 
 | Document                       | Destination path                                  | SHA-256                                                            |
 | ------------------------------ | ------------------------------------------------- | ------------------------------------------------------------------ |
-| Local OrthoConfig v0.8.0 guide | `docs/archive/ortho-config-v0-8-0-users-guide.md` | `1a7588e8fe17b1ca37bc4da89f2696d92f85a1fc7bf13cab61bf8eb40238bbb7` |
+| Local OrthoConfig v0.8.0 guide | `docs/archive/ortho-config-v0-8-0-users-guide.md` | `060d7990eca7af87a264979ad489ff05cf5b20ecb7469695d3e5c11cb1de7244` |
 
 ## Relative-link mappings
 
@@ -74,16 +76,15 @@ Links in the imported documents are unchanged. Resolve them as follows.
 The upstream base for every "Not vendored" row is
 <https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/>.
 
-### Retained historical guide link mappings
+### Retained historical guide link retargeting
 
-Moving the local v0.8.0 guide into `docs/archive/` changed the resolution of
-its two relative links. The archive stays byte-identical; resolve them as
-follows.
+The archive is a retained local guide, not a byte-for-byte import, so its two
+relative links were retargeted for the new depth rather than mapped:
 
-| Link target                         | Resolution                                                               |
-| ----------------------------------- | ------------------------------------------------------------------------ |
-| `../README.md`                      | `README.md` at the repository root (two levels above the archive)        |
-| `../examples/hello_world/README.md` | Not present locally; see the upstream example at the provenance base URL |
+| Original link                       | Archived target                                                           |
+| ----------------------------------- | ------------------------------------------------------------------------- |
+| `../README.md`                      | `../../README.md` (the repository-root `README.md`)                       |
+| `../examples/hello_world/README.md` | <https://github.com/leynos/ortho-config/tree/v0.8.0/examples/hello_world> |
 
 ### Imported-content caveats
 
