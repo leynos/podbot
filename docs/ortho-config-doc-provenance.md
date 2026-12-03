@@ -55,23 +55,23 @@ the upstream v0.8.0 sources, so the table records the current hash.
 
 Links in the imported documents are unchanged. Resolve them as follows.
 
-| Link target in imported document                                       | Resolution                                                          |
-| ---------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `users-guide.md` and `users-guide.md#...`                              | `docs/ortho-config-users-guide.md` (fragment unchanged)             |
-| `v0-9-0-migration-guide.md` and `#...`                                 | `docs/ortho-config-v0-9-0-migration-guide.md` (fragment unchanged)  |
-| `v0-10-0-migration-guide.md` and `#...`                                | `docs/ortho-config-v0-10-0-migration-guide.md` (fragment unchanged) |
-| `v0-11-0-migration-guide.md` and `#...`                                | `docs/ortho-config-v0-11-0-migration-guide.md` (fragment unchanged) |
-| `v0-12-0-migration-guide.md` and `#...`                                | `docs/ortho-config-v0-12-0-migration-guide.md` (fragment unchanged) |
-| `developers-guide.md` and `#...`                                       | Not vendored; see the upstream `docs/developers-guide.md`           |
-| `adrs/adr-0004-cargo-external-subcommand-entry-point.md`               | Not vendored; see the upstream ADR                                  |
-| `adrs/adr-0016-dual-renderer-metadata-surface.md`                      | Not vendored; see the upstream ADR                                  |
-| `adrs/adr-0029-windows-path-shapes-in-injected-working-directories.md` | Not vendored; see the upstream ADR                                  |
-| `cargo-orthohelp-api-guide.md` and `#...`                              | Not vendored; see the upstream guide                                |
-| `cargo-orthohelp-design.md`                                            | Not vendored; see the upstream design                               |
-| `../CHANGELOG.md`                                                      | Not vendored; see the upstream `CHANGELOG.md` at the release commit |
-| `../README.md` and `#...`                                              | Not vendored; see the upstream `README.md`                          |
-| `../examples/hello_world/`                                             | Not vendored; see the upstream example                              |
-| `../ortho_l10n/README.md`                                              | Not vendored; see the upstream crate README                         |
+| Link target in imported document                                       | Resolution                                                                                                                                                                                           |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `users-guide.md` and `users-guide.md#...`                              | [docs/ortho-config-users-guide.md](ortho-config-users-guide.md) (fragment unchanged); Podbot's guide points to it                                                                                    |
+| `v0-9-0-migration-guide.md` and `#...`                                 | [docs/ortho-config-v0-9-0-migration-guide.md](ortho-config-v0-9-0-migration-guide.md) (fragment unchanged); unprefixed links use [docs/v0-9-0-migration-guide.md](v0-9-0-migration-guide.md)         |
+| `v0-10-0-migration-guide.md` and `#...`                                | [docs/ortho-config-v0-10-0-migration-guide.md](ortho-config-v0-10-0-migration-guide.md) (fragment unchanged); unprefixed links use [docs/v0-10-0-migration-guide.md](v0-10-0-migration-guide.md)     |
+| `v0-11-0-migration-guide.md` and `#...`                                | [docs/ortho-config-v0-11-0-migration-guide.md](ortho-config-v0-11-0-migration-guide.md) (fragment unchanged); unprefixed links use [docs/v0-11-0-migration-guide.md](v0-11-0-migration-guide.md)     |
+| `v0-12-0-migration-guide.md` and `#...`                                | [docs/ortho-config-v0-12-0-migration-guide.md](ortho-config-v0-12-0-migration-guide.md) (fragment unchanged); unprefixed links use [docs/v0-12-0-migration-guide.md](v0-12-0-migration-guide.md)     |
+| `developers-guide.md` and `#...`                                       | Not vendored; see the [upstream developers guide](https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/developers-guide.md)                                     |
+| `adrs/adr-0004-cargo-external-subcommand-entry-point.md`               | Not vendored; see the [upstream ADR](https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/adrs/adr-0004-cargo-external-subcommand-entry-point.md)               |
+| `adrs/adr-0016-dual-renderer-metadata-surface.md`                      | Not vendored; see the [upstream ADR](https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/adrs/adr-0016-dual-renderer-metadata-surface.md)                      |
+| `adrs/adr-0029-windows-path-shapes-in-injected-working-directories.md` | Not vendored; see the [upstream ADR](https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/adrs/adr-0029-windows-path-shapes-in-injected-working-directories.md) |
+| `cargo-orthohelp-api-guide.md` and `#...`                              | Not vendored; see the [upstream guide](https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/cargo-orthohelp-api-guide.md)                                       |
+| `cargo-orthohelp-design.md`                                            | Not vendored; see the [upstream design](https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/cargo-orthohelp-design.md)                                         |
+| `../CHANGELOG.md`                                                      | Not vendored; see the [upstream CHANGELOG](https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/CHANGELOG.md)                                                        |
+| `../README.md` and `#...`                                              | Not vendored; see the [upstream README](https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/README.md)                                                              |
+| `../examples/hello_world/`                                             | Not vendored; see the [upstream example](https://github.com/leynos/ortho-config/tree/00d273c3bf3fa0b8009195c67be354df907c4a41/examples/hello_world)                                                  |
+| `../ortho_l10n/README.md`                                              | Not vendored; see the [upstream crate README](https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/ortho_l10n/README.md)                                             |
 
 The upstream base for every "Not vendored" row is
 <https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/>.

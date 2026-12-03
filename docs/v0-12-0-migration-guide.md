@@ -1,0 +1,6 @@
+# OrthoConfig v0.12.0 migration guide
+
+This routing page preserves an unprefixed relative link from the imported
+OrthoConfig documents. The imported guide is
+[OrthoConfig v0.12.0 migration guide](ortho-config-v0-12-0-migration-guide.md),
+imported byte-for-byte from the OrthoConfig v0.12.0 release.
