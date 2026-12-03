@@ -1010,6 +1010,18 @@ OrthoConfig section.
 <a id="validate-skill-manifests-against-commands"></a>
 - [`validate-skill-manifests-against-commands`][validate-skill-manifests-against-commands]
 
+<a id="declare-behaviour-metadata-for-agents"></a>
+
+- [`declare-behaviour-metadata-for-agents`][declare-behaviour-metadata-for-agents]
+<a id="cargo-external-subcommand-entry-points"></a>
+- [`cargo-external-subcommand-entry-points`][cargo-external-subcommand-entry-points]
+<a id="choose-the-file-discovery-source"></a>
+- [`choose-the-file-discovery-source`][choose-the-file-discovery-source]
+<a id="agent-native-policy-checking"></a>
+- [`agent-native-policy-checking`][agent-native-policy-checking]
+<a id="control-which-configuration-files-become-layers"></a>
+- [`control-which-configuration-files-become-layers`][control-which-configuration-files-become-layers]
+
 <!-- markdownlint-enable MD033 -->
 
 [build-the-first-layered-cli]:
@@ -1060,3 +1072,14 @@ OrthoConfig section.
   ortho-config-users-guide.md#use-the-generated-message-identifiers
 [validate-skill-manifests-against-commands]:
   ortho-config-users-guide.md#validate-skill-manifests-against-commands
+
+[declare-behaviour-metadata-for-agents]:
+  ortho-config-users-guide.md#declare-behaviour-metadata-for-agents
+[cargo-external-subcommand-entry-points]:
+  ortho-config-users-guide.md#cargo-external-subcommand-entry-points
+[choose-the-file-discovery-source]:
+  ortho-config-users-guide.md#choose-the-file-discovery-source
+[agent-native-policy-checking]:
+  ortho-config-users-guide.md#agent-native-policy-checking
+[control-which-configuration-files-become-layers]:
+  ortho-config-users-guide.md#control-which-configuration-files-become-layers
