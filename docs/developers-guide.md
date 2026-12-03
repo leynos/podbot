@@ -972,6 +972,27 @@ integration tests live in `tests/load_config_discovery_helpers/`.
 See [podbot-design.md, Configuration](podbot-design.md#configuration) for the
 design rationale.
 
+### 8.5. OrthoConfig section routes
+
+The imported OrthoConfig guides link to section anchors in
+`developers-guide.md` without changing their bytes. These routes forward each
+anchor to the matching upstream section.
+
+<!-- markdownlint-disable MD033 -->
+
+<a id="development-build-standard"></a>
+
+- [`development-build-standard`][ortho-config-build-standard]
+<a id="the-manual-requirement-schema-contract"></a>
+- [`the-manual-requirement-schema-contract`][ortho-config-schema-contract]
+
+<!-- markdownlint-enable MD033 -->
+
+[ortho-config-build-standard]:
+  https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/developers-guide.md#development-build-standard
+[ortho-config-schema-contract]:
+  https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/developers-guide.md#the-manual-requirement-schema-contract
+
 ## 9. Error handling boundary
 
 The exec subsystem maps failures to `PodbotError` via the `exec_failed` helper,
