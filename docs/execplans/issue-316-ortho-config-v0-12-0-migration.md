@@ -346,6 +346,16 @@ are conservative first estimates.
   the metadata inspection failure. The Configuration section now records the
   fail-closed rule for both the hint and `PODBOT_CONFIG_PATH`, states that only
   a non-existent path falls back, and links the user guide.
+- [x] (2026-12-02 23:59Z) The `0045Z` assessments found a Windows test-build
+  failure: the discovery-variable re-export was gated to Unix/Redox while the
+  unit test imported it unconditionally. The re-export is removed and the
+  forwarding guard uses its own six-name list, so removing a production name
+  still fails the test. The selected-directory fixture gained a valid automatic
+  candidate, matching D20. The rebuilt Windows probe compiles the real
+  discovery module and unit-test file with `RUSTFLAGS='-D warnings'` (lib and
+  `--tests` pass). Unit and discovery suites pass 5 and 12 tests, and
+  `cs check` reports 10.00 for the changed test files. Hosted CI run
+  46998977096 passed build-test and MSRV on `a49cd1c`.
 - [x] `EP-M5` Publish: the full gate set passes, and draft PR #318 is open
   with hosted CI green.
 - [ ] `EP-M5` Merge: complete the remaining assessments, readiness, and formal
@@ -793,10 +803,11 @@ parsed is an error, not a fallthrough.
   the real `src/config/loader/discovery.rs` and
   `src/config/tests/loader_discovery_env_tests.rs` for `x86_64-pc-windows-msvc`
   through a throwaway probe crate under `target/windows-probe/` (untracked, with
-  `#[path]` declarations mirroring `crate::config::loader`). Both
-  `cargo check` and `cargo check --tests` pass with `RUSTFLAGS='-D warnings'`.
-  The probe cannot run Windows test binaries (no Windows host or emulator), so
-  it supplies compile-time evidence only.
+  `#[path]` declarations mirroring `crate::config::loader`, including the
+  test-gated sentinel re-export). Both `cargo check` and `cargo check --tests`
+  pass with `RUSTFLAGS='-D warnings'`; the probe was rebuilt and re-run after
+  the Windows test-build fix. It cannot run Windows test binaries (no Windows
+  host or emulator), so it supplies compile-time evidence only.
 - Full gates: `make check-fmt`, `make lint`, `make test`, `make spelling`,
   `make markdownlint`, `make nixie`, `make test-workflow-contracts`, and
   `make workflow-contracts`, each with `set -o pipefail` and `tee` to

@@ -3,7 +3,6 @@
 use mockable::MockEnv;
 use ortho_config::EnvSource;
 
-use crate::config::loader::DISCOVERY_ENV_VARS;
 use crate::config::loader::discovery_env;
 
 use std::collections::HashMap;
@@ -41,7 +40,7 @@ fn snapshot_forwards_every_discovery_variable() {
     let expected: HashMap<&str, &str> = values.into_iter().collect();
     let source = discovery_env(&env_with(&values));
 
-    for &name in DISCOVERY_ENV_VARS {
+    for &(name, _) in &values {
         let value = expected
             .get(name)
             .expect("every discovery variable must have a test value");

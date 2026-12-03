@@ -71,7 +71,8 @@ fn injected_home_dotfile_is_discovered() {
 
 #[rstest]
 fn selected_directory_is_rejected() {
-    let tree = DiscoveryTree::new(None).expect("the temporary discovery tree should be created");
+    let tree = DiscoveryTree::new(Some("image = \"automatic:v1\"\n"))
+        .expect("the temporary discovery tree should be created");
     let directory = tree.path("config-dir");
     let dir = Dir::open_ambient_dir(&tree.root_path, ambient_authority())
         .expect("the fixture root should open");

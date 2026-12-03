@@ -64,9 +64,6 @@ use crate::error::{ConfigError, Result};
 mod discovery;
 
 #[cfg(all(test, any(unix, target_os = "redox")))]
-#[cfg(test)]
-pub(crate) use discovery::DISCOVERY_ENV_VARS;
-#[cfg(all(test, any(unix, target_os = "redox")))]
 pub(crate) use discovery::INJECTED_XDG_CONFIG_DIRS_SENTINEL;
 pub(crate) use discovery::discovery_env;
 
