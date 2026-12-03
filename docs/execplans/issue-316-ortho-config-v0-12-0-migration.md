@@ -356,13 +356,16 @@ are conservative first estimates.
   `--tests` pass). Unit and discovery suites pass 5 and 12 tests, and
   `cs check` reports 10.00 for the changed test files. Hosted CI run
   46998977096 passed build-test and MSRV on `a49cd1c`.
-- [x] (2026-12-03 00:25Z) Security coverage for the merge candidate: Gecko's
+- [x] (2026-12-03 00:35Z) Security coverage for the merge candidate: Gecko's
   configured initial-open scan covered `6ccc5c1`. The production delta since
-  then is the loader module split and the test-gated sentinel, with no
-  `unsafe`, process-spawn, network, or filesystem-write constructs and no
-  dependency changes. The per-head CI dependency audit passes. `cargo-deny`
-  could not refresh the RustSec database offline, so no additional advisory
-  scan was added.
+  then is confined to `src/config/loader` and comprises the six-variable
+  discovery-environment snapshot with its Unix sentinel gating (D13/D19), the
+  fail-closed selector metadata handling (D25), and the module split (D22). A
+  line-level review found no `unsafe`, FFI, process-spawn, network, or
+  filesystem-write additions, no secret-bearing diagnostics, and no dependency
+  changes; the per-head CI dependency audit passes. This delta review is the
+  equivalent security assessment. `cargo-deny` could not refresh the RustSec
+  database offline, so no additional advisory scan was added.
 - [x] `EP-M5` Publish: the full gate set passes, and draft PR #318 is open
   with hosted CI green.
 - [ ] `EP-M5` Merge: complete the remaining assessments, readiness, and formal
