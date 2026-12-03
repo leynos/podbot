@@ -356,6 +356,13 @@ are conservative first estimates.
   `--tests` pass). Unit and discovery suites pass 5 and 12 tests, and
   `cs check` reports 10.00 for the changed test files. Hosted CI run
   46998977096 passed build-test and MSRV on `a49cd1c`.
+- [x] (2026-12-03 00:25Z) Security coverage for the merge candidate: Gecko's
+  configured initial-open scan covered `6ccc5c1`. The production delta since
+  then is the loader module split and the test-gated sentinel, with no
+  `unsafe`, process-spawn, network, or filesystem-write constructs and no
+  dependency changes. The per-head CI dependency audit passes. `cargo-deny`
+  could not refresh the RustSec database offline, so no additional advisory
+  scan was added.
 - [x] `EP-M5` Publish: the full gate set passes, and draft PR #318 is open
   with hosted CI green.
 - [ ] `EP-M5` Merge: complete the remaining assessments, readiness, and formal
@@ -563,11 +570,11 @@ are conservative first estimates.
   `discovery_env` (and, under test on Unix, the sentinel), so call sites and
   unit-test paths are unchanged. Date/Author: 2026-12-02, session affda58b.
 - D23. Decision: keep the D21 950-line tolerance for the final head, which
-  measures 923 net lines across 14 `src/` and `tests/` files against
-  `origin/main`. Rationale: the 44 lines added since the 879-line measurement
-  are D22's module documentation, re-exports, and the relocated fixture module;
-  every counted line remains part of the discovery seam or its acceptance
-  evidence. Date/Author: 2026-12-02, session affda58b.
+  measures 932 net source, test, and script lines across 14 files against
+  `origin/main`. Rationale: the growth since the 879-line measurement is D22's
+  module split plus the portable metadata, unreadable-file, and
+  discovery-variable guards; every counted line remains part of the discovery
+  seam or its acceptance evidence. Date/Author: 2026-12-02, session affda58b.
 - D24. Decision: raise the non-ExecPlan file tolerance from 30 to 32.
   Rationale: the final rename-aware comparison measures 31 non-ExecPlan files,
   one above D18's limit, because the pre-merge documentation check required a
@@ -624,9 +631,10 @@ exposed compiler-coupled UI fixtures and a latent parallel-trybuild race; both
 are now recorded and handled. The upstream empty-environment-base change and
 the local selector-metadata fail-closed behaviour are the two deliberate
 behavioural differences; they are documented as D16 and D25, in the user guide,
-and in the 0.2.0 migration guide. Hosted CI passed the final assessed head.
-Remaining delivery work is the formal review and the authorized merge; release
-remains with the maintainer.
+and in the 0.2.0 migration guide. Hosted CI passed each reviewed head; the
+merge candidate's run is verified immediately before merge. Remaining delivery
+work is the formal review and the authorized merge; release remains with the
+maintainer.
 
 ## Context and orientation
 
