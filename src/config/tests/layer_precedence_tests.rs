@@ -4,7 +4,7 @@ use crate::config::tests::helpers::{
     assert_config_has_defaults, create_composer_with_defaults, create_composer_with_file_and_env,
     merge_config,
 };
-use crate::config::{AgentKind, AppConfig};
+use crate::config::{AgentKind, AgentMode, AppConfig};
 use ortho_config::MergeComposer;
 use ortho_config::serde_json::json;
 use rstest::rstest;
@@ -271,5 +271,64 @@ fn layer_precedence_arrays_replace_instead_of_appending(
         config.agent.env_allowlist,
         vec![String::from("ENV_ONLY")],
         "a higher layer must replace the array instead of appending"
+    );
+}
+
+/// A null value in a higher layer resets the lower value.
+///
+/// For example, a file layer sets an image and the environment layer clears it.
+#[rstest]
+fn layer_precedence_null_resets_a_lower_value(
+    create_composer_with_defaults: Result<MergeComposer, serde_json::Error>,
+) {
+    let mut composer = create_composer_with_defaults.expect("composer creation should succeed");
+    composer.push_file(json!({ "image": "file-image:latest" }), None);
+    composer.push_environment(json!({ "image": null }));
+
+    let config = merge_config(composer).expect("merge should succeed");
+
+    assert_eq!(
+        config.image, None,
+        "a null layer must reset the lower value"
+    );
+}
+
+/// A scalar replacing an object is rejected rather than silently merged.
+///
+/// For example, an environment layer cannot turn the agent object into a string.
+#[rstest]
+fn layer_precedence_scalar_replacing_an_object_is_rejected(
+    create_composer_with_defaults: Result<MergeComposer, serde_json::Error>,
+) {
+    let mut composer = create_composer_with_defaults.expect("composer creation should succeed");
+    composer.push_environment(json!({ "agent": "not-an-object" }));
+
+    let error = merge_config(composer).expect_err("a scalar agent must fail deserialization");
+
+    assert!(
+        error.to_string().contains("invalid type"),
+        "the type conflict must remain visible: {error}"
+    );
+}
+
+/// An object replacing a scalar starts from defaults for omitted fields.
+///
+/// For example, an environment object replaces a file scalar and the agent
+/// kind falls back to its default.
+#[rstest]
+fn layer_precedence_object_replaces_a_scalar(
+    create_composer_with_defaults: Result<MergeComposer, serde_json::Error>,
+) {
+    let mut composer = create_composer_with_defaults.expect("composer creation should succeed");
+    composer.push_file(json!({ "agent": "not-an-object" }), None);
+    composer.push_environment(json!({ "agent": { "mode": "podbot" } }));
+
+    let config = merge_config(composer).expect("merge should succeed");
+
+    assert_eq!(config.agent.mode, AgentMode::Podbot);
+    assert_eq!(
+        config.agent.kind,
+        AgentKind::Claude,
+        "omitted fields must fall back to their defaults"
     );
 }

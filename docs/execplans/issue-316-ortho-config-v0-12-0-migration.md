@@ -378,6 +378,13 @@ are conservative first estimates.
   dispositioned as historical: the archive is preserved, and the v0.9.0 variant
   caveat is already recorded in the migration notes. D24 raises the file
   tolerance to 46 for the 44 measured non-ExecPlan files.
+- [x] (2026-12-03 15:05Z) The Linked Issues check asked for alias, null-reset,
+  and scalar/object-conflict evidence. `AppConfig` declares no
+  `#[serde(alias)]` fields, so the upstream alias rule has no application; the
+  migration notes say so. New unit tests pin null resets, rejection of a scalar
+  replacing an object, and default-filled objects replacing scalars. The locked
+  dependency graph evidence (`ortho_config`, `ortho_config_macros`, and
+  `ortho_l10n` at 0.12.0) was posted for the inconclusive row.
 - [x] `EP-M5` Publish: the full gate set passes, and draft PR #318 is open
   with hosted CI green.
 - [ ] `EP-M5` Merge: complete the remaining assessments, readiness, and formal

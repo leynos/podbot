@@ -118,6 +118,15 @@ The criteria that still applied were carried into this migration.
   directory and race under heavy load; the serial run exercises the same
   fixtures.
 
+## Composer conflict semantics
+
+Podbot's manual composer deserializes into `AppConfig`, which declares no
+`#[serde(alias = "...")]` fields, so the upstream alias-supersession rule has
+no application here. The remaining merge cases are pinned by unit tests: a null
+higher layer clears the lower value, a scalar replacing an object is rejected
+at deserialization, an object replacing a scalar fills omitted fields from
+defaults, and a higher array replaces the lower array instead of appending.
+
 ## Deliberate upstream behaviour change
 
 An empty `XDG_CONFIG_HOME`, `APPDATA`, or `LOCALAPPDATA` no longer contributes
