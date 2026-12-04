@@ -400,6 +400,13 @@ are conservative first estimates.
   the conflict tests added for the Linked Issues evidence. D26 raises the
   tolerance to 1,050 and records why every counted line remains acceptance
   evidence; the file count remains below D24's limit.
+- [x] (2026-12-04 02:35Z) The `0220Z` assessments found only record and
+  verification items. D23 now records that it is superseded by D26: 932 lines
+  at that head, 991 at the final head, with a 1,050 limit. The baseline
+  inventory is dispositioned: the baseline run recorded 945 tests across 35
+  binaries before external cache-lock contention; the migrated inventory is
+  complete at 1,096 local tests and 2,794 hosted Cargo tests, with no test
+  skipped for cause. A full baseline rerun remains unavailable on this host.
 - [x] `EP-M5` Publish: the full gate set passes, and draft PR #318 is open
   with hosted CI green.
 - [ ] `EP-M5` Merge: complete the remaining assessments, readiness, and formal
@@ -606,12 +613,13 @@ are conservative first estimates.
   directory. The submodule holds one cohesive concern and the loader re-exports
   `discovery_env` (and, under test on Unix, the sentinel), so call sites and
   unit-test paths are unchanged. Date/Author: 2026-12-02, session affda58b.
-- D23. Decision: keep the D21 950-line tolerance for the final head, which
-  measures 932 net source, test, and script lines across 14 files against
-  `origin/main`. Rationale: the growth since the 879-line measurement is D22's
-  module split plus the portable metadata, unreadable-file, and
-  discovery-variable guards; every counted line remains part of the discovery
-  seam or its acceptance evidence. Date/Author: 2026-12-02, session affda58b.
+- D23. Decision (superseded by D26): the head measured when this decision was
+  taken had 932 net source, test, and script lines across 14 files against
+  `origin/main`, within D21's 950-line tolerance. The growth since the 879-line
+  measurement was D22's module split plus the portable metadata,
+  unreadable-file, and discovery-variable guards. The later null-reset and
+  conflict tests brought the final measurement to 991, which D26 covers with a
+  1,050-line limit. Date/Author: 2026-12-02, session affda58b.
 - D24. Decision: raise the non-ExecPlan file tolerance from 30 to 46.
   Rationale: the final rename-aware comparison measures 44 non-ExecPlan files.
   The pre-merge documentation check required a new 0.2.0 migration guide, D22
