@@ -4,7 +4,6 @@ use bollard::container::LogOutput;
 use bollard::errors::Error as BollardError;
 use futures_util::stream;
 use rstest::rstest;
-use serial_test::serial;
 
 use super::*;
 
@@ -155,7 +154,6 @@ struct ProtocolExecCase {
     expected_exit_code: 42,
     context: "protocol exec should return non-zero exit code",
 })]
-#[serial]
 fn protocol_exec_maps_exit_code(runtime: RuntimeFixture, #[case] case: ProtocolExecCase) {
     let runtime_handle = runtime.expect("runtime fixture should initialize");
     let mut client = MockExecClient::new();
