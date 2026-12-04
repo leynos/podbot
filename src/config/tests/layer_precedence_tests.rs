@@ -1,10 +1,10 @@
 //! Layer precedence tests for `MergeComposer` config composition.
 
-use crate::config::AppConfig;
 use crate::config::tests::helpers::{
     assert_config_has_defaults, create_composer_with_defaults, create_composer_with_file_and_env,
     merge_config,
 };
+use crate::config::{AgentKind, AgentMode, AppConfig};
 use ortho_config::MergeComposer;
 use ortho_config::serde_json::json;
 use rstest::rstest;
@@ -227,4 +227,108 @@ fn layer_precedence_serialized_defaults_works(
 
     // Verify the config matches the expected defaults.
     assert_config_has_defaults(&config);
+}
+
+/// An explicit override equal to the default still wins over lower layers.
+///
+/// `OrthoConfig` v0.10.0 fixed a layering defect where an explicit CLI value
+/// that restated its own default was discarded. Podbot applies its overrides
+/// manually, so this pins that the CLI layer is never skipped.
+#[rstest]
+fn layer_precedence_cli_override_equal_to_default_wins(
+    create_composer_with_defaults: Result<MergeComposer, serde_json::Error>,
+) {
+    let mut composer = create_composer_with_defaults.expect("composer creation should succeed");
+    composer.push_file(json!({ "agent": { "kind": "codex" } }), None);
+    composer.push_environment(json!({ "agent": { "kind": "codex" } }));
+    composer.push_cli(json!({ "agent": { "kind": "claude" } }));
+
+    let config = merge_config(composer).expect("merge should succeed");
+
+    assert_eq!(
+        config.agent.kind,
+        AgentKind::Claude,
+        "an explicit override equal to the default must still win"
+    );
+}
+
+/// Raw `merge_value` overlays replace arrays rather than appending them.
+///
+/// Podbot composes layers manually, so the derive's append-vector strategy
+/// does not apply. This pins the application-visible behaviour: a higher layer
+/// supplies the whole list.
+#[rstest]
+fn layer_precedence_arrays_replace_instead_of_appending(
+    create_composer_with_defaults: Result<MergeComposer, serde_json::Error>,
+) {
+    let mut composer = create_composer_with_defaults.expect("composer creation should succeed");
+    composer.push_file(json!({ "agent": { "env_allowlist": ["FILE_ONLY"] } }), None);
+    composer.push_environment(json!({ "agent": { "env_allowlist": ["ENV_ONLY"] } }));
+
+    let config = merge_config(composer).expect("merge should succeed");
+
+    assert_eq!(
+        config.agent.env_allowlist,
+        vec![String::from("ENV_ONLY")],
+        "a higher layer must replace the array instead of appending"
+    );
+}
+
+/// A null value in a higher layer resets the lower value.
+///
+/// For example, a file layer sets an image and the environment layer clears it.
+#[rstest]
+fn layer_precedence_null_resets_a_lower_value(
+    create_composer_with_defaults: Result<MergeComposer, serde_json::Error>,
+) {
+    let mut composer = create_composer_with_defaults.expect("composer creation should succeed");
+    composer.push_file(json!({ "image": "file-image:latest" }), None);
+    composer.push_environment(json!({ "image": null }));
+
+    let config = merge_config(composer).expect("merge should succeed");
+
+    assert_eq!(
+        config.image, None,
+        "a null layer must reset the lower value"
+    );
+}
+
+/// A scalar replacing an object is rejected rather than silently merged.
+///
+/// For example, an environment layer cannot turn the agent object into a string.
+#[rstest]
+fn layer_precedence_scalar_replacing_an_object_is_rejected(
+    create_composer_with_defaults: Result<MergeComposer, serde_json::Error>,
+) {
+    let mut composer = create_composer_with_defaults.expect("composer creation should succeed");
+    composer.push_environment(json!({ "agent": "not-an-object" }));
+
+    let error = merge_config(composer).expect_err("a scalar agent must fail deserialization");
+
+    assert!(
+        error.to_string().contains("invalid type"),
+        "the type conflict must remain visible: {error}"
+    );
+}
+
+/// An object replacing a scalar starts from defaults for omitted fields.
+///
+/// For example, an environment object replaces a file scalar and the agent
+/// kind falls back to its default.
+#[rstest]
+fn layer_precedence_object_replaces_a_scalar(
+    create_composer_with_defaults: Result<MergeComposer, serde_json::Error>,
+) {
+    let mut composer = create_composer_with_defaults.expect("composer creation should succeed");
+    composer.push_file(json!({ "agent": "not-an-object" }), None);
+    composer.push_environment(json!({ "agent": { "mode": "podbot" } }));
+
+    let config = merge_config(composer).expect("merge should succeed");
+
+    assert_eq!(config.agent.mode, AgentMode::Podbot);
+    assert_eq!(
+        config.agent.kind,
+        AgentKind::Claude,
+        "omitted fields must fall back to their defaults"
+    );
 }

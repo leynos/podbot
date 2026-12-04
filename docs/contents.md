@@ -20,8 +20,30 @@ guide.
 
 ## User and contributor guides
 
+- [Podbot 0.2.0 migration guide](podbot-0.2.0-migration-guide.md) records the
+  Rust floor and configuration-discovery changes for the next minor release.
 - [OrthoConfig user's guide](ortho-config-users-guide.md) explains
-  layered configuration through OrthoConfig.
+  layered configuration through OrthoConfig. This is the v0.12.0 upstream
+  guide, imported byte-for-byte.
+- [OrthoConfig documentation provenance](ortho-config-doc-provenance.md)
+  records the source commit, hashes, retained historical guide, and relative
+  link mappings for the imported OrthoConfig documents.
+- [OrthoConfig v0.12.0 migration notes](ortho-config-migration-notes.md)
+  record the applicability of every upstream migration section and the
+  outstanding criteria carried from earlier rollouts.
+- [OrthoConfig v0.9.0 migration guide](ortho-config-v0-9-0-migration-guide.md)
+  records the upstream changes reviewed for the upgrade. Its multiline
+  dependency example needs Cargo 1.94 or later; the
+  [migration notes](ortho-config-migration-notes.md#v090-migration-guide) give
+  the single-line form for earlier Cargo.
+- [OrthoConfig v0.10.0 migration guide](ortho-config-v0-10-0-migration-guide.md)
+  records the upstream changes reviewed for the upgrade.
+- [OrthoConfig v0.11.0 migration guide](ortho-config-v0-11-0-migration-guide.md)
+  records the upstream changes reviewed for the upgrade.
+- [OrthoConfig v0.12.0 migration guide](ortho-config-v0-12-0-migration-guide.md)
+  records the upstream changes reviewed for the upgrade.
+- [Archived OrthoConfig v0.8.0 user's guide](archive/ortho-config-v0-8-0-users-guide.md)
+  preserves the previously vendored, locally adapted guide.
 - [rstest-bdd users' guide](rstest-bdd-users-guide.md) explains behaviour
   testing with rstest-bdd.
 - [Scripting standards](scripting-standards.md) records standards for scripts

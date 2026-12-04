@@ -42,7 +42,7 @@ const INHERITED_CONTEXT_KEYS: [&str; 5] = [
 /// all observations and assertions in their recognized test bodies.
 pub(super) fn compatibility_executables() -> CompatibilityExecutables {
     CompatibilityExecutables {
-        toolchain: "1.88.0".into(),
+        toolchain: "1.89.0".into(),
         cargo: "/compatibility/cargo".into(),
         rustc: "/compatibility/rustc".into(),
     }
@@ -81,7 +81,7 @@ fn child_command_selects_the_route_and_leaves_inherited_context_intact() {
     let set: HashMap<&OsStr, Option<&OsStr>> = command.get_envs().collect();
     for (key, expected) in [
         ("CARGO_ENCODED_RUSTFLAGS", "verification-flags"),
-        ("RUSTUP_TOOLCHAIN", "1.88.0"),
+        ("RUSTUP_TOOLCHAIN", "1.89.0"),
         ("CARGO", "/compatibility/cargo"),
         ("RUSTC", "/compatibility/rustc"),
         (CHILD_MARKER, "1"),

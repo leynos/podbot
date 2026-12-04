@@ -336,8 +336,8 @@ fn resolve_executables(
 
 /// Convert the declared MSRV to its exact minimum Rustup selector.
 ///
-/// Only this UI boundary owns the conversion: `1.88` selects `1.88.0`, while
-/// `1.88.1` remains exact. This avoids refreshing a partial tracking channel.
+/// Only this UI boundary owns the conversion: `1.89` selects `1.89.0`, while
+/// `1.89.1` remains exact. This avoids refreshing a partial tracking channel.
 fn compatibility_toolchain(msrv: &str) -> String {
     if msrv.split('.').count() == 2 {
         format!("{msrv}.0")

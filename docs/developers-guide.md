@@ -213,12 +213,12 @@ rejection still enumerates the process variables, passed in as an iterator; the
 fixed-key reader does not replace that separate requirement.
 
 UI children use the package minimum supported Rust version (MSRV), currently
-1.88, and LLVM, even when the parent harness uses a development nightly. The
+1.89, and LLVM, even when the parent harness uses a development nightly. The
 root toolchain file pins a dated nightly for ordinary setup, including CI,
 coverage and audit, so the minimum is a separate install: run
-`rustup toolchain install 1.88.0` before running either consumer. The private
-UI boundary converts a two-part `Cargo.toml` MSRV to its minimum patch (`1.88`
-becomes `1.88.0`); an explicit patch stays unchanged. It does not select the
+`rustup toolchain install 1.89.0` before running either consumer. The private
+UI boundary converts a two-part `Cargo.toml` MSRV to its minimum patch (`1.89`
+becomes `1.89.0`); an explicit patch stays unchanged. It does not select the
 caller's toolchain or the latest installed patch. The same exact selector
 drives Rustup executable resolution, Cargo validation, and nested
 `RUSTUP_TOOLCHAIN`, avoiding tracking-channel refreshes when the toolchain is
@@ -958,6 +958,50 @@ fn classify_error_messages(
 
 This reduces duplication whilst preserving independent test case execution and
 clear failure diagnostics.
+
+### 8.4. Configuration loading and discovery isolation
+
+`podbot::config::load_config` reads the process environment and keeps the
+platform home and configuration-directory fallbacks.
+`podbot::config::load_config_with_env(&impl mockable::Env, ...)` reads both the
+`PODBOT_*` value layer and the discovery inputs from the supplied environment.
+
+The injected loader snapshots six discovery inputs into a `MapEnv`:
+`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `APPDATA`, `LOCALAPPDATA`, `HOME`, and
+`USERPROFILE`. On Unix and Redox it replaces the implicit `/etc/xdg` fallback
+with `INJECTED_XDG_CONFIG_DIRS_SENTINEL` from `src/config/loader/discovery.rs`
+when the captured list is absent or empty. Explicit non-empty lists are
+preserved.
+
+Configuration tests must call `load_config_with_env`; tests must not call
+`load_config`, because it reads the host home and user configuration. Discovery
+still probes the filesystem and the process working directory, so the injected
+source is not a filesystem sandbox. Fixtures shared by the discovery
+integration tests live in `tests/load_config_discovery_helpers/`.
+
+See [podbot-design.md, Configuration](podbot-design.md#configuration) for the
+design rationale.
+
+### 8.5. OrthoConfig section routes
+
+The imported OrthoConfig guides link to section anchors in
+`developers-guide.md` without changing their bytes. These routes forward each
+anchor to the matching upstream section.
+
+<!-- markdownlint-disable MD033 -->
+
+<a id="development-build-standard"></a>
+
+- [`development-build-standard`][ortho-config-build-standard]
+<a id="the-manual-requirement-schema-contract"></a>
+- [`the-manual-requirement-schema-contract`][ortho-config-schema-contract]
+
+<!-- markdownlint-enable MD033 -->
+
+[ortho-config-build-standard]:
+  https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/developers-guide.md#development-build-standard
+[ortho-config-schema-contract]:
+  https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/docs/developers-guide.md#the-manual-requirement-schema-contract
 
 ## 9. Error handling boundary
 

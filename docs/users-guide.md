@@ -5,7 +5,16 @@ a secure container-based sandbox for running AI coding assistants such as
 Claude Code and Codex, treating the host container engine as high-trust
 infrastructure while the agent container operates in a low-trust playpen.
 
+> **Looking for OrthoConfig?** The imported OrthoConfig release guides keep
+> their original relative `users-guide.md` links. If one of those links brought
+> you here, the intended document is the
+> [OrthoConfig user's guide](ortho-config-users-guide.md).
+
 ## Installation
+
+Podbot requires Rust 1.89 or later. The
+[0.2.0 migration guide](podbot-0.2.0-migration-guide.md) records the
+requirements that changed since the previous release.
 
 Build and install from source. On Linux, the repository's `.cargo/config.toml`
 selects the `mold` linker, so `mold` must be on `PATH` before you build from a
@@ -196,6 +205,16 @@ If `--config` is provided, `PODBOT_CONFIG_PATH` is ignored. If the `--config`
 path does not exist, podbot falls back only to the remaining file-based
 discovery locations (`$XDG_CONFIG_HOME/podbot/config.toml` and
 `~/.podbot.toml`) and does not consult `PODBOT_CONFIG_PATH`.
+
+If a `--config` path or `PODBOT_CONFIG_PATH` value cannot be inspected, for
+example because its parent directory denies search permission, podbot fails the
+load with a `failed to inspect configuration path` error. It does not fall back
+to automatic discovery.
+
+An empty `XDG_CONFIG_HOME` (or an empty `APPDATA`/`LOCALAPPDATA` on Windows) is
+treated as unset. It never resolves to a path relative to the current working
+directory, so podbot does not load `./podbot/config.toml` merely because the
+variable is present but empty.
 
 **Note:** GitHub App credentials (`app_id`, `installation_id`,
 `private_key_path`) are validated only when GitHub operations are performed.
@@ -669,6 +688,21 @@ The `cli` module is optional behind the `cli` feature. Hidden compatibility
 modules such as `engine` and `GitHub` integration shims are not part of the
 supported semver contract for embedders.
 
+### Configuration loading
+
+`podbot::config::load_config(&ConfigLoadOptions)` uses the real process
+environment and keeps the platform home-directory fallbacks. Embedders and
+tests that must avoid process-wide state call
+`podbot::config::load_config_with_env(&impl mockable::Env, &ConfigLoadOptions)`:
+it reads both the `PODBOT_*` value layer and the discovery inputs
+(`XDG_CONFIG_HOME`, `XDG_CONFIG_DIRS`, `APPDATA`, `LOCALAPPDATA`, `HOME`, and
+`USERPROFILE`) from the supplied environment. A fake environment with no home
+or XDG inputs therefore cannot read the host user's configuration. When
+`XDG_CONFIG_DIRS` is absent or empty, an injected load does not add the implicit
+`/etc/xdg` system directory that the process-backed `load_config` may consult.
+Discovery still probes the filesystem, including the process working directory;
+the injected environment is not a filesystem sandbox.
+
 ### Available API items
 
 | Item                                         | Description                         |
@@ -938,3 +972,135 @@ make all
 For maintainer-only feature-gate verification and behavioural test
 infrastructure guidance, see
 [developers-guide.md](developers-guide.md#103-feature-gate-verification).
+
+## OrthoConfig section routes
+
+The imported OrthoConfig guides link to section anchors in `users-guide.md`
+without changing their bytes. These routes forward each anchor to the matching
+OrthoConfig section.
+
+<!-- markdownlint-disable MD033 -->
+
+<a id="build-the-first-layered-cli"></a>
+
+- [`build-the-first-layered-cli`][build-the-first-layered-cli]
+<a id="choose-locales"></a>
+- [`choose-locales`][choose-locales]
+<a id="collect-bridge-cache-metrics"></a>
+- [`collect-bridge-cache-metrics`][collect-bridge-cache-metrics]
+<a id="declare-how-a-command-renders-its-output"></a>
+- [`declare-how-a-command-renders-its-output`][declare-how-a-command-renders-its-output]
+<a id="declare-structured-output-and-exit-classes"></a>
+- [`declare-structured-output-and-exit-classes`][declare-structured-output-and-exit-classes]
+<a id="derive-based-template"></a>
+- [`derive-based-template`][derive-based-template]
+<a id="export-identifier-artefacts-for-tooling"></a>
+- [`export-identifier-artefacts-for-tooling`][export-identifier-artefacts-for-tooling]
+<a id="give-each-subcommand-its-own-settings"></a>
+- [`give-each-subcommand-its-own-settings`][give-each-subcommand-its-own-settings]
+<a id="give-one-environment-field-its-own-value-parser"></a>
+- [`give-one-environment-field-its-own-value-parser`][give-one-environment-field-its-own-value-parser]
+<a id="handle-every-load_first-outcome"></a>
+- [`handle-every-load_first-outcome`][handle-every-load_first-outcome]
+<a id="inject-sources-into-a-subcommand"></a>
+- [`inject-sources-into-a-subcommand`][inject-sources-into-a-subcommand]
+<a id="keep-profile-values-out-of-generated-documentation"></a>
+- [`keep-profile-values-out-of-generated-documentation`][keep-profile-values-out-of-generated-documentation]
+<a id="merge-nested-environment-variables"></a>
+- [`merge-nested-environment-variables`][merge-nested-environment-variables]
+<a id="recover-from-missing-required-values"></a>
+- [`recover-from-missing-required-values`][recover-from-missing-required-values]
+<a id="remove-unicode-isolation-marks-from-localized-output"></a>
+- [`remove-unicode-isolation-marks-from-localized-output`][remove-unicode-isolation-marks-from-localized-output]
+<a id="report-requirements-inside-nested-types"></a>
+- [`report-requirements-inside-nested-types`][report-requirements-inside-nested-types]
+<a id="resolve-discovery-and-merging-without-process-state"></a>
+- [`resolve-discovery-and-merging-without-process-state`][resolve-discovery-and-merging-without-process-state]
+<a id="run-test-subprocesses-under-a-deadline"></a>
+- [`run-test-subprocesses-under-a-deadline`][run-test-subprocesses-under-a-deadline]
+<a id="switch-a-boolean-off-from-the-command-line"></a>
+- [`switch-a-boolean-off-from-the-command-line`][switch-a-boolean-off-from-the-command-line]
+<a id="switch-between-named-profiles"></a>
+- [`switch-between-named-profiles`][switch-between-named-profiles]
+<a id="test-discovery-without-changing-the-process-environment"></a>
+- [`test-discovery-without-changing-the-process-environment`][test-discovery-without-changing-the-process-environment]
+<a id="use-one-environment-and-inject-the-working-directory"></a>
+- [`use-one-environment-and-inject-the-working-directory`][use-one-environment-and-inject-the-working-directory]
+<a id="use-the-generated-message-identifiers"></a>
+- [`use-the-generated-message-identifiers`][use-the-generated-message-identifiers]
+<a id="validate-skill-manifests-against-commands"></a>
+- [`validate-skill-manifests-against-commands`][validate-skill-manifests-against-commands]
+
+<a id="declare-behaviour-metadata-for-agents"></a>
+
+- [`declare-behaviour-metadata-for-agents`][declare-behaviour-metadata-for-agents]
+<a id="cargo-external-subcommand-entry-points"></a>
+- [`cargo-external-subcommand-entry-points`][cargo-external-subcommand-entry-points]
+<a id="choose-the-file-discovery-source"></a>
+- [`choose-the-file-discovery-source`][choose-the-file-discovery-source]
+<a id="agent-native-policy-checking"></a>
+- [`agent-native-policy-checking`][agent-native-policy-checking]
+<a id="control-which-configuration-files-become-layers"></a>
+- [`control-which-configuration-files-become-layers`][control-which-configuration-files-become-layers]
+
+<!-- markdownlint-enable MD033 -->
+
+[build-the-first-layered-cli]:
+  ortho-config-users-guide.md#build-the-first-layered-cli
+[choose-locales]:
+  ortho-config-users-guide.md#choose-locales
+[collect-bridge-cache-metrics]:
+  ortho-config-users-guide.md#collect-bridge-cache-metrics
+[declare-how-a-command-renders-its-output]:
+  ortho-config-users-guide.md#declare-how-a-command-renders-its-output
+[declare-structured-output-and-exit-classes]:
+  ortho-config-users-guide.md#declare-structured-output-and-exit-classes
+[derive-based-template]:
+  ortho-config-users-guide.md#derive-based-template
+[export-identifier-artefacts-for-tooling]:
+  ortho-config-users-guide.md#export-identifier-artefacts-for-tooling
+[give-each-subcommand-its-own-settings]:
+  ortho-config-users-guide.md#give-each-subcommand-its-own-settings
+[give-one-environment-field-its-own-value-parser]:
+  ortho-config-users-guide.md#give-one-environment-field-its-own-value-parser
+[handle-every-load_first-outcome]:
+  ortho-config-users-guide.md#handle-every-load_first-outcome
+[inject-sources-into-a-subcommand]:
+  ortho-config-users-guide.md#inject-sources-into-a-subcommand
+[keep-profile-values-out-of-generated-documentation]:
+  ortho-config-users-guide.md#keep-profile-values-out-of-generated-documentation
+[merge-nested-environment-variables]:
+  ortho-config-users-guide.md#merge-nested-environment-variables
+[recover-from-missing-required-values]:
+  ortho-config-users-guide.md#recover-from-missing-required-values
+[remove-unicode-isolation-marks-from-localized-output]:
+  ortho-config-users-guide.md#remove-unicode-isolation-marks-from-localized-output
+[report-requirements-inside-nested-types]:
+  ortho-config-users-guide.md#report-requirements-inside-nested-types
+[resolve-discovery-and-merging-without-process-state]:
+  ortho-config-users-guide.md#resolve-discovery-and-merging-without-process-state
+[run-test-subprocesses-under-a-deadline]:
+  ortho-config-users-guide.md#run-test-subprocesses-under-a-deadline
+[switch-a-boolean-off-from-the-command-line]:
+  ortho-config-users-guide.md#switch-a-boolean-off-from-the-command-line
+[switch-between-named-profiles]:
+  ortho-config-users-guide.md#switch-between-named-profiles
+[test-discovery-without-changing-the-process-environment]:
+  ortho-config-users-guide.md#test-discovery-without-changing-the-process-environment
+[use-one-environment-and-inject-the-working-directory]:
+  ortho-config-users-guide.md#use-one-environment-and-inject-the-working-directory
+[use-the-generated-message-identifiers]:
+  ortho-config-users-guide.md#use-the-generated-message-identifiers
+[validate-skill-manifests-against-commands]:
+  ortho-config-users-guide.md#validate-skill-manifests-against-commands
+
+[declare-behaviour-metadata-for-agents]:
+  ortho-config-users-guide.md#declare-behaviour-metadata-for-agents
+[cargo-external-subcommand-entry-points]:
+  ortho-config-users-guide.md#cargo-external-subcommand-entry-points
+[choose-the-file-discovery-source]:
+  ortho-config-users-guide.md#choose-the-file-discovery-source
+[agent-native-policy-checking]:
+  ortho-config-users-guide.md#agent-native-policy-checking
+[control-which-configuration-files-become-layers]:
+  ortho-config-users-guide.md#control-which-configuration-files-become-layers

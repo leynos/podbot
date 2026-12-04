@@ -99,7 +99,7 @@ elevated privileges.
 
 ## Technology stack
 
-- **Rust 1.88+** with Edition 2024
+- **Rust 1.89+** with Edition 2024
 - **Tokio** for async runtime
 - **Bollard** for Docker/Podman API access
   - Primary target: Podman with nested container support
@@ -124,3 +124,16 @@ Developed by **[df12 Productions](https://df12.studio)**
 ## Licence
 
 ISC Licence — see [LICENSE](LICENSE) for details.
+
+## OrthoConfig documentation routes
+
+<!-- markdownlint-disable MD033 -->
+
+<a id="install-the-documentation-generator"></a>
+
+- [`install-the-documentation-generator`][ortho-config-doc-generator]
+
+<!-- markdownlint-enable MD033 -->
+
+[ortho-config-doc-generator]:
+  https://github.com/leynos/ortho-config/blob/00d273c3bf3fa0b8009195c67be354df907c4a41/README.md#install-the-documentation-generator
