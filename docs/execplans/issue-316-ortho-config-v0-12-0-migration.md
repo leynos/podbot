@@ -385,6 +385,15 @@ are conservative first estimates.
   replacing an object, and default-filled objects replacing scalars. The locked
   dependency graph evidence (`ortho_config`, `ortho_config_macros`, and
   `ortho_l10n` at 0.12.0) was posted for the inconclusive row.
+- [x] (2026-12-04 01:50Z) The managed review of `350f9e8` generated no
+  actionable comments beyond one documentation-style finding: the three ADR
+  routing pages lacked status, date, and context sections. Each now records
+  that it is an upstream ADR link route, points to the upstream decision date,
+  and states the context and problem statement. The Linked Issues row is
+  dispositioned with the completed review for this head and with
+  `src/config/env_vars.rs` prefix validation, which prevents the production
+  `PODBOT_*` mapper from emitting a scalar and an object at the same path;
+  composer tests cover the conflict semantics for file and overlay layers.
 - [x] `EP-M5` Publish: the full gate set passes, and draft PR #318 is open
   with hosted CI green.
 - [ ] `EP-M5` Merge: complete the remaining assessments, readiness, and formal
