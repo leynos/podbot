@@ -402,11 +402,12 @@ are conservative first estimates.
   evidence; the file count remains below D24's limit.
 - [x] (2026-12-04 02:35Z) The `0220Z` assessments found only record and
   verification items. D23 now records that it is superseded by D26: 932 lines
-  at that head, 991 at the final head, with a 1,050 limit. The baseline
-  inventory is complete: the same `cargo test --all-features -- --list`
-  inventory reports 1,072 tests at `a9b7f93` and 1,103 at the migrated head, a
-  like-for-like increase of 31. The earlier partial run (945 tests across 35
-  binaries) remains historical evidence of the host contention.
+  at that head, 991 when this was written, and 1,017 at the final head, with a
+  1,050 limit. The baseline inventory is complete: the same
+  `cargo test --all-features -- --list` inventory reports 1,072 tests at
+  `a9b7f93` and 1,103 at the migrated head, a like-for-like increase of 31. The
+  earlier partial run (945 tests across 35 binaries) remains historical
+  evidence of the host contention.
 - [x] (2026-12-04 03:40Z) The orientation section now labels its loader
   description as baseline behaviour. A public-loader integration test,
   `load_config_file_scalar_and_env_object_conflict_resolves_by_layer`, drives a
@@ -627,8 +628,9 @@ are conservative first estimates.
   `origin/main`, within D21's 950-line tolerance. The growth since the 879-line
   measurement was D22's module split plus the portable metadata,
   unreadable-file, and discovery-variable guards. The later null-reset and
-  conflict tests brought the final measurement to 991, which D26 covers with a
-  1,050-line limit. Date/Author: 2026-12-02, session affda58b.
+  conflict tests and the public-loader conflict test brought the final
+  measurement to 1,017, which D26 covers with a 1,050-line limit. Date/Author:
+  2026-12-02, session affda58b.
 - D24. Decision: raise the non-ExecPlan file tolerance from 30 to 46.
   Rationale: the final rename-aware comparison measures 44 non-ExecPlan files.
   The pre-merge documentation check required a new 0.2.0 migration guide, D22
@@ -646,11 +648,12 @@ are conservative first estimates.
 
 - D26. Decision: raise the code tolerance from 950 to 1,050 net source, test,
   and script lines. Rationale: the rename-aware comparison at `4c1a337`
-  measures 991 lines, 41 above D21/D23's limit. The growth after the 932-line
-  measurement is the null-reset and scalar/object conflict tests added for the
-  Linked Issues assessment; together with the discovery guards, every counted
-  line remains acceptance evidence for #316/#183. The file count remains below
-  D24's 46-file limit. Date/Author: 2026-12-04, session affda58b.
+  measures 1,017 lines, 67 above D21/D23's limit. The growth after the 932-line
+  measurement is the null-reset, scalar/object conflict, and public-loader
+  conflict tests added for the Linked Issues assessment; together with the
+  discovery guards, every counted line remains acceptance evidence for
+  #316/#183. The file count remains below D24's 46-file limit. Date/Author:
+  2026-12-04, session affda58b.
 
 ## Outcomes & retrospective
 
