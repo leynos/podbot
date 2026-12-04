@@ -15,7 +15,6 @@ struct AttachedResizeCase {
 }
 
 #[rstest]
-#[serial]
 #[case(AttachedResizeCase {
     tty: true,
     exec_id: "exec-4",
@@ -61,7 +60,6 @@ fn exec_async_attached_resize_behaviour(runtime: RuntimeFixture, #[case] case: A
 }
 
 #[rstest]
-#[serial]
 fn exec_async_attached_propagates_resize_failures(runtime: RuntimeFixture) {
     let runtime_handle = runtime.expect("runtime fixture should initialize");
     let mut client = MockExecClient::new();
