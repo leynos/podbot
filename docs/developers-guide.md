@@ -1197,14 +1197,29 @@ To add a new HTTP status code classification:
 4. Add a BDD scenario to `tests/features/github_credential_errors.feature` if
    the classification affects user-visible orchestration behaviour.
 
-### 12.5. Rate-limit detection
+### 12.5. Installation-token helper borrowing
+
+`src/github/installation_token.rs` keeps its two private helpers on the same
+borrowing rule as the classifier:
+
+- `classify_token_error(error: &octocrab::Error) -> GitHubError` borrows the
+  Octocrab error. It prefixes GitHub API rejections with "GitHub rejected
+  installation token acquisition" and delegates every other failure to the
+  `classify_github_api_error` message.
+- `acquire_with_octocrab_installation` passes acquisition errors by reference.
+  Callers keep ownership of the original error for timeout handling and
+  diagnostics, so no `#[expect(clippy::needless_pass_by_value)]` is needed.
+
+Keep this section consistent with the Rustdoc on those helpers.
+
+### 12.6. Rate-limit detection
 
 The `is_rate_limited` function uses ASCII case-insensitive byte comparison to
 avoid allocating a lowercased string on the error path. It scans for the
 substring "rate limit" using `as_bytes().windows().eq_ignore_ascii_case()`.
 This is safe because GitHub's error messages are ASCII.
 
-### 12.6. Octocrab retry observability contract
+### 12.7. Octocrab retry observability contract
 
 `PodbotOctocrabRetryMetrics` in `src/github/retry_metrics.rs` implements
 Octocrab's `RateLimitMetrics` trait and is wired into `build_app_client` via
