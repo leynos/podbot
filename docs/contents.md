@@ -9,6 +9,8 @@ guide.
 - [Documentation contents](contents.md) is this index.
 - [Users' guide](users-guide.md) explains user-facing workflows,
   configuration, and diagnostics.
+- [Migration guide](migration-guide.md) records release-to-release changes that
+  callers may need to act on.
 - [Developer's guide](developers-guide.md) explains build, test, lint,
   integration, and maintenance practices.
 - [Repository layout](repository-layout.md) explains where source code, tests,
