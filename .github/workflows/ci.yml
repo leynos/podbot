@@ -164,7 +164,7 @@ jobs:
           SCCACHE_ERROR_LOG: ${{ runner.temp }}/sccache-error.log
         run: python3 scripts/report_sccache_errors.py "$SCCACHE_ERROR_LOG"
       - name: Install Mermaid validation tools
-        uses: leynos/shared-actions/.github/actions/install-nixie@46fdc6895e463f3b4eb6f015cdb983ba4b4e705f
+        uses: leynos/shared-actions/.github/actions/install-nixie@0eabb6bc07148981de5da395e30cd78d83f5c7c2
         with:
           nixie-version: '1.1.0'
           merman-version: '0.7.0'
