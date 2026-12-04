@@ -1192,8 +1192,9 @@ Error classification logic is separated into `src/github/classify.rs` to keep
 the main `src/github/mod.rs` file under the 400-line budget. The classify
 module provides:
 
-- `classify_github_api_error(error: octocrab::Error) -> GitHubError` — entry
-  point called by `OctocrabAppClient::validate_credentials` via `map_err`
+- `classify_github_api_error(error: &octocrab::Error) -> GitHubError` — entry
+  point called by `OctocrabAppClient::validate_credentials` via a borrowing
+  `map_err` closure
 - `classify_by_status(code: u16, full_error: &str) -> String` — maps HTTP
   status codes to error messages with remediation hints
 - `is_rate_limited(message: &str) -> bool` — distinguishes rate-limit 403s
@@ -1223,8 +1224,10 @@ All classified error messages follow this template:
 <classification> (HTTP <code>). Hint: <remediation guidance>. Raw error: <original octocrab error>
 ```
 
-The raw error is always preserved to aid debugging. HTTP status codes map to
-classifications as follows:
+Classification borrows the original Octocrab error without modifying it. The
+complete error display is retained in the returned message; the semantic error
+does not store the original error as a structured source. HTTP status codes map
+to classifications as follows:
 
 - **401** — credentials rejected
 - **403** (rate limit) — rate limit exceeded
@@ -1244,14 +1247,29 @@ To add a new HTTP status code classification:
 4. Add a BDD scenario to `tests/features/github_credential_errors.feature` if
    the classification affects user-visible orchestration behaviour.
 
-### 12.5. Rate-limit detection
+### 12.5. Installation-token helper borrowing
+
+`src/github/installation_token.rs` keeps its two private helpers on the same
+borrowing rule as the classifier:
+
+- `classify_token_error(error: &octocrab::Error) -> GitHubError` borrows the
+  Octocrab error. It prefixes GitHub API rejections with "GitHub rejected
+  installation token acquisition" and delegates every other failure to the
+  `classify_github_api_error` message.
+- `acquire_with_octocrab_installation` passes acquisition errors by reference.
+  Callers keep ownership of the original error for timeout handling and
+  diagnostics, so no `#[expect(clippy::needless_pass_by_value)]` is needed.
+
+Keep this section consistent with the Rustdoc on those helpers.
+
+### 12.6. Rate-limit detection
 
 The `is_rate_limited` function uses ASCII case-insensitive byte comparison to
 avoid allocating a lowercased string on the error path. It scans for the
 substring "rate limit" using `as_bytes().windows().eq_ignore_ascii_case()`.
 This is safe because GitHub's error messages are ASCII.
 
-### 12.6. Octocrab retry observability contract
+### 12.7. Octocrab retry observability contract
 
 `PodbotOctocrabRetryMetrics` in `src/github/retry_metrics.rs` implements
 Octocrab's `RateLimitMetrics` trait and is wired into `build_app_client` via
@@ -1451,17 +1469,31 @@ The project enforces clippy pedantic mode with additional denied lints:
 - `print_stdout` / `print_stderr` — use logging or dedicated output functions
 
 When a lint cannot be satisfied due to API constraints, use `#[expect]` (not
-`#[allow]`) with a clear reason:
+`#[allow]`) with a clear reason. The GitHub error classifier instead borrows
+the error, because it inspects the error without consuming it:
 
 ```rust
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "required by map_err signature; error is consumed to extract status"
-)]
-fn classify_github_api_error(error: octocrab::Error) -> GitHubError {
+fn classify_github_api_error(error: &octocrab::Error) -> GitHubError {
     // ...
 }
 ```
+
+A caller that needs the original error after classification can pass a
+reference and keep using it:
+
+```rust
+let classified = classify_github_api_error(&error);
+// `error` remains available for diagnostic handling.
+```
+
+When adapting an owned error with `map_err`, borrow it in the closure:
+
+```rust
+.map_err(|error| classify_github_api_error(&error))
+```
+
+The borrowed helper therefore needs no
+`#[expect(clippy::needless_pass_by_value)]`.
 
 Cognitive complexity is not gated by Clippy. Clippy's `cognitive_complexity`
 scores code after macro expansion, so it counts branching a macro generated,
