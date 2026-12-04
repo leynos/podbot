@@ -816,10 +816,15 @@ Private initial-frame diagnostics remain scoped to `acp_helpers.rs`:
 messages “ACP frame JSON deserialization failed; forwarding unchanged”, “ACP
 frame is not a maskable initialize request; forwarding unchanged”, and “ACP
 frame JSON serialization failed after masking; forwarding unchanged”. Only the
-first and third carry `error = %error`. On each branch, the masker returns the
-original bytes unchanged; a serialization failure never forwards partial
-rewritten bytes. These helpers belong to this initial-frame masker, not general
-JSON or logging interfaces.
+first and third carry `error = %error`. The deserialization and unmaskable
+diagnostics are exercised end to end through `mask_acp_initialize_frame` with a
+scoped `tracing` subscriber. The serialization-failure branch is not reachable
+with `serde_json::Value`, because a `Value` always serializes; its diagnostic
+is unit-tested by calling the private helper with a constructed
+`serde_json::Error`. On each branch, the masker returns the original bytes
+unchanged, so a serialization failure never forwards partial rewritten bytes.
+These helpers belong to this initial-frame masker, not general JSON or logging
+interfaces.
 
 #### 8.2.2. ACP runtime denylist enforcement contract
 

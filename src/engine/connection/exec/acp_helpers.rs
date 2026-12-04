@@ -241,7 +241,7 @@ fn log_unmaskable_frame() {
 /// For example, call `log_frame_serialization_failure(&error)` after JSON
 /// serialization fails. A subscriber admitting this module's debug events
 /// receives the failure message and display-formatted `error` field.
-fn log_frame_serialization_failure(error: &serde_json::Error) {
+pub(super) fn log_frame_serialization_failure(error: &serde_json::Error) {
     tracing::debug!(
         error = %error,
         "ACP frame JSON serialization failed after masking; forwarding unchanged"
