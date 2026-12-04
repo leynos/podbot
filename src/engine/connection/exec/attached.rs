@@ -67,9 +67,9 @@ pub(super) async fn run_attached_session_async<C: ContainerExecClient, P: Termin
 }
 
 /// Coordinate attached output and resize handling with an injected stdin
-/// reader.
-/// For example, output completion stops stdin forwarding before returning its
-/// result.
+/// reader for an attached exec session.
+/// For example, output completion requests cancellation of stdin forwarding and
+/// returns without waiting for that task to stop.
 #[expect(
     clippy::too_many_arguments,
     reason = "attached-session orchestration needs stream, IO, and resize state together"
