@@ -1404,17 +1404,31 @@ The project enforces clippy pedantic mode with additional denied lints:
 - `print_stdout` / `print_stderr` — use logging or dedicated output functions
 
 When a lint cannot be satisfied due to API constraints, use `#[expect]` (not
-`#[allow]`) with a clear reason:
+`#[allow]`) with a clear reason. The GitHub error classifier instead borrows
+the error, because it inspects the error without consuming it:
 
 ```rust
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "required by map_err signature; error is consumed to extract status"
-)]
-fn classify_github_api_error(error: octocrab::Error) -> GitHubError {
+fn classify_github_api_error(error: &octocrab::Error) -> GitHubError {
     // ...
 }
 ```
+
+A caller that needs the original error after classification can pass a
+reference and keep using it:
+
+```rust
+let classified = classify_github_api_error(&error);
+// `error` remains available for diagnostic handling.
+```
+
+When adapting an owned error with `map_err`, borrow it in the closure:
+
+```rust
+.map_err(|error| classify_github_api_error(&error))
+```
+
+The borrowed helper therefore needs no
+`#[expect(clippy::needless_pass_by_value)]`.
 
 Cognitive complexity is not gated by Clippy. Clippy's `cognitive_complexity`
 scores code after macro expansion, so it counts branching a macro generated,

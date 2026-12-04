@@ -145,6 +145,32 @@ impl fmt::Debug for InstallationAccessToken {
     }
 }
 
+/// Acquires a GitHub App installation token from the configured installation.
+///
+/// `expiry_buffer` controls how long before expiry the token should be
+/// refreshed. The returned value keeps its timing metadata and redacts the
+/// token from its `Debug` output.
+///
+/// # Errors
+///
+/// Returns [`GitHubError::TokenAcquisitionFailed`] when the expiry buffer
+/// cannot be represented by Chrono, Octocrab cannot acquire a token, or token
+/// timing metadata cannot be computed.
+///
+/// # Examples
+///
+/// A successful call returns a token whose refresh time precedes expiry:
+///
+/// ```ignore
+/// let token = acquire_with_octocrab_installation(
+///     &installation,
+///     installation_id,
+///     Duration::from_secs(60),
+/// )
+/// .await?;
+///
+/// assert!(token.refresh_after() < token.expires_at());
+/// ```
 pub(super) async fn acquire_with_octocrab_installation(
     installation: &Octocrab,
     installation_id: u64,
@@ -227,6 +253,27 @@ fn is_timeout_error(error: &octocrab::Error) -> bool {
     }
 }
 
+/// Classifies an Octocrab error produced while acquiring an installation token.
+///
+/// GitHub API rejections receive a `GitHub rejected installation token
+/// acquisition` prefix. Other failures use the message from
+/// [`classify_github_api_error`]. The original error is borrowed, so callers
+/// can still inspect it for timeout handling or diagnostics.
+///
+/// # Returns
+///
+/// A [`GitHubError::TokenAcquisitionFailed`] containing the classified message.
+///
+/// # Examples
+///
+/// ```ignore
+/// let classified = classify_token_error(&error);
+/// assert!(matches!(
+///     classified,
+///     GitHubError::TokenAcquisitionFailed { .. }
+/// ));
+/// // `error` remains available for subsequent diagnostics.
+/// ```
 fn classify_token_error(error: &octocrab::Error) -> GitHubError {
     let is_github_response = matches!(error, octocrab::Error::GitHub { .. });
     let message = classify_github_api_error(error).to_string();
