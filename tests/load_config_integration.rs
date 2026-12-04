@@ -10,7 +10,7 @@ mod test_support;
 use crate::test_support::{env_with, temp_config_path};
 use camino::Utf8PathBuf;
 use podbot::config::{
-    AgentKind, CommandIntent, ConfigLoadOptions, ConfigOverrides, SelinuxLabelMode,
+    AgentKind, AgentMode, CommandIntent, ConfigLoadOptions, ConfigOverrides, SelinuxLabelMode,
     load_config_with_env,
 };
 use rstest::rstest;
@@ -62,6 +62,32 @@ fn load_config_loads_from_config_file() {
     assert!(config.sandbox.privileged);
     // Defaults should still apply for unset fields.
     assert!(config.sandbox.mount_dev_fuse);
+}
+
+/// A file-layer scalar is replaced by an environment-layer object.
+///
+/// `PODBOT_AGENT_MODE` maps to `agent.mode`, so the environment object
+/// replaces the file's scalar `agent` value and omitted fields keep defaults.
+#[rstest]
+fn load_config_file_scalar_and_env_object_conflict_resolves_by_layer() {
+    let (_config_file, config_path) = temp_config_path("agent = \"not-an-object\"\n")
+        .expect("temp config file creation should succeed");
+    let env = env_with(&[("PODBOT_AGENT_MODE", "podbot")]);
+    let options = ConfigLoadOptions {
+        config_path_hint: Some(config_path),
+        discover_config: false,
+        ..ConfigLoadOptions::default()
+    };
+
+    let config = load_config_with_env(&env, &options)
+        .expect("the environment object should replace the file scalar");
+
+    assert_eq!(config.agent.mode, AgentMode::Podbot);
+    assert_eq!(
+        config.agent.kind,
+        AgentKind::Claude,
+        "fields omitted from the environment object must keep their defaults"
+    );
 }
 
 #[rstest]

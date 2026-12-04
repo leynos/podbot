@@ -403,10 +403,19 @@ are conservative first estimates.
 - [x] (2026-12-04 02:35Z) The `0220Z` assessments found only record and
   verification items. D23 now records that it is superseded by D26: 932 lines
   at that head, 991 at the final head, with a 1,050 limit. The baseline
-  inventory is dispositioned: the baseline run recorded 945 tests across 35
-  binaries before external cache-lock contention; the migrated inventory is
-  complete at 1,096 local tests and 2,794 hosted Cargo tests, with no test
-  skipped for cause. A full baseline rerun remains unavailable on this host.
+  inventory is complete: the same `cargo test --all-features -- --list`
+  inventory reports 1,072 tests at `a9b7f93` and 1,103 at the migrated head, a
+  like-for-like increase of 31. The earlier partial run (945 tests across 35
+  binaries) remains historical evidence of the host contention.
+- [x] (2026-12-04 03:40Z) The orientation section now labels its loader
+  description as baseline behaviour. A public-loader integration test,
+  `load_config_file_scalar_and_env_object_conflict_resolves_by_layer`, drives a
+  file-layer scalar through the production environment mapper and asserts that
+  the environment object replaces it, closing the Linked Issues gap. The
+  integration suite passes 17 tests. A detached `a9b7f93` worktree produced the
+  complete baseline inventory: 1,072 tests versus 1,103 migrated. The
+  `dependabot-automerge` startup failure is a non-required workflow that
+  produces no jobs for non-Dependabot PRs.
 - [x] `EP-M5` Publish: the full gate set passes, and draft PR #318 is open
   with hosted CI green.
 - [ ] `EP-M5` Merge: complete the remaining assessments, readiness, and formal
@@ -692,23 +701,29 @@ maintainer.
 
 ## Context and orientation
 
+The baseline at `a9b7f93` is summarized below; the implementation sections
+record the state after this migration.
+
 `Cargo.toml` is a single-package manifest (no virtual workspace) declaring
 `ortho_config = "0.8.0"` at line 52 and `rust-version = "1.88"` at line 5.
 `rust-toolchain.toml` pins `nightly-2026-11-13` with `rustfmt` and `clippy`.
 `Cargo.lock` resolves one `ortho_config 0.8.0` and one
 `ortho_config_macros 0.8.0`.
 
-`src/config/loader/mod.rs` owns the manual layer composition. `load_config`
-constructs `mockable::DefaultEnv` and calls `load_config_with_env`.
-`load_config_with_env` serializes `AppConfig::default()`, resolves the
-configuration path, reads a TOML file through `cap_std::fs_utf8::Dir`, collects
-`PODBOT_*` values, builds host overrides, and calls
-`AppConfig::merge_from_layers` before `normalize_and_validate`. The private
-`resolve_config_path`, `env_path`, and `discover_config_path` helpers implement
-the selected-file policy; `discover_config_path` currently calls
+`src/config/loader/mod.rs` owns the manual layer composition. At the baseline,
+`load_config` constructed `mockable::DefaultEnv` and called
+`load_config_with_env`. `load_config_with_env` serialized
+`AppConfig::default()`, resolved the configuration path, read a TOML file
+through `cap_std::fs_utf8::Dir`, collected `PODBOT_*` values, built host
+overrides, and called `AppConfig::merge_from_layers` before
+`normalize_and_validate`. The private `resolve_config_path`, `env_path`, and
+`discover_config_path` helpers implemented the selected-file policy; at the
+baseline, `discover_config_path` called
 `ConfigDiscovery::builder("podbot").config_file_name("config.toml").
 dotfile_name(".podbot.toml").build()`
-without an environment source, so it reads the live process environment.
+without an environment source, so it read the live process environment. The
+implementation adds `load_config_with_discovery_source` and supplies an
+injected discovery source from `load_config_with_env`.
 
 `src/config/env_vars.rs` maps the documented `PODBOT_*` names to JSON paths
 with fail-fast boolean and integer parsing, and validates at first use that no
