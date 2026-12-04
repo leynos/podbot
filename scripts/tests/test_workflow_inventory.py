@@ -34,6 +34,7 @@ SHARED_ACTIONS: typ.Final[list[tuple[str, str]]] = [
     ("ci.yml", "install-whitaker"),
     ("ci.yml", "install-yaml-lint"),
     ("ci.yml", "generate-coverage"),
+    ("ci.yml", "install-nixie"),
     ("coverage-main.yml", "setup-rust"),
     ("coverage-main.yml", "generate-coverage"),
     ("coverage-main.yml", "upload-codescene-coverage"),
