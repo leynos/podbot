@@ -810,6 +810,22 @@ frame reaches the container. If masking leaves `params.clientCapabilities` (or
 Preserve the original line endings, and let malformed or non-ACP frames pass
 through unchanged.
 
+Private initial-frame diagnostics remain scoped to `acp_helpers.rs`:
+`log_frame_deserialization_failure`, `log_unmaskable_frame`, and
+`log_frame_serialization_failure` record, respectively, the existing DEBUG
+messages “ACP frame JSON deserialization failed; forwarding unchanged”, “ACP
+frame is not a maskable initialize request; forwarding unchanged”, and “ACP
+frame JSON serialization failed after masking; forwarding unchanged”. Only the
+first and third carry `error = %error`. The deserialization and unmaskable
+diagnostics are exercised end to end through `mask_acp_initialize_frame` with a
+scoped `tracing` subscriber. The serialization-failure branch is not reachable
+with `serde_json::Value`, because a `Value` always serializes; its diagnostic
+is unit-tested by calling the private helper with a constructed
+`serde_json::Error`. On each branch, the masker returns the original bytes
+unchanged, so a serialization failure never forwards partial rewritten bytes.
+These helpers belong to this initial-frame masker, not general JSON or logging
+interfaces.
+
 #### 8.2.2. ACP runtime denylist enforcement contract
 
 Step 2.6.2 layers a runtime denylist on top of the initialization-time mask.
