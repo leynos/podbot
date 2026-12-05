@@ -286,9 +286,7 @@ where
             let guard = DaemonGuard(shutdown);
             let daemon = scope.spawn(move || {
                 let result = daemon_loop(&context, signal, initial);
-                if result.is_err() {
-                    stop_after_daemon_failure(self.runtime, self.lifecycle, container_id);
-                }
+                react_to_daemon_result(&result, self.runtime, self.lifecycle, container_id);
                 result
             });
             let work_result = work();
@@ -385,6 +383,21 @@ impl DaemonGuard {
 impl Drop for DaemonGuard {
     fn drop(&mut self) {
         self.0.shutdown();
+    }
+}
+
+/// Stop the sandbox when the daemon reports a terminal failure.
+///
+/// Kept separate from the scoped thread body so the failure branch stays a
+/// single level deep inside the closure.
+fn react_to_daemon_result<L: ContainerLifecycleClient + Sync>(
+    result: &PodbotResult<()>,
+    runtime: &tokio::runtime::Handle,
+    lifecycle: &L,
+    container_id: &str,
+) {
+    if result.is_err() {
+        stop_after_daemon_failure(runtime, lifecycle, container_id);
     }
 }
 

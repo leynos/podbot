@@ -7,7 +7,10 @@
 use bollard::models::{ContainerInspectResponse, ContainerSummary};
 
 use super::super::exec::block_on_runtime_handle as block_on_runtime;
-use super::*;
+use super::{
+    ContainerLifecycleClient, EngineConnector, PodbotError, StopOutcome, inspect_failed,
+    remove_failed, run_engine_call, start_failed,
+};
 
 impl EngineConnector {
     /// Start a container using a caller-owned runtime handle.
