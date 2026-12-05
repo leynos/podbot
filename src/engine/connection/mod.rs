@@ -31,8 +31,6 @@ mod repository_clone;
 #[cfg(any(feature = "internal", feature = "experimental", test))]
 mod upload_credentials;
 
-use std::fmt;
-
 use bollard::Docker;
 use error_classification::classify_connection_error;
 

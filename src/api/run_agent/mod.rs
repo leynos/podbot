@@ -76,11 +76,11 @@ struct DaemonRun<'a> {
 
 impl<C, L, E, U, H, T> AgentRunner<'_, C, L, E, U, H, T>
 where
-    C: ContainerCreator,
+    C: ContainerCreator + Sync,
     L: ContainerLifecycleClient + Sync,
     E: ContainerExecClient + Sync,
-    U: ContainerUploader,
-    H: HostCommandRunner,
+    U: ContainerUploader + Sync,
+    H: HostCommandRunner + Sync,
     T: GitHubInstallationTokenClient,
 {
     /// Execute the full lifecycle for a run request.
