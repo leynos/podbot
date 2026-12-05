@@ -642,6 +642,14 @@ The implemented library configuration API is:
 - Deterministic test seam that avoids mutating the process environment via:
 `podbot::config::load_config_with_env(&impl mockable::Env, &ConfigLoadOptions)`
 
+Host overrides convert into the sparse JSON layer through
+`From<&ConfigOverrides> for serde_json::Value`, with an owned counterpart that
+delegates to it. Only fields that carry a value are emitted, `agent.kind` and
+`agent.mode` are nested under `agent`, and an empty override set becomes JSON
+`null`, which the loader skips. The conversion destructures `ConfigOverrides`
+exhaustively, so adding an override field requires a matching mapping before
+the crate compiles.
+
 When the `cli` feature is enabled, the CLI adapter uses
 `podbot::cli::Cli::config_load_options()` to convert parsed flags into the
 library `ConfigLoadOptions`. Library embedders can disable default features to
