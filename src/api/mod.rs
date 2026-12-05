@@ -177,6 +177,7 @@ fn debug_github_config_validation_skipped(request: &RunRequest) {
 /// # Errors
 ///
 /// Returns the same connection errors as [`crate::engine::EngineConnector`].
+#[cfg(feature = "experimental")]
 pub(super) fn connect_engine(config: &AppConfig) -> PodbotResult<bollard::Docker> {
     let env = mockable::DefaultEnv;
     let resolver = crate::engine::SocketResolver::new(&env);
