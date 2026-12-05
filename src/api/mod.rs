@@ -55,6 +55,7 @@ pub use run_agent::run_agent;
 #[cfg(feature = "experimental")]
 pub use token_daemon::run_token_daemon;
 
+#[cfg(feature = "experimental")]
 use crate::config::AppConfig;
 #[cfg(feature = "experimental")]
 use crate::error::ConfigError;
