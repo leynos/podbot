@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 
 use bollard::API_DEFAULT_VERSION;
 use bollard::Docker;
+use mockable::{DefaultEnv, Env};
 use testcontainers::core::WaitFor;
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
@@ -45,16 +46,16 @@ struct DockerHostSocket {
 /// or system socket and falling back to the rootless Podman socket under
 /// `$XDG_RUNTIME_DIR`. The result is cached for the lifetime of the test
 /// binary so concurrent scenarios share one detection pass.
-fn resolve_docker_host_endpoint() -> StepResult<String> {
+fn resolve_docker_host_endpoint(environment: &dyn Env) -> StepResult<String> {
     static CACHED: OnceLock<Result<String, String>> = OnceLock::new();
     CACHED
         .get_or_init(|| {
-            if let Ok(existing) = std::env::var("DOCKER_HOST")
+            if let Some(existing) = environment.string("DOCKER_HOST")
                 && !existing.is_empty()
             {
                 return Ok(existing);
             }
-            detect_local_socket().ok_or_else(|| {
+            detect_local_socket(environment).ok_or_else(|| {
                 String::from(
                     "no Docker- or Podman-compatible socket found; \
                  set DOCKER_HOST to use the e2e tests",
@@ -67,6 +68,9 @@ fn resolve_docker_host_endpoint() -> StepResult<String> {
 /// Ensure `DOCKER_HOST` reflects the resolved socket so `testcontainers` can
 /// pick it up at client construction time.
 ///
+/// Discovery reads the host's variables through the injected [`Env`]; the
+/// end-to-end suite is the composition root and supplies [`DefaultEnv`].
+///
 /// `testcontainers` 0.27 has no programmatic API for injecting a Docker host;
 /// it reads `DOCKER_HOST` (or `tc.host` from `~/.testcontainers.properties`)
 /// during client init. When the surrounding test environment has not already
@@ -78,11 +82,13 @@ fn resolve_docker_host_endpoint() -> StepResult<String> {
     clippy::disallowed_methods,
     reason = "testcontainers reads DOCKER_HOST at client construction and has no in-process alternative"
 )]
-fn ensure_docker_host() -> StepResult<DockerHostSocket> {
+fn ensure_docker_host(environment: &dyn Env) -> StepResult<DockerHostSocket> {
     static ENV_INIT: OnceLock<()> = OnceLock::new();
-    let endpoint = resolve_docker_host_endpoint()?;
+    let endpoint = resolve_docker_host_endpoint(environment)?;
     ENV_INIT.get_or_init(|| {
-        let already_set = std::env::var("DOCKER_HOST").is_ok_and(|existing| !existing.is_empty());
+        let already_set = environment
+            .string("DOCKER_HOST")
+            .is_some_and(|existing| !existing.is_empty());
         if !already_set {
             // SAFETY: The surrounding `OnceLock::get_or_init` guarantees that
             // this branch executes exactly once per process, serialized
@@ -97,16 +103,16 @@ fn ensure_docker_host() -> StepResult<DockerHostSocket> {
     Ok(DockerHostSocket { endpoint })
 }
 
-fn detect_local_socket() -> Option<String> {
-    candidate_socket_paths()
+fn detect_local_socket(environment: &dyn Env) -> Option<String> {
+    candidate_socket_paths(environment)
         .into_iter()
         .find(|path| path.exists())
         .map(|path| format!("unix://{}", path.display()))
 }
 
-fn candidate_socket_paths() -> Vec<PathBuf> {
+fn candidate_socket_paths(environment: &dyn Env) -> Vec<PathBuf> {
     let mut paths = vec![PathBuf::from("/var/run/docker.sock")];
-    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR")
+    if let Some(dir) = environment.string("XDG_RUNTIME_DIR")
         && !dir.is_empty()
     {
         paths.push(PathBuf::from(dir).join("podman/podman.sock"));
@@ -135,7 +141,7 @@ fn connect_bollard(socket: &DockerHostSocket) -> StepResult<Docker> {
 /// Start the sandbox container, populate the in-container git server, and
 /// return the lifecycle handles bundled together.
 pub fn launch_sandbox_bundle() -> StepResult<SandboxBundle> {
-    let socket = ensure_docker_host()?;
+    let socket = ensure_docker_host(&DefaultEnv)?;
     let runtime =
         Arc::new(Runtime::new().map_err(|err| format!("failed to create tokio runtime: {err}"))?);
     let docker = Arc::new(connect_bollard(&socket)?);

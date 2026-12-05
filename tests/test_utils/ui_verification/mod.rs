@@ -97,7 +97,7 @@ pub fn run_cases(
         run_registration_in_child(trybuild::TestCases::new, register);
         return Ok(());
     }
-    let route = VerificationRoute::from_environment(&DefaultEnv, std::env::vars_os())?;
+    let route = VerificationRoute::from_environment(&DefaultEnv, ambient_environment())?;
     let executables = provisioned_executables()?;
     let mut child = route.child_command(executables, qualified_test)?;
     let output = child
@@ -155,12 +155,28 @@ fn provisioned_executables() -> Result<&'static CompatibilityExecutables, Verifi
 /// Names the variable whose presence makes this binary run the fixtures itself.
 const CHILD_MARKER: &str = "PODBOT_UI_VERIFICATION_CHILD";
 
+/// Snapshot the native variables the trybuild child will inherit.
+///
+/// The route guard must reject unsupported profile backends across the complete
+/// inherited environment, including non-Unicode entries that `mockable::Env`
+/// cannot represent. This boundary therefore reads the process environment
+/// directly; callers must not use it as a general environment source.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the guard must inspect every inherited native variable, including non-Unicode entries a mockable::Env cannot represent"
+)]
+fn ambient_environment() -> impl Iterator<Item = (OsString, OsString)> {
+    std::env::vars_os()
+}
+
 /// Whether this process is the child started by `run_cases`.
 ///
 /// A test whose assertions belong to the parent alone returns early when this
 /// holds, so the child's outcome reflects only the registration and the drop.
+/// The marker arrives through `Command::env`, and this harness is the
+/// composition root that supplies the ambient reader.
 pub fn running_in_child() -> bool {
-    std::env::var_os(CHILD_MARKER).is_some()
+    DefaultEnv.string(CHILD_MARKER).is_some()
 }
 
 /// Compose construction, registration and destruction inside the child.

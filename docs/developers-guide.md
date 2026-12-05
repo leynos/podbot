@@ -527,14 +527,20 @@ the selected case is ignored or runs zero tests. Keep this harness private to
 interactive-exec regressions, reusing its mock scaffolding and the existing
 `Env` boundary; do not add a production engine hook, public API, or runner.
 
-In-process integration tests never set that variable. Tests must not change the
-process-wide environment or working directory, because doing so forces the
-runner to serialize them; `clippy.toml` disallows `std::env::set_var`,
-`remove_var`, `set_current_dir` and `temp_env`'s entry points, and a site that
-cannot yet migrate carries a reasoned
-`#[expect(clippy::disallowed_methods, reason = "...")]`. Mocked-daemon tests
-that must not read the harness's stdin call the hidden, `internal`-feature
-`EngineConnector::exec_without_host_stdin` (through
+In-process integration tests never set that variable. Tests must not read or
+change the process-wide environment or working directory, because shared state
+forces the runner to serialize them; `clippy.toml` disallows `std::env::var`,
+`var_os`, `vars`, `vars_os`, `set_var`, `remove_var`, `set_current_dir` and
+`temp_env`'s entry points, and a site that cannot yet migrate carries a reasoned
+`#[expect(clippy::disallowed_methods, reason = "...")]`. `mockable::Env` is
+the injected reader; a harness that legitimately needs the host's own
+variables, such as the sandbox end-to-end composition root, passes
+`DefaultEnv`. The two subprocess parent/child markers can only travel through
+`Command::env` because libtest rejects unknown arguments; the child checks its
+marker through that same injected `DefaultEnv` reader.
+
+Mocked-daemon tests that must not read the harness's stdin call the hidden,
+`internal`-feature `EngineConnector::exec_without_host_stdin` (through
 `exec_with_client_for_tests`), which selects an empty host reader through the
 private exec-session options. Configuration tests inject a `mockable::Env`. The
 UI verification harness runs trybuild in a child copy of the test binary
@@ -1634,11 +1640,15 @@ Required structure for testcontainers-backed BDD suites:
   must call `runtime.block_on(container.rm())` so the `testcontainers`
   async-drop helper has a live reactor.
 - Resolve the container socket through `DOCKER_HOST`, then
-  `/var/run/docker.sock`, then `$XDG_RUNTIME_DIR/podman/podman.sock`. Wrap any
-  `DOCKER_HOST` mutation in a `OnceLock` (or equivalent) so concurrent test
-  threads cannot race on the unsafe env write. Continuous integration runners
-  with Docker pre-installed and developers with rootless Podman both pick the
-  right socket without manual configuration.
+  `/var/run/docker.sock`, then `$XDG_RUNTIME_DIR/podman/podman.sock`, reading
+  each variable through the injected `mockable::Env` and supplying `DefaultEnv`
+  at the suite's composition root. Wrap the one unavoidable `DOCKER_HOST`
+  mutation in a `OnceLock` (or equivalent) and a reasoned
+  `#[expect(clippy::disallowed_methods, ...)]`, because `testcontainers` offers
+  no in-process alternative, so concurrent test threads cannot race on the
+  unsafe env write. Continuous integration runners with Docker pre-installed
+  and developers with rootless Podman both pick the right socket without manual
+  configuration.
 - Construct the Bollard `Docker` client against the same socket the fixture
   resolved, so production exec calls route through the live container.
 - Pin the image tag (do **not** rely on `latest`) and prefer a small image

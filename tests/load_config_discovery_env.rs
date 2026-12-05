@@ -14,6 +14,7 @@ use std::thread;
 use camino::Utf8PathBuf;
 use cap_std::ambient_authority;
 use cap_std::fs::Dir;
+use mockable::{DefaultEnv, Env};
 use podbot::config::{ConfigLoadOptions, load_config_with_env};
 use rstest::rstest;
 
@@ -89,9 +90,18 @@ fn selected_directory_is_rejected() {
 /// Marker set for the child process that pins the project-discovery root.
 const ISOLATION_CHILD_MARKER: &str = "PODBOT_DISCOVERY_ISOLATION_CHILD";
 
+/// Whether this process is the isolation child started by the parent test.
+///
+/// The marker can only travel through `Command::env`: libtest rejects unknown
+/// arguments, so there is no command-line channel for the parent/child branch.
+/// This harness is the composition root that supplies the ambient reader.
+fn is_isolation_child() -> bool {
+    DefaultEnv.string(ISOLATION_CHILD_MARKER).is_some()
+}
+
 #[rstest]
 fn injected_environment_without_a_home_does_not_use_the_host() {
-    if std::env::var_os(ISOLATION_CHILD_MARKER).is_some() {
+    if is_isolation_child() {
         let env = env_with(&[]);
         let config = load_config_with_env(&env, &ConfigLoadOptions::default())
             .expect("discovery with no home should still resolve the defaults");

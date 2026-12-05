@@ -1,9 +1,9 @@
 //! Shared test utilities for integration tests.
 //!
 //! This module provides common helpers used across integration tests. Tests
-//! never change the process environment: configuration is injected through
-//! `mockable::Env`, and the exec helper below opts out of host stdin through the
-//! library's session options rather than an environment variable.
+//! never read or change the process environment: configuration is injected
+//! through `mockable::Env`, and the exec helper below opts out of host stdin
+//! through the library's session options rather than an environment variable.
 
 #![cfg(feature = "internal")]
 
