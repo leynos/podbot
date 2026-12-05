@@ -1177,6 +1177,14 @@ When adding new public modules or dependencies:
 - Run `cargo check --no-default-features` after any change to the public
   module structure to verify the boundary is intact.
 
+### 10.5. CLI diagnostic logging
+
+The `cli` feature also enables the optional `tracing-subscriber` dependency.
+`src/main.rs` installs a subscriber from `PODBOT_LOG` at startup and writes
+diagnostics to standard error; unset, empty, or `off` values leave tracing
+disabled. The library never installs a global subscriber, so embedding
+applications keep ownership of their own diagnostics pipeline.
+
 ## 11. Stable public library boundary
 
 The semver-stable surface for library embedders is limited to three modules:

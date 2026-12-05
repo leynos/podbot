@@ -400,6 +400,16 @@ All configuration options can be set via environment variables using the
 
 `PODBOT_AGENT_ARGS` and `PODBOT_AGENT_ENV_ALLOWLIST` use comma-separated values.
 
+### Diagnostic logging
+
+Set `PODBOT_LOG` to `error`, `warn`, `info`, `debug`, or `trace` to write
+structured diagnostics to standard error. The CLI installs a tracing subscriber
+only when the variable is set. Leave it unset, empty, or set to `off` for the
+default quiet behaviour. Diagnostics never use standard output, so attached
+container protocol traffic is unaffected. For example,
+`PODBOT_LOG=debug podbot exec ...` reports why terminal-size detection returned
+no dimensions.
+
 ### Container engine socket
 
 The socket endpoint for connecting to Docker or Podman is resolved in the

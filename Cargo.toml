@@ -9,7 +9,7 @@ repository = "https://github.com/leynos/podbot"
 
 [features]
 default = ["cli"]
-cli = ["dep:clap"]
+cli = ["dep:clap", "dep:tracing-subscriber"]
 internal = []
 # Reserved opt-in gate for future unstable library surfaces from ADR 001.
 experimental = []
@@ -20,6 +20,9 @@ tokio = { version = "1.49.0", features = ["full"] }
 futures-util = "0.3.32"
 tracing = "0.1.44"
 http = "1.4.0"
+
+# Operator-facing diagnostics, installed only by the CLI boundary.
+tracing-subscriber = { version = "0.3.22", features = ["fmt"], optional = true }
 
 # Container management
 bollard = "0.20.1"
