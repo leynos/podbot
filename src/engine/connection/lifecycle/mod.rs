@@ -52,7 +52,7 @@ impl EngineConnector {
             Err(error) if status_code(&error) == Some(NOT_MODIFIED_STATUS_CODE) => {
                 Ok(StopOutcome::AlreadyStopped)
             }
-            Err(error) => Err(map_engine_error(error, container_id, stop_failed)),
+            Err(error) => Err(map_engine_error(&error, container_id, stop_failed)),
         }
     }
 
