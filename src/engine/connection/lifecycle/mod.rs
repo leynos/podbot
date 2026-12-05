@@ -104,16 +104,16 @@ where
 {
     future
         .await
-        .map_err(|error| map_engine_error(error, container_id, build))
+        .map_err(|error| map_engine_error(&error, container_id, build))
 }
 
 /// Map an engine failure for one container operation.
 fn map_engine_error(
-    error: BollardError,
+    error: &BollardError,
     container_id: &str,
     build: fn(FailureContext<'_>) -> ContainerError,
 ) -> PodbotError {
-    if status_code(&error) == Some(NOT_FOUND_STATUS_CODE) {
+    if status_code(error) == Some(NOT_FOUND_STATUS_CODE) {
         return not_found(container_id);
     }
     let failure = FailureContext {
