@@ -30,7 +30,7 @@ pub fn run_agent(config: &AppConfig, request: &RunRequest) -> PodbotResult<Comma
     validate_run_inputs(config, request)?;
     let runtime = crate::api::create_runtime()?;
     let docker = crate::api::connect_engine(config)?;
-    let env = DefaultEnv::new();
+    let env = DefaultEnv;
     let clock = DefaultClock;
     let host_runner = SystemCommandRunner;
     let token_client = build_token_client(config, &runtime)?;

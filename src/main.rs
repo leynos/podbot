@@ -291,7 +291,6 @@ fn experimental_only(command: &str) -> PodbotResult<CommandOutcome> {
     Err(experimental_only_error(command))
 }
 
-
 /// Delegate run-request validation to the experimental library API.
 /// For example, an `owner/name` request with default settings returns `Success`.
 #[cfg(feature = "experimental")]
@@ -301,7 +300,6 @@ fn run_agent_api(
 ) -> PodbotResult<CommandOutcome> {
     podbot::api::run_agent(config, request)
 }
-
 
 /// Reject run requests when experimental APIs are unavailable.
 /// For example, a run request returns an `InvalidValue` feature-gate error.
@@ -313,14 +311,12 @@ fn run_agent_api(
     experimental_only("run")
 }
 
-
 /// Delegate token-daemon requests to the experimental library API.
 /// For example, the daemon refreshes tokens until the operator interrupts it.
 #[cfg(feature = "experimental")]
 fn run_token_daemon_api(config: &AppConfig, container_id: &str) -> PodbotResult<CommandOutcome> {
     podbot::api::run_token_daemon(config, container_id, podbot::api::DaemonShutdown::new())
 }
-
 
 /// Reject token-daemon requests when experimental APIs are unavailable.
 /// For example, container `sandbox` returns an `InvalidValue` feature-gate error.
@@ -329,7 +325,6 @@ fn run_token_daemon_api(_config: &AppConfig, _container_id: &str) -> PodbotResul
     experimental_only("token-daemon")
 }
 
-
 /// Delegate container-list requests to the experimental library API.
 /// For example, an empty engine returns an empty vector, rendered as an empty state.
 #[cfg(feature = "experimental")]
@@ -337,16 +332,12 @@ fn list_containers_api(config: &AppConfig) -> PodbotResult<Vec<podbot::api::Cont
     podbot::api::list_containers(config)
 }
 
-
-
 /// Delegate container-stop requests to the experimental library API.
 /// For example, stopping a managed running container returns `Success`.
 #[cfg(feature = "experimental")]
 fn stop_container_api(config: &AppConfig, container: &str) -> PodbotResult<CommandOutcome> {
     podbot::api::stop_container(config, container)
 }
-
-
 
 #[cfg(test)]
 #[path = "bin_tests/main_tests.rs"]
