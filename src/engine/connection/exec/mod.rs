@@ -35,6 +35,7 @@ use self::terminal::{SystemTerminalSizeProvider, TerminalSizeProvider};
 use super::EngineConnector;
 use crate::error::PodbotError;
 
+/// Delay in milliseconds between daemon exec-inspect calls while still running.
 pub(super) const EXEC_INSPECT_POLL_INTERVAL_MS: u64 = 100;
 
 /// Maximum bytes per `LogOutput` chunk from the daemon for protocol-mode exec
@@ -123,6 +124,7 @@ pub enum ExecMode {
 }
 
 impl ExecMode {
+    /// Whether the mode needs attached streams (protocol never allocates a TTY).
     #[must_use]
     const fn is_attached(self) -> bool {
         matches!(self, Self::Attached | Self::Protocol)
@@ -140,10 +142,15 @@ impl ExecMode {
 /// Parameters required to run a command in a running container.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecRequest {
+    /// Validated target container identifier for daemon calls and errors.
     container_id: String,
+    /// Validated argv, retaining argument order and caller-provided contents.
     command: Vec<String>,
+    /// Optional exec environment entries as daemon `KEY=value` strings.
     env: Option<Vec<String>>,
+    /// Stream-attachment policy for creating and starting the session.
     mode: ExecMode,
+    /// Whether attached mode allocates a pseudo-terminal; false for protocol.
     tty: bool,
 }
 
@@ -223,7 +230,9 @@ impl ExecRequest {
 /// Outcome of a container command execution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecResult {
+    /// Daemon-assigned identifier of the exec session that completed.
     exec_id: String,
+    /// Process exit status obtained after daemon inspect reports completion.
     exit_code: i64,
 }
 
@@ -320,6 +329,7 @@ impl EngineConnector {
         .await
     }
 
+    /// Create, start, dispatch streams, then inspect the exit status.
     async fn exec_async_with_terminal_size_provider_and_options<
         C: ContainerExecClient,
         P: TerminalSizeProvider,

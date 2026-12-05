@@ -9,7 +9,10 @@ use std::pin::Pin;
 
 use tokio::io::AsyncRead;
 
-/// Fixed integration-test override read only through the injected environment.
+/// Environment key whose value of `"1"` disables host stdin forwarding.
+///
+/// The fixed integration-test override is read only through the injected
+/// environment; other or absent values leave forwarding enabled.
 const DISABLE_STDIN_FORWARDING_ENV: &str = "PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS";
 
 /// Returns `false` in test builds; stdin forwarding is always treated as
