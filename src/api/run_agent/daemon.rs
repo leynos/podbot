@@ -1,0 +1,136 @@
+//! Token-refresh daemon wiring for a running agent container.
+//!
+//! The daemon keeps the host-side token file current while the attached exec
+//! blocks. If refresh fails closed, the sandbox is stopped so the agent cannot
+//! outlive its credential, and the daemon's error becomes the reported
+//! failure.
+
+use crate::api::CommandOutcome;
+use crate::engine::{ContainerLifecycleClient, EngineConnector};
+use crate::error::{ConfigError, PodbotError, Result as PodbotResult};
+use crate::github::{
+    DaemonShutdown, DaemonShutdownSignal, InstallationAccessToken, RefreshContext,
+    run_daemon_with_token,
+};
+
+use super::request::RunPlan;
+
+/// Inputs for a run whose token the refresh daemon keeps current.
+pub(super) struct DaemonRun<'a> {
+    /// Validated run plan.
+    pub(super) plan: &'a RunPlan,
+    /// Engine container identifier.
+    pub(super) container_id: &'a str,
+    /// Token acquired before the container started.
+    pub(super) initial_token: Option<InstallationAccessToken>,
+}
+
+/// Signals daemon shutdown when dropped, including while unwinding.
+///
+/// `std::thread::scope` joins spawned threads before it resumes unwinding, so
+/// a guard is the only way a panic in the attached work can stop a daemon that
+/// is waiting for its next refresh deadline.
+pub(super) struct DaemonGuard(DaemonShutdown);
+
+impl DaemonGuard {
+    /// Take ownership of the shutdown handle.
+    pub(super) const fn new(shutdown: DaemonShutdown) -> Self {
+        Self(shutdown)
+    }
+
+    /// Request shutdown through the owned handle.
+    pub(super) fn signal(&self) {
+        self.0.shutdown();
+    }
+}
+
+impl Drop for DaemonGuard {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
+/// Run the refresh loop on the daemon thread's own runtime.
+pub(super) fn daemon_loop(
+    context: &RefreshContext<'_>,
+    mut shutdown: DaemonShutdownSignal,
+    initial: InstallationAccessToken,
+) -> PodbotResult<()> {
+    let runtime = super::super::create_runtime()?;
+    runtime.block_on(run_daemon_with_token(context, &mut shutdown, initial))
+}
+
+/// Resolve the installation identifier from the validated run plan.
+pub(super) fn installation_id_from_plan(plan: &RunPlan) -> PodbotResult<u64> {
+    plan.installation_id.ok_or_else(|| {
+        ConfigError::MissingRequired {
+            field: String::from("github.installation_id"),
+        }
+        .into()
+    })
+}
+
+/// Stop the sandbox when the daemon reports a terminal failure.
+///
+/// Kept separate from the scoped thread body so the failure branch stays a
+/// single level deep inside the closure.
+pub(super) fn react_to_daemon_result<L: ContainerLifecycleClient + Sync>(
+    result: &PodbotResult<()>,
+    runtime: &tokio::runtime::Handle,
+    lifecycle: &L,
+    container_id: &str,
+) {
+    if result.is_err() {
+        stop_after_daemon_failure(runtime, lifecycle, container_id);
+    }
+}
+
+/// Stop the sandbox after the refresh daemon fails closed.
+fn stop_after_daemon_failure<L: ContainerLifecycleClient + Sync>(
+    runtime: &tokio::runtime::Handle,
+    lifecycle: &L,
+    container_id: &str,
+) {
+    if let Err(error) = EngineConnector::stop_container(
+        runtime,
+        lifecycle,
+        container_id,
+        super::TEARDOWN_GRACE_SECONDS,
+    ) {
+        tracing::warn!(
+            %error,
+            container_id,
+            "failed to stop the sandbox after token refresh failure"
+        );
+    }
+}
+
+/// Report the daemon's failure ahead of any work error it caused.
+///
+/// The work error is most often the attached exec ending because the sandbox
+/// was stopped, so reporting it instead would hide the reason for teardown.
+pub(super) fn report_daemon_outcome(
+    work_result: PodbotResult<CommandOutcome>,
+    daemon_result: PodbotResult<()>,
+) -> PodbotResult<CommandOutcome> {
+    match daemon_result {
+        Ok(()) => work_result,
+        Err(daemon_error) => {
+            if let Err(work_error) = &work_result {
+                tracing::warn!(
+                    %work_error,
+                    "agent work failed after the token refresh daemon failed"
+                );
+            }
+            Err(daemon_error)
+        }
+    }
+}
+
+/// Convert a daemon-thread panic into a recoverable failure.
+pub(super) fn daemon_thread_panicked() -> PodbotError {
+    crate::error::GitHubError::DaemonFailed {
+        message: String::from("token refresh daemon thread panicked"),
+    }
+    .into()
+}
