@@ -170,8 +170,8 @@ fn stop_running_managed_container_requests_stop(
     #[case] supplied: &str,
     #[case] inspected_id: &str,
 ) {
-    let supplied = String::from(supplied);
-    let lookup_name = supplied.clone();
+    let supplied_name = String::from(supplied);
+    let lookup_name = supplied_name.clone();
     let inspected = String::from(inspected_id);
     let inspected_for_stop = inspected.clone();
 
@@ -192,7 +192,7 @@ fn stop_running_managed_container_requests_stop(
         .times(1)
         .returning(|_, _| Box::pin(async { Ok(()) }));
 
-    let outcome = stop_container_with_client(&client, runtime.handle(), &supplied)
+    let outcome = stop_container_with_client(&client, runtime.handle(), &supplied_name)
         .expect("stop should succeed");
 
     assert_eq!(outcome, CommandOutcome::Success);

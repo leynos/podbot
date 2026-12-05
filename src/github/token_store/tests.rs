@@ -71,10 +71,10 @@ fn concurrent_writes_never_publish_a_partial_token(runtime_dir: TempDir) {
 
     std::thread::scope(|scope| {
         for token in [&first, &second] {
-            let store = &store;
+            let shared_store = &store;
             scope.spawn(move || {
                 for _ in 0..50 {
-                    store
+                    shared_store
                         .write_token(token)
                         .expect("concurrent write should work");
                 }

@@ -45,7 +45,7 @@ fn inspect_response() -> ContainerInspectResponse {
 
 /// Assert that a result carries the expected container error variant.
 fn assert_container_error<T: Debug>(
-    result: Result<T, PodbotError>,
+    result: &Result<T, PodbotError>,
     expected: fn(&ContainerError) -> bool,
     label: &str,
 ) {
@@ -123,22 +123,22 @@ async fn not_found_status_maps_to_not_found() {
 
     let is_not_found = |error: &ContainerError| matches!(error, ContainerError::NotFound { .. });
     assert_container_error(
-        run_engine_call(client.start_container("ctr"), "ctr", start_failed).await,
+        &run_engine_call(client.start_container("ctr"), "ctr", start_failed).await,
         is_not_found,
         "start NotFound",
     );
     assert_container_error(
-        EngineConnector::stop_container_async(&client, "ctr", 10).await,
+        &EngineConnector::stop_container_async(&client, "ctr", 10).await,
         is_not_found,
         "stop NotFound",
     );
     assert_container_error(
-        run_engine_call(client.remove_container("ctr", true), "ctr", remove_failed).await,
+        &run_engine_call(client.remove_container("ctr", true), "ctr", remove_failed).await,
         is_not_found,
         "remove NotFound",
     );
     assert_container_error(
-        run_engine_call(client.inspect_container("ctr"), "ctr", inspect_failed).await,
+        &run_engine_call(client.inspect_container("ctr"), "ctr", inspect_failed).await,
         is_not_found,
         "inspect NotFound",
     );
@@ -178,27 +178,27 @@ async fn engine_failures_map_to_operation_error() {
         .returning(|_| Box::pin(async { Err(bollard::errors::Error::RequestTimeoutError) }));
 
     assert_container_error(
-        run_engine_call(client.start_container("ctr"), "ctr", start_failed).await,
+        &run_engine_call(client.start_container("ctr"), "ctr", start_failed).await,
         |error| matches!(error, ContainerError::StartFailed { .. }),
         "StartFailed",
     );
     assert_container_error(
-        EngineConnector::stop_container_async(&client, "ctr", 10).await,
+        &EngineConnector::stop_container_async(&client, "ctr", 10).await,
         |error| matches!(error, ContainerError::StopFailed { .. }),
         "StopFailed",
     );
     assert_container_error(
-        run_engine_call(client.remove_container("ctr", true), "ctr", remove_failed).await,
+        &run_engine_call(client.remove_container("ctr", true), "ctr", remove_failed).await,
         |error| matches!(error, ContainerError::RemoveFailed { .. }),
         "RemoveFailed",
     );
     assert_container_error(
-        run_engine_call(client.inspect_container("ctr"), "ctr", inspect_failed).await,
+        &run_engine_call(client.inspect_container("ctr"), "ctr", inspect_failed).await,
         |error| matches!(error, ContainerError::InspectFailed { .. }),
         "InspectFailed",
     );
     assert_container_error(
-        EngineConnector::list_managed_containers_async(&client).await,
+        &EngineConnector::list_managed_containers_async(&client).await,
         |error| matches!(error, ContainerError::ListFailed { .. }),
         "ListFailed",
     );
