@@ -10,6 +10,7 @@
 //! the container is stopped and removed on success and on every failure path,
 //! and the host-side token store is always cleaned up.
 
+mod daemon;
 mod entry;
 mod request;
 
@@ -24,10 +25,14 @@ use crate::engine::{
 };
 use crate::error::{ConfigError, ContainerError, PodbotError, Result as PodbotResult};
 use crate::github::{
-    DEFAULT_EXPIRY_BUFFER, DaemonShutdown, DaemonShutdownSignal, GitHubInstallationTokenClient,
-    InstallationAccessToken, RefreshContext, TokenStore, run_daemon_with_token,
+    DEFAULT_EXPIRY_BUFFER, DaemonShutdown, GitHubInstallationTokenClient, InstallationAccessToken,
+    RefreshContext, TokenStore,
 };
 
+use daemon::{
+    DaemonGuard, DaemonRun, daemon_loop, daemon_thread_panicked, installation_id_from_plan,
+    react_to_daemon_result, report_daemon_outcome,
+};
 pub use entry::run_agent;
 use request::{RunPlan, agent_exec_request, build_run_plan, host_home_dir};
 
@@ -62,16 +67,6 @@ where
     pub(crate) env: &'a dyn Env,
     /// Runtime handle used for blocking engine calls.
     pub(crate) runtime: &'a tokio::runtime::Handle,
-}
-
-/// Inputs for a run whose token the refresh daemon keeps current.
-struct DaemonRun<'a> {
-    /// Validated run plan.
-    plan: &'a RunPlan,
-    /// Engine container identifier.
-    container_id: &'a str,
-    /// Token acquired before the container started.
-    initial_token: Option<InstallationAccessToken>,
 }
 
 impl<C, L, E, U, H, T> AgentRunner<'_, C, L, E, U, H, T>
@@ -283,7 +278,7 @@ where
         std::thread::scope(|scope| {
             // The guard owns the shutdown handle so a panic in `work` still
             // signals the daemon before the scope joins its thread.
-            let guard = DaemonGuard(shutdown);
+            let guard = DaemonGuard::new(shutdown);
             let daemon = scope.spawn(move || {
                 let result = daemon_loop(&context, signal, initial);
                 react_to_daemon_result(&result, self.runtime, self.lifecycle, container_id);
@@ -320,29 +315,9 @@ where
     }
 }
 
-/// Run the refresh loop on the daemon thread's own runtime.
-fn daemon_loop(
-    context: &RefreshContext<'_>,
-    mut shutdown: DaemonShutdownSignal,
-    initial: InstallationAccessToken,
-) -> PodbotResult<()> {
-    let runtime = super::create_runtime()?;
-    runtime.block_on(run_daemon_with_token(context, &mut shutdown, initial))
-}
-
 /// Resolve the installation identifier required by the daemon.
 fn installation_id(config: &AppConfig) -> PodbotResult<u64> {
     config.github.installation_id.ok_or_else(|| {
-        ConfigError::MissingRequired {
-            field: String::from("github.installation_id"),
-        }
-        .into()
-    })
-}
-
-/// Resolve the installation identifier from the validated run plan.
-fn installation_id_from_plan(plan: &RunPlan) -> PodbotResult<u64> {
-    plan.installation_id.ok_or_else(|| {
         ConfigError::MissingRequired {
             field: String::from("github.installation_id"),
         }
@@ -356,88 +331,6 @@ const fn is_not_found(error: &PodbotError) -> bool {
         error,
         PodbotError::Container(ContainerError::NotFound { .. })
     )
-}
-
-/// Convert a daemon-thread panic into a recoverable failure.
-fn daemon_thread_panicked() -> PodbotError {
-    crate::error::GitHubError::DaemonFailed {
-        message: String::from("token refresh daemon thread panicked"),
-    }
-    .into()
-}
-
-/// Signals daemon shutdown when dropped, including while unwinding.
-///
-/// `std::thread::scope` joins spawned threads before it resumes unwinding, so
-/// a guard is the only way a panic in the attached work can stop a daemon that
-/// is waiting for its next refresh deadline.
-struct DaemonGuard(DaemonShutdown);
-
-impl DaemonGuard {
-    /// Request shutdown through the owned handle.
-    fn signal(&self) {
-        self.0.shutdown();
-    }
-}
-
-impl Drop for DaemonGuard {
-    fn drop(&mut self) {
-        self.0.shutdown();
-    }
-}
-
-/// Stop the sandbox when the daemon reports a terminal failure.
-///
-/// Kept separate from the scoped thread body so the failure branch stays a
-/// single level deep inside the closure.
-fn react_to_daemon_result<L: ContainerLifecycleClient + Sync>(
-    result: &PodbotResult<()>,
-    runtime: &tokio::runtime::Handle,
-    lifecycle: &L,
-    container_id: &str,
-) {
-    if result.is_err() {
-        stop_after_daemon_failure(runtime, lifecycle, container_id);
-    }
-}
-
-/// Stop the sandbox after the refresh daemon fails closed.
-fn stop_after_daemon_failure<L: ContainerLifecycleClient + Sync>(
-    runtime: &tokio::runtime::Handle,
-    lifecycle: &L,
-    container_id: &str,
-) {
-    if let Err(error) =
-        EngineConnector::stop_container(runtime, lifecycle, container_id, TEARDOWN_GRACE_SECONDS)
-    {
-        tracing::warn!(
-            %error,
-            container_id,
-            "failed to stop the sandbox after token refresh failure"
-        );
-    }
-}
-
-/// Report the daemon's failure ahead of any work error it caused.
-///
-/// The work error is most often the attached exec ending because the sandbox
-/// was stopped, so reporting it instead would hide the reason for teardown.
-fn report_daemon_outcome(
-    work_result: PodbotResult<CommandOutcome>,
-    daemon_result: PodbotResult<()>,
-) -> PodbotResult<CommandOutcome> {
-    match daemon_result {
-        Ok(()) => work_result,
-        Err(daemon_error) => {
-            if let Err(work_error) = &work_result {
-                tracing::warn!(
-                    %work_error,
-                    "agent work failed after the token refresh daemon failed"
-                );
-            }
-            Err(daemon_error)
-        }
-    }
 }
 
 /// Preserve the primary result while reporting a secondary failure.
