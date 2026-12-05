@@ -52,7 +52,8 @@ fn create_container_maps_labels_mounts_and_working_dir(
         )
         .expect("read-only bind mount should validate"),
     ])
-    .with_working_dir(Some(String::from("/workspace/owner/name")));
+    .with_working_dir(Some(String::from("/workspace/owner/name")))
+    .expect("working directory should be absolute");
 
     let _ = runtime_handle
         .block_on(EngineConnector::create_container_async(&creator, &request))

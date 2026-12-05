@@ -64,6 +64,16 @@ where
     pub(crate) runtime: &'a tokio::runtime::Handle,
 }
 
+/// Inputs for a run whose token the refresh daemon keeps current.
+struct DaemonRun<'a> {
+    /// Validated run plan.
+    plan: &'a RunPlan,
+    /// Engine container identifier.
+    container_id: &'a str,
+    /// Token acquired before the container started.
+    initial_token: Option<InstallationAccessToken>,
+}
+
 impl<C, L, E, U, H, T> AgentRunner<'_, C, L, E, U, H, T>
 where
     C: ContainerCreator,
@@ -104,7 +114,12 @@ where
         let initial_token = self.prepare_token(config, plan)?;
         let container_id = self.create_and_start(plan)?;
         let work = || self.run_inside(config, plan, &container_id);
-        let daemon = self.run_with_daemon(plan, initial_token, work);
+        let run = DaemonRun {
+            plan,
+            container_id: &container_id,
+            initial_token,
+        };
+        let daemon = self.run_with_daemon(run, work);
         let teardown = self.teardown(&container_id);
         combine(daemon, teardown)
     }
@@ -165,7 +180,14 @@ where
     }
 
     /// Upload selected host credential families into the container.
+    ///
+    /// Disabling both credential families is a successful no-op, so the host
+    /// home directory is not resolved in that case: a host without `HOME`
+    /// must not fail a run that copies nothing.
     fn upload_credentials(&self, config: &AppConfig, container_id: &str) -> PodbotResult<()> {
+        if !config.creds.copy_claude && !config.creds.copy_codex {
+            return Ok(());
+        }
         let home = host_home_dir(self.env)?;
         let request = CredentialUploadRequest::from_app_config(container_id, home, config);
         EngineConnector::upload_credentials(self.runtime, self.uploader, &request)?;
@@ -228,15 +250,21 @@ where
     /// The daemon runs on its own scoped thread with an independent runtime so
     /// it cannot block the attached agent session. When no token client or
     /// store is configured, `work` runs directly.
-    fn run_with_daemon<F>(
-        &self,
-        plan: &RunPlan,
-        initial_token: Option<InstallationAccessToken>,
-        work: F,
-    ) -> PodbotResult<CommandOutcome>
+    ///
+    /// A daemon failure stops the sandbox. Without a usable token the session
+    /// must not continue, and stopping the container releases the attached
+    /// exec so the caller is not blocked until the agent chooses to exit. The
+    /// daemon's error becomes the reported failure, because it explains why
+    /// the sandbox was torn down.
+    fn run_with_daemon<F>(&self, run: DaemonRun<'_>, work: F) -> PodbotResult<CommandOutcome>
     where
         F: FnOnce() -> PodbotResult<CommandOutcome>,
     {
+        let DaemonRun {
+            plan,
+            container_id,
+            initial_token,
+        } = run;
         let (Some(initial), Some(store), Some(client)) =
             (initial_token, plan.token_store.as_ref(), self.token_client)
         else {
@@ -253,13 +281,22 @@ where
         let signal = shutdown.subscribe();
 
         std::thread::scope(|scope| {
-            let daemon = scope.spawn(move || daemon_loop(&context, signal, initial));
+            // The guard owns the shutdown handle so a panic in `work` still
+            // signals the daemon before the scope joins its thread.
+            let guard = DaemonGuard(shutdown);
+            let daemon = scope.spawn(move || {
+                let result = daemon_loop(&context, signal, initial);
+                if result.is_err() {
+                    stop_after_daemon_failure(self.runtime, self.lifecycle, container_id);
+                }
+                result
+            });
             let work_result = work();
-            shutdown.shutdown();
+            guard.signal();
             let daemon_result = daemon
                 .join()
                 .unwrap_or_else(|_| Err(daemon_thread_panicked()));
-            combine(work_result, daemon_result)
+            report_daemon_outcome(work_result, daemon_result)
         })
     }
 
@@ -329,6 +366,65 @@ fn daemon_thread_panicked() -> PodbotError {
         message: String::from("token refresh daemon thread panicked"),
     }
     .into()
+}
+
+/// Signals daemon shutdown when dropped, including while unwinding.
+///
+/// `std::thread::scope` joins spawned threads before it resumes unwinding, so
+/// a guard is the only way a panic in the attached work can stop a daemon that
+/// is waiting for its next refresh deadline.
+struct DaemonGuard(DaemonShutdown);
+
+impl DaemonGuard {
+    /// Request shutdown through the owned handle.
+    fn signal(&self) {
+        self.0.shutdown();
+    }
+}
+
+impl Drop for DaemonGuard {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
+/// Stop the sandbox after the refresh daemon fails closed.
+fn stop_after_daemon_failure<L: ContainerLifecycleClient + Sync>(
+    runtime: &tokio::runtime::Handle,
+    lifecycle: &L,
+    container_id: &str,
+) {
+    if let Err(error) =
+        EngineConnector::stop_container(runtime, lifecycle, container_id, TEARDOWN_GRACE_SECONDS)
+    {
+        tracing::warn!(
+            %error,
+            container_id,
+            "failed to stop the sandbox after token refresh failure"
+        );
+    }
+}
+
+/// Report the daemon's failure ahead of any work error it caused.
+///
+/// The work error is most often the attached exec ending because the sandbox
+/// was stopped, so reporting it instead would hide the reason for teardown.
+fn report_daemon_outcome(
+    work_result: PodbotResult<CommandOutcome>,
+    daemon_result: PodbotResult<()>,
+) -> PodbotResult<CommandOutcome> {
+    match daemon_result {
+        Ok(()) => work_result,
+        Err(daemon_error) => {
+            if let Err(work_error) = &work_result {
+                tracing::warn!(
+                    %work_error,
+                    "agent work failed after the token refresh daemon failed"
+                );
+            }
+            Err(daemon_error)
+        }
+    }
 }
 
 /// Preserve the primary result while reporting a secondary failure.

@@ -101,7 +101,7 @@ impl BindMount {
 }
 
 /// Container-creation request parameters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CreateContainerRequest {
     /// The container image to create from.
     image: String,
@@ -126,6 +126,31 @@ pub struct CreateContainerRequest {
 
     /// Security profile to apply.
     security: ContainerSecurityOptions,
+}
+
+impl std::fmt::Debug for CreateContainerRequest {
+    /// Render the request with environment values redacted.
+    ///
+    /// Environment entries can carry credentials such as API keys. A derived
+    /// representation would copy them into any debug log or formatted error.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env = self
+            .env
+            .as_ref()
+            .map(|entries| format!("<{} entries redacted>", entries.len()));
+
+        formatter
+            .debug_struct("CreateContainerRequest")
+            .field("image", &self.image)
+            .field("name", &self.name)
+            .field("cmd", &self.cmd)
+            .field("env", &env)
+            .field("labels", &self.labels)
+            .field("mounts", &self.mounts)
+            .field("working_dir", &self.working_dir)
+            .field("security", &self.security)
+            .finish()
+    }
 }
 
 impl CreateContainerRequest {
@@ -217,10 +242,18 @@ impl CreateContainerRequest {
     }
 
     /// Attach an absolute working directory.
-    #[must_use]
-    pub fn with_working_dir(mut self, working_dir: Option<String>) -> Self {
-        self.working_dir = working_dir.filter(|value| !value.trim().is_empty());
-        self
+    ///
+    /// # Errors
+    ///
+    /// Returns `ConfigError::InvalidValue` when the value is relative.
+    pub fn with_working_dir(mut self, working_dir: Option<String>) -> Result<Self, PodbotError> {
+        self.working_dir = match working_dir {
+            Some(value) if !value.trim().is_empty() => {
+                Some(validate_absolute_path(Utf8Path::new(&value), "working_dir")?.to_string())
+            }
+            _ => None,
+        };
+        Ok(self)
     }
 
     /// Return the configured image.

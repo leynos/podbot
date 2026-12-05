@@ -41,11 +41,11 @@ pub fn render_container_table(containers: &[ContainerSummary]) -> String {
         .iter()
         .map(|container| {
             [
-                short_id(&container.id).to_owned(),
-                container.name.clone(),
-                container.image.clone(),
-                container.state.clone(),
-                container.status.clone(),
+                sanitize_cell(short_id(&container.id)),
+                sanitize_cell(&container.name),
+                sanitize_cell(&container.image),
+                sanitize_cell(&container.state),
+                sanitize_cell(&container.status),
                 or_dash(container.repository.as_deref()),
                 or_dash(container.branch.as_deref()),
                 render_created(container.created_unix_seconds),
@@ -65,9 +65,27 @@ fn short_id(id: &str) -> &str {
     id.get(..12).unwrap_or(id)
 }
 
+/// Escape control characters so a cell cannot break the table layout.
+///
+/// Engine identifiers and label values are arbitrary strings. An embedded
+/// newline would otherwise print part of one record on another physical line,
+/// which can look like a second container, and a tab would shift every
+/// following column.
+fn sanitize_cell(value: &str) -> String {
+    let mut sanitized = String::with_capacity(value.len());
+    for character in value.chars() {
+        if character.is_control() {
+            sanitized.extend(character.escape_default());
+        } else {
+            sanitized.push(character);
+        }
+    }
+    sanitized
+}
+
 /// Render an optional label value, using a dash when it is absent.
 fn or_dash(value: Option<&str>) -> String {
-    value.unwrap_or("-").to_owned()
+    sanitize_cell(value.unwrap_or("-"))
 }
 
 /// Render a Unix timestamp as a UTC date and time, or a dash when unknown.

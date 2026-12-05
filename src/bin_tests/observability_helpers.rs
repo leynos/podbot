@@ -23,10 +23,14 @@ pub(super) struct RunObservabilityCase {
 
 #[cfg(feature = "experimental")]
 pub(super) struct CapturedRunDispatch {
+    /// Logs the application emitted during the dispatch.
     pub(super) logs: String,
+    /// Error the dispatch returned, kept separate from the logs so a test
+    /// cannot satisfy its error assertion from a helper-emitted log line.
+    pub(super) error: String,
 }
 
-/// Capture the logs of a `run` dispatch that must fail validation.
+/// Capture the logs and error of a `run` dispatch that must fail validation.
 ///
 /// The default configuration has no GitHub App credentials, so every case
 /// stops before any engine work; the fixture only proves the failure was
@@ -37,23 +41,24 @@ pub(super) fn capture_run_dispatch()
 -> impl Fn(&str, &str) -> Result<CapturedRunDispatch, Box<dyn std::error::Error + Send + Sync>> {
     |repo, branch| {
         let (logs, dispatch_result) = capture_run_logs(|| dispatch_run(repo, branch))?;
-        dispatch_result?;
-        Ok(CapturedRunDispatch { logs })
+        let error = dispatch_result?;
+        Ok(CapturedRunDispatch { logs, error })
     }
 }
 
 /// Dispatch a `run` request that must fail validation.
 ///
 /// A dispatch that unexpectedly succeeds is reported as an error so the
-/// fixture cannot pass without exercising the rejection path.
+/// fixture cannot pass without exercising the rejection path. The helper adds
+/// no log line of its own, so every captured log comes from the application.
 #[cfg(feature = "experimental")]
-fn dispatch_run(repo: &str, branch: &str) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+fn dispatch_run(
+    repo: &str,
+    branch: &str,
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let cli = Cli::try_parse_from(["podbot", "run", "--repo", repo, "--branch", branch])?;
     match run(&cli, &AppConfig::default()) {
-        Err(error) => {
-            tracing::debug!(%error, "run dispatch rejected the request");
-            Ok(())
-        }
+        Err(error) => Ok(error.to_string()),
         Ok(_) => Err(Box::new(std::io::Error::other(
             "default configuration should fail validation",
         ))),

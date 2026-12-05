@@ -64,6 +64,53 @@ fn write_replaces_previous_token(runtime_dir: TempDir) {
 }
 
 #[rstest]
+fn concurrent_writes_never_publish_a_partial_token(runtime_dir: TempDir) {
+    let store = store(&runtime_dir);
+    let first = String::from("first-token-value");
+    let second = String::from("second-token-value");
+
+    std::thread::scope(|scope| {
+        for token in [&first, &second] {
+            let store = &store;
+            scope.spawn(move || {
+                for _ in 0..50 {
+                    store
+                        .write_token(token)
+                        .expect("concurrent write should work");
+                }
+            });
+        }
+    });
+
+    let root = open_runtime_dir(&runtime_dir);
+    let contents = root
+        .read_to_string("podbot/session-1/ghapp_token")
+        .expect("token file should be readable");
+    assert!(
+        contents == first || contents == second,
+        "published token should be one complete value, got {contents:?}"
+    );
+
+    let mut entries: Vec<String> = root
+        .read_dir("podbot/session-1")
+        .expect("session directory should be readable")
+        .map(|entry| {
+            entry
+                .expect("directory entry should be readable")
+                .file_name()
+                .to_owned()
+                .to_string()
+        })
+        .collect();
+    entries.sort();
+    assert_eq!(
+        entries,
+        vec![String::from(TOKEN_FILE_NAME)],
+        "only the published token should remain after concurrent writes"
+    );
+}
+
+#[rstest]
 fn cleanup_removes_session_directory_and_is_idempotent(runtime_dir: TempDir) {
     let store = store(&runtime_dir);
     store.write_token("token").expect("token should be written");
