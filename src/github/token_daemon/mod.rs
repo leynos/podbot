@@ -207,7 +207,14 @@ async fn acquire_with_retries(
     loop {
         attempt += 1;
         match acquire_once(context).await {
-            Ok(token) => return Ok(Some(token)),
+            Ok(token) => {
+                // Shutdown may arrive while the request is in flight. Drop the
+                // result rather than publishing a token nobody is waiting for.
+                if shutdown.is_shutdown() {
+                    return Ok(None);
+                }
+                return Ok(Some(token));
+            }
             Err(error) => {
                 if attempt >= DEFAULT_MAX_ATTEMPTS {
                     return Err(daemon_failed(attempt, &error));

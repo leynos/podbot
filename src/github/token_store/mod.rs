@@ -10,6 +10,7 @@
 //! exits; [`TokenStore::cleanup`] removes the session directory recursively.
 
 use std::io::{ErrorKind, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::ambient_authority;
@@ -127,22 +128,45 @@ impl TokenStore {
             return Ok(());
         };
 
-        let runtime_dir = match Dir::open_ambient_dir(runtime_dir_path, ambient_authority()) {
-            Ok(dir) => dir,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(token_store_cleanup_failed(&self.session_dir, &error)),
+        let Some(runtime_dir) = open_runtime_dir(runtime_dir_path, &self.session_dir)? else {
+            return Ok(());
         };
-        let podbot_dir = match runtime_dir.open_dir("podbot") {
-            Ok(dir) => dir,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(token_store_cleanup_failed(&self.session_dir, &error)),
+        let Some(podbot_dir) = open_podbot_dir(&runtime_dir, &self.session_dir)? else {
+            return Ok(());
         };
+        remove_session_dir(&podbot_dir, session_name, &self.session_dir)
+    }
+}
 
-        match podbot_dir.remove_dir_all(session_name) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(token_store_cleanup_failed(&self.session_dir, &error)),
-        }
+/// Open the runtime directory, treating a missing directory as already clean.
+fn open_runtime_dir(path: &Utf8Path, display: &Utf8Path) -> Result<Option<Dir>, PodbotError> {
+    match Dir::open_ambient_dir(path, ambient_authority()) {
+        Ok(dir) => Ok(Some(dir)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(token_store_cleanup_failed(display, &error)),
+    }
+}
+
+/// Open the `podbot` directory, tolerating a runtime directory that has
+/// already been cleaned.
+fn open_podbot_dir(runtime_dir: &Dir, display: &Utf8Path) -> Result<Option<Dir>, PodbotError> {
+    match runtime_dir.open_dir("podbot") {
+        Ok(dir) => Ok(Some(dir)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(token_store_cleanup_failed(display, &error)),
+    }
+}
+
+/// Remove the session directory, ignoring a directory that is already gone.
+fn remove_session_dir(
+    podbot_dir: &Dir,
+    session_name: &str,
+    display: &Utf8Path,
+) -> Result<(), PodbotError> {
+    match podbot_dir.remove_dir_all(session_name) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(token_store_cleanup_failed(display, &error)),
     }
 }
 
@@ -253,7 +277,9 @@ fn write_private_file(
     display: &Utf8Path,
 ) -> Result<(), PodbotError> {
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    // The staged name is unique per write, and exclusive creation guarantees a
+    // concurrent writer can never open a file another writer has published.
+    options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(FILE_MODE);
 
@@ -266,9 +292,18 @@ fn write_private_file(
         .map_err(|error| token_store_write_failed(&path, &error))
 }
 
+/// Monotonic sequence making each staged temporary file name unique.
+static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
 /// Unique temporary name for the staged token file.
+///
+/// The process identifier alone is not unique: two writes in the same process
+/// would share a path, so one could rename the file while the other still
+/// writes to it. The sequence keeps each write's staging file separate until
+/// its own atomic rename.
 fn temp_file_name() -> String {
-    format!("{TOKEN_FILE_NAME}.tmp.{}", std::process::id())
+    let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{TOKEN_FILE_NAME}.tmp.{}.{sequence}", std::process::id())
 }
 
 fn token_store_write_failed(path: &Utf8Path, error: &std::io::Error) -> PodbotError {

@@ -3,31 +3,14 @@
 #[cfg(feature = "experimental")]
 use chrono::TimeZone;
 use clap::{CommandFactory, Parser};
-#[cfg(feature = "experimental")]
 use podbot::cli::{Cli, Commands, HostArgs};
 use podbot::config::AppConfig;
 use podbot::error::{ConfigError, PodbotError};
 use rstest::rstest;
 
 #[cfg(feature = "experimental")]
-use super::{
-    list_containers_api, run_agent_api_with_observability, run_token_daemon_api, stop_container_api,
-};
+use super::run_agent_api_with_observability;
 use super::{normalize_process_exit_code, run};
-
-
-//! Tests for the `podbot` binary command dispatch and CLI-owned observability.
-#[cfg(feature = "experimental")]
-<<<<<<< ours
-#[cfg(feature = "experimental")]
-#[cfg(feature = "experimental")]
-};
-||||||| original
-#[cfg(feature = "experimental")]
-#[cfg(feature = "experimental")]
-=======
-#[cfg(feature = "experimental")]
->>>>>>> theirs
 
 #[cfg(feature = "experimental")]
 mod observability_helpers;
@@ -49,25 +32,6 @@ use observability_helpers::{
 #[case::most_positive(i64::MAX, 255)]
 fn normalize_process_exit_code_maps_codes_into_byte_range(#[case] raw: i64, #[case] expected: i32) {
     assert_eq!(normalize_process_exit_code(raw), expected);
-}
-
-/// The experimental forwarding wrappers stay const-evaluable and preserve the
-/// library stubs' constant-success contract.
-#[cfg(feature = "experimental")]
-#[test]
-fn experimental_forwarding_wrappers_are_const_evaluable() {
-    let outcomes = [
-        const { run_token_daemon_api("sandbox") },
-        const { list_containers_api() },
-        const { stop_container_api("sandbox") },
-    ];
-
-    for outcome in outcomes {
-        assert_eq!(
-            outcome.expect("stub should return Ok"),
-            CommandOutcome::Success
-        );
-    }
 }
 
 #[test]
@@ -151,7 +115,6 @@ Options:
           Print help (see a summary with '-h')
 ");
 }
-
 #[test]
 fn run_validation_error_matches_snapshot() {
     let cli = Cli::try_parse_from(["podbot", "run", "--repo", "   ", "--branch", "main"])
@@ -189,6 +152,12 @@ fn run_observability_logs_distinct_cli_request_values(
     let captured = capture_run_dispatch(test_case.repo, test_case.branch)
         .expect("run logs should be captured");
 
+    assert!(
+        captured.error.contains(test_case.expected_log_substring),
+        "expected the returned error to contain {:?}, got {:?}",
+        test_case.expected_log_substring,
+        captured.error
+    );
     assert_log_contains(&captured.logs, test_case.expected_log_substring);
     assert_log_contains(&captured.logs, test_case.repo);
     assert_log_contains(&captured.logs, test_case.branch);

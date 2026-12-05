@@ -7,6 +7,7 @@ use bollard::models::{
     ContainerSummaryStateEnum,
 };
 use mockall::mock;
+use rstest::{fixture, rstest};
 
 use crate::engine::{MANAGED_LABEL_KEY, MANAGED_LABEL_VALUE};
 use crate::error::{ConfigError, ContainerError, PodbotError};
@@ -38,6 +39,7 @@ mock! {
     }
 }
 
+#[fixture]
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -69,6 +71,10 @@ fn engine_summary(id: &str, name: &str, created: i64) -> EngineSummary {
 }
 
 fn inspect_response(running: bool, managed: bool) -> ContainerInspectResponse {
+    inspect_response_with_id("ctr", running, managed)
+}
+
+fn inspect_response_with_id(id: &str, running: bool, managed: bool) -> ContainerInspectResponse {
     let mut labels = HashMap::new();
     if managed {
         labels.insert(
@@ -78,7 +84,7 @@ fn inspect_response(running: bool, managed: bool) -> ContainerInspectResponse {
     }
 
     ContainerInspectResponse {
-        id: Some(String::from("ctr")),
+        id: Some(String::from(id)),
         state: Some(ContainerState {
             running: Some(running),
             ..ContainerState::default()
@@ -91,8 +97,8 @@ fn inspect_response(running: bool, managed: bool) -> ContainerInspectResponse {
     }
 }
 
-#[test]
-fn list_maps_engine_records_newest_first() {
+#[rstest]
+fn list_maps_engine_records_newest_first(runtime: tokio::runtime::Runtime) {
     let mut client = MockLifecycleClient::new();
     client
         .expect_list_containers()
@@ -107,7 +113,6 @@ fn list_maps_engine_records_newest_first() {
             })
         });
 
-    let runtime = runtime();
     let containers =
         list_containers_with_client(&client, runtime.handle()).expect("listing should succeed");
 
@@ -126,28 +131,26 @@ fn list_maps_engine_records_newest_first() {
     assert_eq!(oldest.id, "old");
 }
 
-#[test]
-fn list_returns_empty_when_no_managed_containers_exist() {
+#[rstest]
+fn list_returns_empty_when_no_managed_containers_exist(runtime: tokio::runtime::Runtime) {
     let mut client = MockLifecycleClient::new();
     client
         .expect_list_containers()
         .returning(|_| Box::pin(async { Ok(Vec::new()) }));
 
-    let runtime = runtime();
     let containers = list_containers_with_client(&client, runtime.handle())
         .expect("empty listing should succeed");
 
     assert_eq!(containers, Vec::new());
 }
 
-#[test]
-fn list_propagates_engine_failure() {
+#[rstest]
+fn list_propagates_engine_failure(runtime: tokio::runtime::Runtime) {
     let mut client = MockLifecycleClient::new();
     client
         .expect_list_containers()
         .returning(|_| Box::pin(async { Err(bollard::errors::Error::RequestTimeoutError) }));
 
-    let runtime = runtime();
     let result = list_containers_with_client(&client, runtime.handle());
 
     assert!(
@@ -159,51 +162,76 @@ fn list_propagates_engine_failure() {
     );
 }
 
-#[test]
-fn stop_running_managed_container_requests_stop() {
+#[rstest]
+#[rstest]
+#[case::name_matches_identifier("ctr", "ctr")]
+#[case::name_differs_from_identifier("podbot-session", "ctr")]
+fn stop_running_managed_container_requests_stop(
+    runtime: tokio::runtime::Runtime,
+    #[case] supplied: &str,
+    #[case] inspected_id: &str,
+) {
     let mut client = MockLifecycleClient::new();
     client
         .expect_inspect_container()
-        .withf(|container| container == "ctr")
+        .withf(move |container| container == supplied)
         .times(1)
-        .returning(|_| Box::pin(async { Ok(inspect_response(true, true)) }));
+        .returning(move |_| {
+            let id = String::from(inspected_id);
+            Box::pin(async move { Ok(inspect_response_with_id(&id, true, true)) })
+        });
     client
         .expect_stop_container()
-        .withf(|container, grace| container == "ctr" && *grace == STOP_GRACE_SECONDS)
+        .withf(move |container, grace| container == inspected_id && *grace == STOP_GRACE_SECONDS)
         .times(1)
         .returning(|_, _| Box::pin(async { Ok(()) }));
 
-    let runtime = runtime();
-    let outcome =
-        stop_container_with_client(&client, runtime.handle(), "ctr").expect("stop should succeed");
+    let outcome = stop_container_with_client(&client, runtime.handle(), supplied)
+        .expect("stop should succeed");
 
     assert_eq!(outcome, CommandOutcome::Success);
 }
 
-#[test]
-fn stop_already_stopped_container_is_noop_success() {
+#[rstest]
+fn blank_identifier_is_rejected_by_the_injected_stop_entry_point(runtime: tokio::runtime::Runtime) {
+    let mut client = MockLifecycleClient::new();
+    client.expect_inspect_container().times(0);
+    client.expect_stop_container().times(0);
+
+    let result = stop_container_with_client(&client, runtime.handle(), "   ");
+
+    assert!(
+        matches!(
+            result,
+            Err(PodbotError::Config(ConfigError::MissingRequired { ref field }))
+                if field == "container"
+        ),
+        "expected MissingRequired, got {result:?}"
+    );
+}
+
+#[rstest]
+fn stop_already_stopped_container_is_noop_success(runtime: tokio::runtime::Runtime) {
     let mut client = MockLifecycleClient::new();
     client
         .expect_inspect_container()
         .returning(|_| Box::pin(async { Ok(inspect_response(false, true)) }));
     client.expect_stop_container().times(0);
 
-    let runtime = runtime();
     let outcome = stop_container_with_client(&client, runtime.handle(), "ctr")
         .expect("already-stopped stop should succeed");
 
     assert_eq!(outcome, CommandOutcome::Success);
 }
 
-#[test]
-fn stop_unmanaged_container_is_refused() {
+#[rstest]
+fn stop_unmanaged_container_is_refused(runtime: tokio::runtime::Runtime) {
     let mut client = MockLifecycleClient::new();
     client
         .expect_inspect_container()
         .returning(|_| Box::pin(async { Ok(inspect_response(true, false)) }));
     client.expect_stop_container().times(0);
 
-    let runtime = runtime();
     let result = stop_container_with_client(&client, runtime.handle(), "ctr");
 
     assert!(
@@ -216,8 +244,8 @@ fn stop_unmanaged_container_is_refused() {
     );
 }
 
-#[test]
-fn stop_unknown_container_reports_not_found() {
+#[rstest]
+fn stop_unknown_container_reports_not_found(runtime: tokio::runtime::Runtime) {
     let mut client = MockLifecycleClient::new();
     client.expect_inspect_container().returning(|_| {
         Box::pin(async {
@@ -228,7 +256,6 @@ fn stop_unknown_container_reports_not_found() {
         })
     });
 
-    let runtime = runtime();
     let result = stop_container_with_client(&client, runtime.handle(), "ctr");
 
     assert!(

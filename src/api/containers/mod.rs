@@ -13,7 +13,7 @@ use bollard::models::{ContainerInspectResponse, ContainerSummary as EngineContai
 use crate::config::AppConfig;
 use crate::engine::{
     BRANCH_LABEL_KEY, ContainerLifecycleClient, EngineConnector, REPOSITORY_LABEL_KEY, is_managed,
-    label_value, managed_label_filter,
+    label_value,
 };
 use crate::error::{ConfigError, ContainerError, Result as PodbotResult};
 
@@ -68,8 +68,7 @@ pub fn list_containers_with_client<C: ContainerLifecycleClient + Sync>(
     client: &C,
     runtime: &tokio::runtime::Handle,
 ) -> PodbotResult<Vec<ContainerSummary>> {
-    let filter = managed_label_filter();
-    let summaries = EngineConnector::list_managed_containers(runtime, client, &filter)?;
+    let summaries = EngineConnector::list_managed_containers(runtime, client)?;
     Ok(sorted_summaries(summaries))
 }
 
@@ -103,14 +102,31 @@ pub fn stop_container_with_client<C: ContainerLifecycleClient + Sync>(
     runtime: &tokio::runtime::Handle,
     container: &str,
 ) -> PodbotResult<CommandOutcome> {
-    let inspected = EngineConnector::inspect_container(runtime, client, container)?;
-    ensure_managed(container, &inspected)?;
+    let validated = validate_container_identifier(container)?;
+    let inspected = EngineConnector::inspect_container(runtime, client, validated)?;
+    ensure_managed(validated, &inspected)?;
 
     if needs_stop(&inspected) {
-        EngineConnector::stop_container(runtime, client, container, STOP_GRACE_SECONDS)?;
+        // Stop the immutable identifier from the inspection result rather
+        // than the caller-supplied name. An engine resolves names at request
+        // time, so a name that moved to another container between the
+        // managed-label check and the stop request could otherwise stop a
+        // container that was never inspected.
+        let target = stop_target(validated, &inspected);
+        EngineConnector::stop_container(runtime, client, target, STOP_GRACE_SECONDS)?;
     }
 
     Ok(CommandOutcome::Success)
+}
+
+/// Return the inspected container identifier, falling back to the validated
+/// caller value when an engine omits the identifier.
+fn stop_target<'a>(validated: &'a str, inspected: &'a ContainerInspectResponse) -> &'a str {
+    inspected
+        .id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .unwrap_or(validated)
 }
 
 /// Reject blank identifiers before any engine work starts.

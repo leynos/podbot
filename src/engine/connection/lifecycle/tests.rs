@@ -1,8 +1,9 @@
 //! Unit tests for container lifecycle operations.
 
+use std::fmt::Debug;
+
 use bollard::models::{ContainerInspectResponse, ContainerSummary};
 use mockall::mock;
-use rstest::rstest;
 
 use super::*;
 
@@ -35,55 +36,112 @@ fn summary(id: &str) -> ContainerSummary {
     }
 }
 
-#[tokio::test]
-async fn start_success_returns_unit() {
-    let mut client = MockLifecycleClient::new();
-    client
-        .expect_start_container()
-        .withf(|container_id| container_id == "ctr")
-        .times(1)
-        .returning(|_| Box::pin(async { Ok(()) }));
+fn inspect_response() -> ContainerInspectResponse {
+    ContainerInspectResponse {
+        id: Some(String::from("ctr")),
+        ..ContainerInspectResponse::default()
+    }
+}
 
-    let result = EngineConnector::start_container_async(&client, "ctr").await;
-
-    assert!(result.is_ok(), "expected start success, got {result:?}");
+/// Assert that a result carries the expected container error variant.
+fn assert_container_error<T: Debug>(
+    result: Result<T, PodbotError>,
+    expected: fn(&ContainerError) -> bool,
+    label: &str,
+) {
+    let matched = matches!(&result, Err(PodbotError::Container(error)) if expected(error));
+    assert!(matched, "expected {label}, got {result:?}");
 }
 
 #[tokio::test]
-async fn start_failure_maps_to_start_failed() {
+async fn successful_operations_report_success() {
     let mut client = MockLifecycleClient::new();
     client
         .expect_start_container()
-        .returning(|_| Box::pin(async { Err(bollard::errors::Error::RequestTimeoutError) }));
-
-    let result = EngineConnector::start_container_async(&client, "ctr").await;
+        .returning(|_| Box::pin(async { Ok(()) }));
+    client
+        .expect_stop_container()
+        .returning(|_, _| Box::pin(async { Ok(()) }));
+    client
+        .expect_remove_container()
+        .returning(|_, _| Box::pin(async { Ok(()) }));
+    client
+        .expect_inspect_container()
+        .returning(|_| Box::pin(async { Ok(inspect_response()) }));
+    client
+        .expect_list_containers()
+        .returning(|_| Box::pin(async { Ok(vec![summary("ctr-1")]) }));
 
     assert!(
-        matches!(
-            result,
-            Err(PodbotError::Container(ContainerError::StartFailed {
-                ref container_id,
-                ..
-            })) if container_id == "ctr"
-        ),
-        "expected StartFailed, got {result:?}"
+        run_engine_call(client.start_container("ctr"), "ctr", start_failed)
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        EngineConnector::stop_container_async(&client, "ctr", 10)
+            .await
+            .expect("stop should succeed"),
+        StopOutcome::Stopped
+    );
+    assert!(
+        run_engine_call(client.remove_container("ctr", true), "ctr", remove_failed)
+            .await
+            .is_ok()
+    );
+    assert_eq!(
+        run_engine_call(client.inspect_container("ctr"), "ctr", inspect_failed)
+            .await
+            .expect("inspect should succeed")
+            .id
+            .as_deref(),
+        Some("ctr")
+    );
+    assert_eq!(
+        EngineConnector::list_managed_containers_async(&client)
+            .await
+            .expect("list should succeed")
+            .len(),
+        1
     );
 }
 
 #[tokio::test]
-async fn stop_success_reports_stopped() {
+async fn not_found_status_maps_to_not_found() {
     let mut client = MockLifecycleClient::new();
     client
+        .expect_start_container()
+        .returning(|_| Box::pin(async { Err(server_error(404)) }));
+    client
         .expect_stop_container()
-        .withf(|container_id, grace| container_id == "ctr" && *grace == 10)
-        .times(1)
-        .returning(|_, _| Box::pin(async { Ok(()) }));
+        .returning(|_, _| Box::pin(async { Err(server_error(404)) }));
+    client
+        .expect_remove_container()
+        .returning(|_, _| Box::pin(async { Err(server_error(404)) }));
+    client
+        .expect_inspect_container()
+        .returning(|_| Box::pin(async { Err(server_error(404)) }));
 
-    let outcome = EngineConnector::stop_container_async(&client, "ctr", 10)
-        .await
-        .expect("stop should succeed");
-
-    assert_eq!(outcome, StopOutcome::Stopped);
+    let is_not_found = |error: &ContainerError| matches!(error, ContainerError::NotFound { .. });
+    assert_container_error(
+        run_engine_call(client.start_container("ctr"), "ctr", start_failed).await,
+        is_not_found,
+        "start NotFound",
+    );
+    assert_container_error(
+        EngineConnector::stop_container_async(&client, "ctr", 10).await,
+        is_not_found,
+        "stop NotFound",
+    );
+    assert_container_error(
+        run_engine_call(client.remove_container("ctr", true), "ctr", remove_failed).await,
+        is_not_found,
+        "remove NotFound",
+    );
+    assert_container_error(
+        run_engine_call(client.inspect_container("ctr"), "ctr", inspect_failed).await,
+        is_not_found,
+        "inspect NotFound",
+    );
 }
 
 #[tokio::test]
@@ -101,169 +159,47 @@ async fn stop_not_modified_reports_already_stopped() {
 }
 
 #[tokio::test]
-async fn stop_not_found_maps_to_not_found() {
+async fn engine_failures_map_to_operation_error() {
     let mut client = MockLifecycleClient::new();
     client
-        .expect_stop_container()
-        .returning(|_, _| Box::pin(async { Err(server_error(404)) }));
-
-    let result = EngineConnector::stop_container_async(&client, "ctr", 10).await;
-
-    assert!(
-        matches!(
-            result,
-            Err(PodbotError::Container(ContainerError::NotFound { ref container }))
-                if container == "ctr"
-        ),
-        "expected NotFound, got {result:?}"
-    );
-}
-
-#[tokio::test]
-async fn stop_failure_maps_to_stop_failed() {
-    let mut client = MockLifecycleClient::new();
+        .expect_start_container()
+        .returning(|_| Box::pin(async { Err(server_error(500)) }));
     client
         .expect_stop_container()
         .returning(|_, _| Box::pin(async { Err(server_error(500)) }));
-
-    let result = EngineConnector::stop_container_async(&client, "ctr", 10).await;
-
-    assert!(
-        matches!(
-            result,
-            Err(PodbotError::Container(ContainerError::StopFailed { .. }))
-        ),
-        "expected StopFailed, got {result:?}"
-    );
-}
-
-#[tokio::test]
-async fn remove_success_returns_unit() {
-    let mut client = MockLifecycleClient::new();
     client
         .expect_remove_container()
-        .withf(|container_id, force| container_id == "ctr" && *force)
-        .times(1)
-        .returning(|_, _| Box::pin(async { Ok(()) }));
-
-    let result = EngineConnector::remove_container_async(&client, "ctr").await;
-
-    assert!(result.is_ok(), "expected remove success, got {result:?}");
-}
-
-#[rstest]
-#[case::not_found(404, true)]
-#[case::other_failure(500, false)]
-#[tokio::test]
-async fn remove_error_maps_by_status(#[case] status: u16, #[case] is_not_found: bool) {
-    let mut client = MockLifecycleClient::new();
-    client
-        .expect_remove_container()
-        .returning(move |_, _| Box::pin(async move { Err(server_error(status)) }));
-
-    let result = EngineConnector::remove_container_async(&client, "ctr").await;
-
-    if is_not_found {
-        assert!(
-            matches!(
-                result,
-                Err(PodbotError::Container(ContainerError::NotFound { .. }))
-            ),
-            "expected NotFound, got {result:?}"
-        );
-    } else {
-        assert!(
-            matches!(
-                result,
-                Err(PodbotError::Container(ContainerError::RemoveFailed { .. }))
-            ),
-            "expected RemoveFailed, got {result:?}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn inspect_success_returns_response() {
-    let mut client = MockLifecycleClient::new();
-    client.expect_inspect_container().returning(|_| {
-        Box::pin(async {
-            Ok(ContainerInspectResponse {
-                id: Some(String::from("ctr")),
-                ..ContainerInspectResponse::default()
-            })
-        })
-    });
-
-    let response = EngineConnector::inspect_container_async(&client, "ctr")
-        .await
-        .expect("inspect should succeed");
-
-    assert_eq!(response.id.as_deref(), Some("ctr"));
-}
-
-#[rstest]
-#[case::not_found(404, true)]
-#[case::other_failure(500, false)]
-#[tokio::test]
-async fn inspect_error_maps_by_status(#[case] status: u16, #[case] is_not_found: bool) {
-    let mut client = MockLifecycleClient::new();
+        .returning(|_, _| Box::pin(async { Err(server_error(500)) }));
     client
         .expect_inspect_container()
-        .returning(move |_| Box::pin(async move { Err(server_error(status)) }));
-
-    let result = EngineConnector::inspect_container_async(&client, "ctr").await;
-
-    if is_not_found {
-        assert!(
-            matches!(
-                result,
-                Err(PodbotError::Container(ContainerError::NotFound { .. }))
-            ),
-            "expected NotFound, got {result:?}"
-        );
-    } else {
-        assert!(
-            matches!(
-                result,
-                Err(PodbotError::Container(ContainerError::InspectFailed { .. }))
-            ),
-            "expected InspectFailed, got {result:?}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn list_success_returns_containers() {
-    let mut client = MockLifecycleClient::new();
-    client
-        .expect_list_containers()
-        .withf(|filter| filter == "io.podbot.managed=true")
-        .times(1)
-        .returning(|_| Box::pin(async { Ok(vec![summary("ctr-1"), summary("ctr-2")]) }));
-
-    let containers =
-        EngineConnector::list_managed_containers_async(&client, "io.podbot.managed=true")
-            .await
-            .expect("list should succeed");
-
-    assert_eq!(containers.len(), 2);
-}
-
-#[tokio::test]
-async fn list_failure_maps_to_list_failed() {
-    let mut client = MockLifecycleClient::new();
+        .returning(|_| Box::pin(async { Err(server_error(500)) }));
     client
         .expect_list_containers()
         .returning(|_| Box::pin(async { Err(bollard::errors::Error::RequestTimeoutError) }));
 
-    let result =
-        EngineConnector::list_managed_containers_async(&client, "io.podbot.managed=true").await;
-
-    assert!(
-        matches!(
-            result,
-            Err(PodbotError::Container(ContainerError::ListFailed { .. }))
-        ),
-        "expected ListFailed, got {result:?}"
+    assert_container_error(
+        run_engine_call(client.start_container("ctr"), "ctr", start_failed).await,
+        |error| matches!(error, ContainerError::StartFailed { .. }),
+        "StartFailed",
+    );
+    assert_container_error(
+        EngineConnector::stop_container_async(&client, "ctr", 10).await,
+        |error| matches!(error, ContainerError::StopFailed { .. }),
+        "StopFailed",
+    );
+    assert_container_error(
+        run_engine_call(client.remove_container("ctr", true), "ctr", remove_failed).await,
+        |error| matches!(error, ContainerError::RemoveFailed { .. }),
+        "RemoveFailed",
+    );
+    assert_container_error(
+        run_engine_call(client.inspect_container("ctr"), "ctr", inspect_failed).await,
+        |error| matches!(error, ContainerError::InspectFailed { .. }),
+        "InspectFailed",
+    );
+    assert_container_error(
+        EngineConnector::list_managed_containers_async(&client).await,
+        |error| matches!(error, ContainerError::ListFailed { .. }),
+        "ListFailed",
     );
 }

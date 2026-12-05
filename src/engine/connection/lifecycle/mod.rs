@@ -6,96 +6,22 @@
 //! [`EngineConnector`] translate engine errors into semantic
 //! [`crate::error::ContainerError`] variants.
 
-use std::future::Future;
-use std::pin::Pin;
-
-use bollard::Docker;
 use bollard::errors::Error as BollardError;
-use bollard::models::{ContainerInspectResponse, ContainerSummary};
-use bollard::query_parameters::{ListContainersOptionsBuilder, StopContainerOptionsBuilder};
+use bollard::models::ContainerSummary;
 
 use super::EngineConnector;
-use super::exec::block_on_runtime_handle as block_on_runtime;
 use crate::error::{ContainerError, PodbotError};
+
+mod blocking;
+mod client;
+
+pub use client::{
+    ContainerLifecycleClient, InspectContainerFuture, ListContainersFuture, RemoveContainerFuture,
+    StartContainerFuture, StopContainerFuture,
+};
 
 const NOT_FOUND_STATUS_CODE: u16 = 404;
 const NOT_MODIFIED_STATUS_CODE: u16 = 304;
-
-/// Boxed future returned by [`ContainerLifecycleClient::start_container`].
-pub type StartContainerFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(), BollardError>> + Send + 'a>>;
-
-/// Boxed future returned by [`ContainerLifecycleClient::stop_container`].
-pub type StopContainerFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(), BollardError>> + Send + 'a>>;
-
-/// Boxed future returned by [`ContainerLifecycleClient::remove_container`].
-pub type RemoveContainerFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(), BollardError>> + Send + 'a>>;
-
-/// Boxed future returned by [`ContainerLifecycleClient::inspect_container`].
-pub type InspectContainerFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<ContainerInspectResponse, BollardError>> + Send + 'a>>;
-
-/// Boxed future returned by [`ContainerLifecycleClient::list_containers`].
-pub type ListContainersFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<Vec<ContainerSummary>, BollardError>> + Send + 'a>>;
-
-/// Behaviour required to manage container lifecycle state.
-///
-/// The trait keeps orchestration testable without a live daemon.
-pub trait ContainerLifecycleClient {
-    /// Start a previously created container.
-    fn start_container(&self, container_id: &str) -> StartContainerFuture<'_>;
-
-    /// Stop a running container, waiting up to `grace_seconds` before killing it.
-    fn stop_container(&self, container_id: &str, grace_seconds: i32) -> StopContainerFuture<'_>;
-
-    /// Remove a container, optionally forcing removal of a running container.
-    fn remove_container(&self, container_id: &str, force: bool) -> RemoveContainerFuture<'_>;
-
-    /// Inspect a container for state and labels.
-    fn inspect_container(&self, container_id: &str) -> InspectContainerFuture<'_>;
-
-    /// List running containers matching a single `label=value` filter.
-    fn list_containers(&self, label_filter: &str) -> ListContainersFuture<'_>;
-}
-
-impl ContainerLifecycleClient for Docker {
-    fn start_container(&self, container_id: &str) -> StartContainerFuture<'_> {
-        let owned_id = String::from(container_id);
-        Box::pin(async move { Self::start_container(self, &owned_id, None).await })
-    }
-
-    fn stop_container(&self, container_id: &str, grace_seconds: i32) -> StopContainerFuture<'_> {
-        let owned_id = String::from(container_id);
-        let options = StopContainerOptionsBuilder::new().t(grace_seconds).build();
-        Box::pin(async move { Self::stop_container(self, &owned_id, Some(options)).await })
-    }
-
-    fn remove_container(&self, container_id: &str, force: bool) -> RemoveContainerFuture<'_> {
-        let owned_id = String::from(container_id);
-        let options = bollard::query_parameters::RemoveContainerOptionsBuilder::new()
-            .force(force)
-            .build();
-        Box::pin(async move { Self::remove_container(self, &owned_id, Some(options)).await })
-    }
-
-    fn inspect_container(&self, container_id: &str) -> InspectContainerFuture<'_> {
-        let owned_id = String::from(container_id);
-        Box::pin(async move { Self::inspect_container(self, &owned_id, None).await })
-    }
-
-    fn list_containers(&self, label_filter: &str) -> ListContainersFuture<'_> {
-        let mut filters = std::collections::HashMap::new();
-        filters.insert(String::from("label"), vec![String::from(label_filter)]);
-        let options = ListContainersOptionsBuilder::new()
-            .all(false)
-            .filters(&filters)
-            .build();
-        Box::pin(async move { Self::list_containers(self, Some(options)).await })
-    }
-}
 
 /// Outcome of a stop request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,100 +33,6 @@ pub enum StopOutcome {
 }
 
 impl EngineConnector {
-    /// Start a container using a caller-owned runtime handle.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Self::start_container_async`].
-    pub fn start_container<C: ContainerLifecycleClient + Sync>(
-        runtime: &tokio::runtime::Handle,
-        client: &C,
-        container_id: &str,
-    ) -> Result<(), PodbotError> {
-        block_on_runtime(runtime, async {
-            Self::start_container_async(client, container_id).await
-        })
-    }
-
-    /// Stop a container using a caller-owned runtime handle.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Self::stop_container_async`].
-    pub fn stop_container<C: ContainerLifecycleClient + Sync>(
-        runtime: &tokio::runtime::Handle,
-        client: &C,
-        container_id: &str,
-        grace_seconds: i32,
-    ) -> Result<StopOutcome, PodbotError> {
-        block_on_runtime(runtime, async {
-            Self::stop_container_async(client, container_id, grace_seconds).await
-        })
-    }
-
-    /// Force-remove a container using a caller-owned runtime handle.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Self::remove_container_async`].
-    pub fn remove_container<C: ContainerLifecycleClient + Sync>(
-        runtime: &tokio::runtime::Handle,
-        client: &C,
-        container_id: &str,
-    ) -> Result<(), PodbotError> {
-        block_on_runtime(runtime, async {
-            Self::remove_container_async(client, container_id).await
-        })
-    }
-
-    /// Inspect a container using a caller-owned runtime handle.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Self::inspect_container_async`].
-    pub fn inspect_container<C: ContainerLifecycleClient + Sync>(
-        runtime: &tokio::runtime::Handle,
-        client: &C,
-        container_id: &str,
-    ) -> Result<ContainerInspectResponse, PodbotError> {
-        block_on_runtime(runtime, async {
-            Self::inspect_container_async(client, container_id).await
-        })
-    }
-
-    /// List managed containers using a caller-owned runtime handle.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`Self::list_managed_containers_async`].
-    pub fn list_managed_containers<C: ContainerLifecycleClient + Sync>(
-        runtime: &tokio::runtime::Handle,
-        client: &C,
-        label_filter: &str,
-    ) -> Result<Vec<ContainerSummary>, PodbotError> {
-        block_on_runtime(runtime, async {
-            Self::list_managed_containers_async(client, label_filter).await
-        })
-    }
-
-    /// Start a container using an injected lifecycle client.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ContainerError::StartFailed` when the engine rejects the start
-    /// request.
-    pub async fn start_container_async<C: ContainerLifecycleClient>(
-        client: &C,
-        container_id: &str,
-    ) -> Result<(), PodbotError> {
-        client.start_container(container_id).await.map_err(|error| {
-            PodbotError::from(ContainerError::StartFailed {
-                container_id: String::from(container_id),
-                message: error.to_string(),
-            })
-        })
-    }
-
     /// Stop a container using an injected lifecycle client.
     ///
     /// A `304 Not Modified` response means the container was already stopped
@@ -220,61 +52,15 @@ impl EngineConnector {
             Err(error) if status_code(&error) == Some(NOT_MODIFIED_STATUS_CODE) => {
                 Ok(StopOutcome::AlreadyStopped)
             }
-            Err(error) if status_code(&error) == Some(NOT_FOUND_STATUS_CODE) => {
-                Err(not_found(container_id))
-            }
-            Err(error) => Err(PodbotError::from(ContainerError::StopFailed {
-                container_id: String::from(container_id),
-                message: error.to_string(),
-            })),
+            Err(error) => Err(map_engine_error(error, container_id, stop_failed)),
         }
     }
 
-    /// Force-remove a container using an injected lifecycle client.
+    /// List running podbot-managed containers.
     ///
-    /// # Errors
-    ///
-    /// Returns `ContainerError::NotFound` for an unknown container and
-    /// `ContainerError::RemoveFailed` for other engine failures.
-    pub async fn remove_container_async<C: ContainerLifecycleClient>(
-        client: &C,
-        container_id: &str,
-    ) -> Result<(), PodbotError> {
-        match client.remove_container(container_id, true).await {
-            Ok(()) => Ok(()),
-            Err(error) if status_code(&error) == Some(NOT_FOUND_STATUS_CODE) => {
-                Err(not_found(container_id))
-            }
-            Err(error) => Err(PodbotError::from(ContainerError::RemoveFailed {
-                container_id: String::from(container_id),
-                message: error.to_string(),
-            })),
-        }
-    }
-
-    /// Inspect a container using an injected lifecycle client.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ContainerError::NotFound` for an unknown container and
-    /// `ContainerError::InspectFailed` for other engine failures.
-    pub async fn inspect_container_async<C: ContainerLifecycleClient>(
-        client: &C,
-        container_id: &str,
-    ) -> Result<ContainerInspectResponse, PodbotError> {
-        match client.inspect_container(container_id).await {
-            Ok(response) => Ok(response),
-            Err(error) if status_code(&error) == Some(NOT_FOUND_STATUS_CODE) => {
-                Err(not_found(container_id))
-            }
-            Err(error) => Err(PodbotError::from(ContainerError::InspectFailed {
-                container_id: String::from(container_id),
-                message: error.to_string(),
-            })),
-        }
-    }
-
-    /// List running containers matching a `label=value` filter.
+    /// The managed filter is applied here rather than accepted from the
+    /// caller: an arbitrary `label=value` filter would otherwise let a caller
+    /// list containers podbot does not own.
     ///
     /// # Errors
     ///
@@ -282,9 +68,9 @@ impl EngineConnector {
     /// request.
     pub async fn list_managed_containers_async<C: ContainerLifecycleClient>(
         client: &C,
-        label_filter: &str,
     ) -> Result<Vec<ContainerSummary>, PodbotError> {
-        client.list_containers(label_filter).await.map_err(|error| {
+        let filter = super::managed_label_filter();
+        client.list_containers(&filter).await.map_err(|error| {
             PodbotError::from(ContainerError::ListFailed {
                 message: error.to_string(),
             })
@@ -296,6 +82,77 @@ fn not_found(container_id: &str) -> PodbotError {
     PodbotError::from(ContainerError::NotFound {
         container: String::from(container_id),
     })
+}
+
+/// Failure details shared by the per-operation error constructors.
+struct FailureContext<'a> {
+    /// Container the failed operation targeted.
+    container_id: &'a str,
+    /// Engine message describing the failure.
+    message: String,
+}
+
+/// Run one engine call, mapping a 404 to `NotFound` and other failures through
+/// the operation's error constructor.
+async fn run_engine_call<T, F>(
+    future: F,
+    container_id: &str,
+    build: fn(FailureContext<'_>) -> ContainerError,
+) -> Result<T, PodbotError>
+where
+    F: std::future::Future<Output = Result<T, BollardError>>,
+{
+    future
+        .await
+        .map_err(|error| map_engine_error(error, container_id, build))
+}
+
+/// Map an engine failure for one container operation.
+fn map_engine_error(
+    error: BollardError,
+    container_id: &str,
+    build: fn(FailureContext<'_>) -> ContainerError,
+) -> PodbotError {
+    if status_code(&error) == Some(NOT_FOUND_STATUS_CODE) {
+        return not_found(container_id);
+    }
+    let failure = FailureContext {
+        container_id,
+        message: error.to_string(),
+    };
+    PodbotError::from(build(failure))
+}
+
+fn start_failed(failure: FailureContext<'_>) -> ContainerError {
+    let container_id = String::from(failure.container_id);
+    ContainerError::StartFailed {
+        container_id,
+        message: failure.message,
+    }
+}
+
+fn stop_failed(failure: FailureContext<'_>) -> ContainerError {
+    let container_id = String::from(failure.container_id);
+    ContainerError::StopFailed {
+        container_id,
+        message: failure.message,
+    }
+}
+
+fn remove_failed(failure: FailureContext<'_>) -> ContainerError {
+    let container_id = String::from(failure.container_id);
+    ContainerError::RemoveFailed {
+        container_id,
+        message: failure.message,
+    }
+}
+
+fn inspect_failed(failure: FailureContext<'_>) -> ContainerError {
+    let container_id = String::from(failure.container_id);
+    ContainerError::InspectFailed {
+        container_id,
+        message: failure.message,
+    }
 }
 
 /// Extract the HTTP status code from a Docker response error.

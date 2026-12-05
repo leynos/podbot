@@ -166,7 +166,7 @@ pub(crate) fn build_run_plan(
             request.branch(),
         ))
         .with_mounts(build_mounts(config, &workspace_path, token_store.as_ref())?)
-        .with_working_dir(Some(String::from(workspace_path.as_str())))
+        .with_working_dir(Some(String::from(workspace_path.as_str())))?
         .with_env(Some(allowed_environment(config, env)));
 
     Ok(RunPlan {
