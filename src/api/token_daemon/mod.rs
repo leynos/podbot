@@ -34,7 +34,7 @@ pub fn run_token_daemon(
     let validated_id = validate_container_id(container_id)?;
     config.github.validate()?;
     let (app_id, installation_id, private_key_path) = github_credentials(config)?;
-    let store = TokenStore::from_env(&mockable::DefaultEnv::new(), validated_id)?;
+    let store = TokenStore::from_env(&mockable::DefaultEnv, validated_id)?;
     let runtime = super::create_runtime()?;
 
     let daemon_result = runtime.block_on(async {

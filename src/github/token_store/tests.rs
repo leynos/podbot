@@ -98,8 +98,7 @@ fn concurrent_writes_never_publish_a_partial_token(runtime_dir: TempDir) {
             entry
                 .expect("directory entry should be readable")
                 .file_name()
-                .to_owned()
-                .to_string()
+                .expect("file name should be readable")
         })
         .collect();
     entries.sort();

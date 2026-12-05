@@ -178,15 +178,13 @@ fn debug_github_config_validation_skipped(request: &RunRequest) {
 ///
 /// Returns the same connection errors as [`crate::engine::EngineConnector`].
 pub(super) fn connect_engine(config: &AppConfig) -> PodbotResult<bollard::Docker> {
-    let env = mockable::DefaultEnv::new();
+    let env = mockable::DefaultEnv;
     let resolver = crate::engine::SocketResolver::new(&env);
     crate::engine::EngineConnector::connect_with_fallback(
         config.engine_socket.as_deref(),
         &resolver,
     )
 }
-
-
 
 /// Create an isolated runtime and map construction failures into domain errors.
 /// For example, failed runtime setup returns `RuntimeCreationFailed`.

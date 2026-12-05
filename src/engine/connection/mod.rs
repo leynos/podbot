@@ -77,8 +77,6 @@ pub use upload_credentials::{
     ContainerUploader, CredentialUploadRequest, CredentialUploadResult, UploadToContainerFuture,
 };
 
-
-
 // =============================================================================
 // Constants
 // =============================================================================
@@ -93,16 +91,13 @@ const CONNECTION_TIMEOUT_SECS: u64 = 120;
 /// Timeout in seconds for health check operations.
 pub(super) const HEALTH_CHECK_TIMEOUT_SECS: u64 = 10;
 
-
 /// Default socket path for Unix platforms.
 #[cfg(unix)]
 const DEFAULT_SOCKET: &str = "unix:///var/run/docker.sock";
 
-
 /// Default socket path for Windows platforms.
 #[cfg(windows)]
 const DEFAULT_SOCKET: &str = "npipe:////./pipe/docker_engine";
-
 
 /// Resolves container engine socket endpoints from environment variables.
 ///

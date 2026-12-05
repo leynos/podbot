@@ -163,7 +163,6 @@ fn list_propagates_engine_failure(runtime: tokio::runtime::Runtime) {
 }
 
 #[rstest]
-#[rstest]
 #[case::name_matches_identifier("ctr", "ctr")]
 #[case::name_differs_from_identifier("podbot-session", "ctr")]
 fn stop_running_managed_container_requests_stop(
@@ -171,22 +170,29 @@ fn stop_running_managed_container_requests_stop(
     #[case] supplied: &str,
     #[case] inspected_id: &str,
 ) {
+    let supplied = String::from(supplied);
+    let lookup_name = supplied.clone();
+    let inspected = String::from(inspected_id);
+    let inspected_for_stop = inspected.clone();
+
     let mut client = MockLifecycleClient::new();
     client
         .expect_inspect_container()
-        .withf(move |container| container == supplied)
+        .withf(move |container| container == lookup_name)
         .times(1)
         .returning(move |_| {
-            let id = String::from(inspected_id);
+            let id = inspected.clone();
             Box::pin(async move { Ok(inspect_response_with_id(&id, true, true)) })
         });
     client
         .expect_stop_container()
-        .withf(move |container, grace| container == inspected_id && *grace == STOP_GRACE_SECONDS)
+        .withf(move |container, grace| {
+            container == inspected_for_stop && *grace == STOP_GRACE_SECONDS
+        })
         .times(1)
         .returning(|_, _| Box::pin(async { Ok(()) }));
 
-    let outcome = stop_container_with_client(&client, runtime.handle(), supplied)
+    let outcome = stop_container_with_client(&client, runtime.handle(), &supplied)
         .expect("stop should succeed");
 
     assert_eq!(outcome, CommandOutcome::Success);

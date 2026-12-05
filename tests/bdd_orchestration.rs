@@ -66,5 +66,3 @@ fn list_returns_managed_containers(orchestration_state: OrchestrationState) {
 fn token_daemon_rejects_blank_container(orchestration_state: OrchestrationState) {
     let _ = orchestration_state;
 }
-
-

@@ -212,4 +212,3 @@ fn run_agent_accepts_distinct_run_requests(#[case] repository: &str, #[case] bra
     assert_eq!(request.repository(), repository);
     assert_eq!(request.branch(), branch);
 }
-
