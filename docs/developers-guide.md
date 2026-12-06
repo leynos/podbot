@@ -418,17 +418,19 @@ src/engine/connection/exec/
 |                        #   build_start_exec_options, validate_command,
 |                        #   validate_required_field, error mappers)
 +-- host_io.rs           # Host-stdio boundary helpers; default_host_stdin
-|                        #   returns tokio::io::stdin() in production,
-|                        #   tokio::io::empty() in tests, and an empty
-|                        #   reader in non-test builds when
-|                        #   PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS=1
+|                        #   returns tokio::io::stdin() in production and
+|                        #   tokio::io::empty() in tests. The
+|                        #   PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS
+|                        #   override is resolved once by session options
+|                        #   at the engine composition boundary
 +-- session.rs           # ExecSessionOptions struct and
 |                        #   protocol_session_options helper; controls
 |                        #   per-call session knobs (stdin forwarding
 |                        #   disable seam for tests via
 |                        #   with_protocol_stdin_forwarding_disabled(bool);
-|                        #   ACP enforcement policy selection via
-|                        #   with_capability_policy(CapabilityPolicy))
+|                        #   from_composition() resolves the integration
+|                        #   override once; ACP enforcement policy selection
+|                        #   via with_capability_policy(CapabilityPolicy))
 +-- runtime_helpers.rs   # Blocking runtime helpers for synchronous exec
 |                        #   wrappers; block_on_runtime detects nested
 |                        #   Tokio contexts and routes to block_in_place
@@ -497,20 +499,21 @@ terminal framing.
   `with_protocol_stdin_forwarding_disabled(bool)`. Lives in
   `src/engine/connection/exec/session.rs`.
 
-The private `host_io::stdin_forwarding_disabled_with_env` query reads
+The `host_io::stdin_forwarding_disabled_with_env` query reads
 `PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS` through the existing
-`mockable::Env` dependency. The zero-argument production wrapper supplies
-`DefaultEnv`; only the exact ASCII value `1` disables forwarding. An absent
-key, a non-Unicode value, or any other value keeps forwarding enabled. The
-query runs at each existing decision point: attached-reader selection,
-protocol-reader selection, and protocol settle-timeout handling. Keep these
-reads per-call rather than caching the result. Unit-test builds retain the
-constant-false wrapper and empty default reader.
+`mockable::Env` dependency. `ExecSessionOptions::from_composition` supplies
+`DefaultEnv` once, when `EngineConnector::exec_async` builds its session
+options, and carries the resulting boolean through the attached and protocol
+options; the host-IO helpers and the protocol settle path consume only that
+explicit policy and never read the environment. Only the exact ASCII value `1`
+disables forwarding; an absent key, a non-Unicode value, or any other value
+keeps it enabled. Unit-test builds resolve no override and retain the empty
+default reader.
 
-This environment seam belongs only at the host-stdio boundary. Reuse the
-existing `Env` dependency there; do not introduce a generic engine-wide
-environment adapter or add callers without review. Lossless native `OsString`
-adapters remain a separate
+This environment seam belongs only at the engine composition boundary that
+resolves the session options. Reuse the existing `Env` dependency there; do not
+introduce a generic engine-wide environment adapter or add callers without
+review. Lossless native `OsString` adapters remain a separate
 [Concordat #157](https://github.com/leynos/concordat/issues/157) concern; this
 seam does not waive that requirement.
 
@@ -527,21 +530,39 @@ the selected case is ignored or runs zero tests. Keep this harness private to
 interactive-exec regressions, reusing its mock scaffolding and the existing
 `Env` boundary; do not add a production engine hook, public API, or runner.
 
-In-process integration tests never set that variable. Tests must not change the
-process-wide environment or working directory, because doing so forces the
-runner to serialize them; `clippy.toml` disallows `std::env::set_var`,
-`remove_var`, `set_current_dir` and `temp_env`'s entry points, and a site that
-cannot yet migrate carries a reasoned
-`#[expect(clippy::disallowed_methods, reason = "...")]`. Mocked-daemon tests
-that must not read the harness's stdin call the hidden, `internal`-feature
-`EngineConnector::exec_without_host_stdin` (through
+In-process integration tests never set that variable. Tests must not read or
+change the process-wide environment or working directory, because shared state
+forces the runner to serialize them; `clippy.toml` disallows `std::env::var`,
+`var_os`, `vars`, `vars_os`, `set_var`, `remove_var`, `set_current_dir` and
+`temp_env`'s entry points, and a site that cannot yet migrate carries a reasoned
+`#[expect(clippy::disallowed_methods, reason = "...")]`. `mockable::Env` is
+the injected reader; a harness that legitimately needs the host's own
+variables, such as the sandbox end-to-end composition root, passes
+`DefaultEnv`. The subprocess parent/child markers can only travel through
+`Command::env` because libtest rejects unknown arguments; each child checks its
+marker through that same injected `DefaultEnv` reader.
+
+The one sanctioned `#[expect(clippy::disallowed_methods)]` site is
+`tests/test_utils/ui_verification/mod.rs::ambient_environment`. The UI route
+guard must reject unsupported profile backends across the complete inherited
+environment, including non-Unicode entries that `mockable::Env` cannot
+represent, so that boundary reads a lossless native `vars_os` snapshot
+directly. Do not reuse it as a general environment source.
+
+Mocked-daemon tests that must not read the harness's stdin call the hidden,
+`internal`-feature `EngineConnector::exec_without_host_stdin` (through
 `exec_with_client_for_tests`), which selects an empty host reader through the
 private exec-session options. Configuration tests inject a `mockable::Env`. The
 UI verification harness runs trybuild in a child copy of the test binary
 started with `Command::env`, because trybuild reads the inherited environment.
-The one remaining sanctioned site is the one-shot `DOCKER_HOST` write in the
-sandbox end-to-end helpers, because `testcontainers` offers no in-process
-alternative.
+The sandbox end-to-end helpers no longer mutate the process environment:
+`testcontainers` still has no public client-injection seam, so each scenario
+re-runs its own libtest case in a child process whose `DOCKER_HOST` is supplied
+with `Command::env`. The feature's selector step names the libtest case, the
+parent skips via the `@allow_skipped` feature tag, and the child runs only that
+selected test with the inherited variable. The parent accepts the run only when
+the exact selected test line, a clean one-test summary, and the completion
+marker are present.
 
 For screen readers: The following class diagram summarizes the stable exec
 Application Programming Interface (API) request and outcome types, the cached
@@ -924,9 +945,9 @@ during incident analysis.
 Reusable integration-test support has explicit ownership boundaries:
 
 - `tests/test_utils/mod.rs` owns cross-crate integration utilities, including
-  environment guards, the `clean_env` fixture, and the API-to-engine exec
-  bridge. An integration-test crate opts in by declaring `mod test_utils;`;
-  production modules must not depend on this directory.
+  the API-to-engine exec bridge and the shared Docker socket-selection policy.
+  An integration-test crate opts in by declaring `mod test_utils;`; production
+  modules must not depend on this directory.
 - `tests/test_utils/exec_client_mock.rs` owns the exported
   `define_exec_client_mock!` macro. The macro is for behavioural test crates
   under `tests/` that need contract-level `ContainerExecClient` doubles. It
@@ -1483,6 +1504,15 @@ The project enforces clippy pedantic mode with additional denied lints:
 - `unwrap_used` — use `.ok_or_else()` or `?` instead
 - `indexing_slicing` — use `.get()` with bounds checks
 - `print_stdout` / `print_stderr` — use logging or dedicated output functions
+- `disallowed_methods` — ambient environment access is denied; the
+  `clippy.toml` `disallowed-methods` list names the sanctioned reader and
+  subprocess routes
+
+The package lint table sets `disallowed_methods = "deny"`, so the `clippy.toml`
+list applies to every target and feature. The Rust lint table sets
+`unsafe_code = "forbid"`: `unsafe` code is not permitted in this crate. A site
+that genuinely needs it must change the package policy in `Cargo.toml` with a
+documented reason, not add a local suppression.
 
 When a lint cannot be satisfied due to API constraints, use `#[expect]` (not
 `#[allow]`) with a clear reason. The GitHub error classifier instead borrows
@@ -1633,12 +1663,22 @@ Required structure for testcontainers-backed BDD suites:
   `tests/bdd_repository_cloning_e2e_helpers/state.rs`). The bundle's `Drop`
   must call `runtime.block_on(container.rm())` so the `testcontainers`
   async-drop helper has a live reactor.
-- Resolve the container socket through `DOCKER_HOST`, then
-  `/var/run/docker.sock`, then `$XDG_RUNTIME_DIR/podman/podman.sock`. Wrap any
-  `DOCKER_HOST` mutation in a `OnceLock` (or equivalent) so concurrent test
-  threads cannot race on the unsafe env write. Continuous integration runners
-  with Docker pre-installed and developers with rootless Podman both pick the
-  right socket without manual configuration.
+- Keep socket selection pure: pass the configured host, the runtime directory,
+  and socket availability into the resolver, reading the variables through the
+  injected `mockable::Env` and supplying `DefaultEnv` at the suite's
+  composition root. The canonical policy lives in
+  `tests/test_utils/docker_socket.rs`.
+- Run each scenario in an isolated child process. `testcontainers` reads
+  `DOCKER_HOST` when it constructs its client and exposes no public injection
+  seam, so the first scenario step re-executes the current libtest case with
+  `Command::env` carrying the resolved endpoint and then skips the parent case
+  via the `@allow_skipped` tag. The parent requires the exact selected test
+  line, a clean one-test libtest summary, and one completion marker emitted by
+  the final step, so a zero-test, wrong-scenario, skipped, or failed child
+  cannot masquerade as success. Never mutate the parent process environment,
+  and do not describe a `OnceLock` as making such a write safe. Continuous
+  integration runners with Docker pre-installed and developers with rootless
+  Podman both pick the right socket without manual configuration.
 - Construct the Bollard `Docker` client against the same socket the fixture
   resolved, so production exec calls route through the live container.
 - Pin the image tag (do **not** rely on `latest`) and prefer a small image

@@ -73,7 +73,6 @@ use super::acp_runtime::{
     OutboundPolicyAdapter, SINK_CHANNEL_CAPACITY, WriteCmd, run_container_stdin_sink,
 };
 use super::helpers::spawn_stdin_forwarding_task;
-use super::host_io::stdin_forwarding_disabled_for_tests;
 use super::runtime_helpers::exec_failed;
 use super::session::CapabilityPolicy;
 use crate::error::PodbotError;
@@ -204,7 +203,7 @@ pub(super) async fn run_protocol_session_async_with_options(
 /// Return the appropriate stdin reader for a protocol session. Yields a
 /// held-open no-op reader when stdin forwarding is disabled.
 fn protocol_host_stdin(options: ProtocolSessionOptions) -> Pin<Box<dyn AsyncRead + Send>> {
-    if options.disable_stdin_forwarding || stdin_forwarding_disabled_for_tests() {
+    if options.disable_stdin_forwarding {
         let (writer_guard, reader) = tokio::io::duplex(1);
         Box::pin(HeldOpenStdin {
             reader,

@@ -1,22 +1,30 @@
 //! Container-fixture wiring for end-to-end repository-cloning scenarios.
 //!
-//! Starts an alpine/git container via testcontainers, populates a local bare
+//! Resolves a Docker-compatible endpoint through the injected `mockable::Env`,
+//! starts an alpine/git container via testcontainers, populates a local bare
 //! git server, and exposes a Bollard `Docker` handle that points at the same
 //! socket. The container is kept alive for the duration of the scenario by the
 //! shared scenario state, and is torn down explicitly through the
 //! [`SandboxBundle`] `Drop` implementation when the scenario completes.
+//!
+//! `testcontainers` reads `DOCKER_HOST` when it constructs its client and
+//! exposes no public injection seam. The e2e binary therefore runs these
+//! scenarios in a child process whose `DOCKER_HOST` is supplied with
+//! `Command::env`; this module never mutates the process environment.
 
-use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::io::Write as _;
+use std::sync::Arc;
 
 use bollard::API_DEFAULT_VERSION;
 use bollard::Docker;
+use mockable::{DefaultEnv, Env};
 use testcontainers::core::WaitFor;
 use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 use tokio::runtime::Runtime;
 
 use super::state::{SandboxBundle, StepResult};
+use crate::docker_socket::select_docker_host;
 
 const ASKPASS_PATH: &str = "/usr/local/bin/git-askpass";
 const WORKSPACE_PATH: &str = "/work";
@@ -34,89 +42,108 @@ const CONNECTION_TIMEOUT_SECS: u64 = 30;
 /// `shellcheck` and edited as ordinary shell.
 const SETUP_SCRIPT: &str = include_str!("../fixtures/e2e_sandbox_setup.sh");
 
-/// Selected container socket used by both testcontainers and the Bollard
-/// client created for the scenario.
-struct DockerHostSocket {
-    /// Endpoint in `unix:///path` form (or other Docker host URL).
-    endpoint: String,
-}
-
-/// Pick a usable Docker-compatible socket, preferring an existing `DOCKER_HOST`
-/// or system socket and falling back to the rootless Podman socket under
-/// `$XDG_RUNTIME_DIR`. The result is cached for the lifetime of the test
-/// binary so concurrent scenarios share one detection pass.
-fn resolve_docker_host_endpoint() -> StepResult<String> {
-    static CACHED: OnceLock<Result<String, String>> = OnceLock::new();
-    CACHED
-        .get_or_init(|| {
-            if let Ok(existing) = std::env::var("DOCKER_HOST")
-                && !existing.is_empty()
-            {
-                return Ok(existing);
-            }
-            detect_local_socket().ok_or_else(|| {
-                String::from(
-                    "no Docker- or Podman-compatible socket found; \
-                 set DOCKER_HOST to use the e2e tests",
-                )
-            })
-        })
-        .clone()
-}
-
-/// Ensure `DOCKER_HOST` reflects the resolved socket so `testcontainers` can
-/// pick it up at client construction time.
+/// Resolve the Docker-compatible endpoint from the injected environment.
 ///
-/// `testcontainers` 0.27 has no programmatic API for injecting a Docker host;
-/// it reads `DOCKER_HOST` (or `tc.host` from `~/.testcontainers.properties`)
-/// during client init. When the surrounding test environment has not already
-/// set `DOCKER_HOST` but a Podman or Docker socket is present, this helper
-/// mirrors the resolved endpoint into the process environment exactly once,
-/// gated through a dedicated `OnceLock<()>` so the one-shot unsafe write is
-/// serialized across concurrent test threads.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "testcontainers reads DOCKER_HOST at client construction and has no in-process alternative"
-)]
-fn ensure_docker_host() -> StepResult<DockerHostSocket> {
-    static ENV_INIT: OnceLock<()> = OnceLock::new();
-    let endpoint = resolve_docker_host_endpoint()?;
-    ENV_INIT.get_or_init(|| {
-        let already_set = std::env::var("DOCKER_HOST").is_ok_and(|existing| !existing.is_empty());
-        if !already_set {
-            // SAFETY: The surrounding `OnceLock::get_or_init` guarantees that
-            // this branch executes exactly once per process, serialized
-            // against concurrent test threads. The write is required because
-            // `testcontainers` reads `DOCKER_HOST` during client construction
-            // and exposes no in-process alternative.
-            unsafe {
-                std::env::set_var("DOCKER_HOST", &endpoint);
-            }
-        }
-    });
-    Ok(DockerHostSocket { endpoint })
+/// The selection policy is pure and receives explicit inputs; this function
+/// only reads them through the `mockable::Env` seam.
+///
+/// # Errors
+///
+/// Returns an actionable message when no configured host and no available
+/// socket can be found.
+pub fn resolve_docker_host_endpoint(environment: &dyn Env) -> StepResult<String> {
+    let configured_host = environment.string("DOCKER_HOST");
+    let runtime_dir = environment.string("XDG_RUNTIME_DIR");
+
+    select_docker_host(configured_host.as_deref(), runtime_dir.as_deref(), |path| {
+        path.exists()
+    })
 }
 
-fn detect_local_socket() -> Option<String> {
-    candidate_socket_paths()
-        .into_iter()
-        .find(|path| path.exists())
-        .map(|path| format!("unix://{}", path.display()))
+/// Marker set on the isolated child process that runs one scenario.
+const CHILD_MARKER: &str = "PODBOT_E2E_CHILD";
+
+/// Line emitted by a scenario's final step, proving it did not skip.
+pub const COMPLETION_MARKER: &str = "PODBOT_E2E_SCENARIO_COMPLETE";
+
+/// Whether this process is the isolated child started for the scenarios.
+#[must_use]
+pub fn is_isolated_child() -> bool {
+    DefaultEnv.string(CHILD_MARKER).is_some()
 }
 
-fn candidate_socket_paths() -> Vec<PathBuf> {
-    let mut paths = vec![PathBuf::from("/var/run/docker.sock")];
-    if let Ok(dir) = std::env::var("XDG_RUNTIME_DIR")
-        && !dir.is_empty()
-    {
-        paths.push(PathBuf::from(dir).join("podman/podman.sock"));
+/// Emit the completion marker consumed by the parent's child verification.
+///
+/// The marker proves the scenario reached its final step instead of skipping
+/// or being filtered out.
+///
+/// # Errors
+///
+/// Returns an error when writing to standard output fails.
+pub fn complete_scenario() -> StepResult<()> {
+    writeln!(std::io::stdout(), "{COMPLETION_MARKER}")
+        .map_err(|error| format!("cannot report e2e scenario completion: {error}"))
+}
+
+/// Run the selected scenario in a child process with `DOCKER_HOST`.
+///
+/// The endpoint is resolved through the injected reader and supplied with
+/// `Command::env`; the child inherits it before any thread starts. The parent
+/// verifies the exact selected test line, a clean one-test summary, and the
+/// completion marker, so a zero-test filter, a skipped child, or a failed
+/// child cannot masquerade as success.
+///
+/// # Errors
+///
+/// Returns an actionable message when the endpoint cannot be resolved, the
+/// child cannot start, or the child does not complete the selected scenario.
+pub fn run_scenario_in_child(selector: &str) -> StepResult<()> {
+    let endpoint = resolve_docker_host_endpoint(&DefaultEnv)?;
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("cannot locate the e2e test binary: {error}"))?;
+    let output = std::process::Command::new(executable)
+        .args(["--exact", selector, "--nocapture", "--test-threads=1"])
+        .env(CHILD_MARKER, "1")
+        .env("DOCKER_HOST", &endpoint)
+        .output()
+        .map_err(|error| format!("cannot run the e2e child: {error}"))?;
+
+    verify_child_run(
+        selector,
+        output.status.success(),
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    )
+}
+
+/// Require the child to have run the selected scenario to completion.
+fn verify_child_run(selector: &str, success: bool, stdout: &str, stderr: &str) -> StepResult<()> {
+    let selected_line = format!("test {selector} ...");
+    let ran_selected = stdout.lines().any(|line| line.starts_with(&selected_line));
+    let one_passed = stdout
+        .lines()
+        .any(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;"));
+    let completions = stdout.matches(COMPLETION_MARKER).count();
+
+    let exited = success && ran_selected;
+    let passed = exited && one_passed;
+    let complete = passed && completions == 1;
+
+    if complete {
+        return Ok(());
     }
-    paths
+
+    Err(format!(
+        "the e2e child did not complete {selector} \
+         (success={success}, ran_selected={ran_selected}, \
+         one_passed={one_passed}, completion_markers={completions}):\n\
+         stdout:\n{stdout}\nstderr:\n{stderr}"
+    ))
 }
 
 /// Build a Bollard client pointed at the same socket testcontainers uses.
-fn connect_bollard(socket: &DockerHostSocket) -> StepResult<Docker> {
-    if let Some(socket_path) = socket.endpoint.strip_prefix("unix://") {
+fn connect_bollard(endpoint: &str) -> StepResult<Docker> {
+    if let Some(socket_path) = endpoint.strip_prefix("unix://") {
         return Docker::connect_with_socket(
             socket_path,
             CONNECTION_TIMEOUT_SECS,
@@ -124,21 +151,20 @@ fn connect_bollard(socket: &DockerHostSocket) -> StepResult<Docker> {
         )
         .map_err(|err| format!("connect_with_socket failed: {err}"));
     }
-    Docker::connect_with_http(
-        &socket.endpoint,
-        CONNECTION_TIMEOUT_SECS,
-        API_DEFAULT_VERSION,
-    )
-    .map_err(|err| format!("connect_with_http failed: {err}"))
+    Docker::connect_with_http(endpoint, CONNECTION_TIMEOUT_SECS, API_DEFAULT_VERSION)
+        .map_err(|err| format!("connect_with_http failed: {err}"))
 }
 
 /// Start the sandbox container, populate the in-container git server, and
 /// return the lifecycle handles bundled together.
+///
+/// The child process runs this after the parent supplied `DOCKER_HOST` with
+/// `Command::env`; [`DefaultEnv`] is the composition-root reader.
 pub fn launch_sandbox_bundle() -> StepResult<SandboxBundle> {
-    let socket = ensure_docker_host()?;
+    let endpoint = resolve_docker_host_endpoint(&DefaultEnv)?;
     let runtime =
         Arc::new(Runtime::new().map_err(|err| format!("failed to create tokio runtime: {err}"))?);
-    let docker = Arc::new(connect_bollard(&socket)?);
+    let docker = Arc::new(connect_bollard(&endpoint)?);
 
     let container = runtime
         .block_on(async { start_sandbox_container().await })
@@ -173,4 +199,136 @@ pub const fn askpass_path() -> &'static str {
 #[must_use]
 pub const fn workspace_path() -> &'static str {
     WORKSPACE_PATH
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for the child-run verification boundary.
+
+    use proptest::prelude::*;
+    use rstest::rstest;
+
+    use super::*;
+
+    const SELECTED: &str = "repository_clone_succeeds_against_a_real_container";
+
+    fn report(completions: usize, body: &str) -> String {
+        let marker = format!("{COMPLETION_MARKER}\n");
+        format!("{}{body}\n", marker.repeat(completions))
+    }
+
+    #[rstest]
+    #[case::completed(
+        true,
+        concat!(
+            "test repository_clone_succeeds_against_a_real_container ... ok\n",
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ",
+            "10 filtered out; finished in 22.0s",
+        ),
+        1,
+        true
+    )]
+    #[case::two_markers(
+        true,
+        concat!(
+            "test repository_clone_succeeds_against_a_real_container ... ok\n",
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ",
+            "10 filtered out; finished in 22.0s",
+        ),
+        2,
+        false
+    )]
+    #[case::missing_marker(
+        true,
+        concat!(
+            "test repository_clone_succeeds_against_a_real_container ... ok\n",
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ",
+            "10 filtered out; finished in 22.0s",
+        ),
+        0,
+        false
+    )]
+    #[case::zero_selected(
+        true,
+        concat!(
+            "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; ",
+            "11 filtered out; finished in 0.0s",
+        ),
+        0,
+        false
+    )]
+    #[case::skipped_child(
+        true,
+        concat!(
+            "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; ",
+            "10 filtered out; finished in 0.0s",
+        ),
+        0,
+        false
+    )]
+    #[case::failing_child(
+        false,
+        concat!(
+            "test repository_clone_succeeds_against_a_real_container ... FAILED\n",
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; ",
+            "10 filtered out; finished in 12.0s",
+        ),
+        0,
+        false
+    )]
+    #[case::wrong_scenario(
+        true,
+        concat!(
+            "test clone_exec_failure_is_reported_against_a_real_container ... ok\n",
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ",
+            "10 filtered out; finished in 11.0s",
+        ),
+        1,
+        false
+    )]
+    fn verification_accepts_only_the_selected_completed_child(
+        #[case] success: bool,
+        #[case] body: &str,
+        #[case] completions: usize,
+        #[case] expected_ok: bool,
+    ) {
+        let stdout = report(completions, body);
+
+        let result = verify_child_run(SELECTED, success, &stdout, "");
+
+        assert_eq!(result.is_ok(), expected_ok, "{result:?}");
+    }
+
+    proptest! {
+        #[test]
+        fn verification_accepts_exactly_one_completion_marker(
+            success in any::<bool>(),
+            selected_line in any::<bool>(),
+            one_test_summary in any::<bool>(),
+            completions in 0usize..=4,
+        ) {
+            let test_line = if selected_line {
+                "test repository_clone_succeeds_against_a_real_container ... ok\n"
+            } else {
+                "test clone_exec_failure_is_reported_against_a_real_container ... ok\n"
+            };
+            let summary = if one_test_summary {
+                "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out"
+            } else {
+                "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out"
+            };
+            let stdout = report(completions, &format!("{test_line}{summary}"));
+
+            let output_clean = success && selected_line;
+            let passed_once = one_test_summary && completions == 1;
+            let expected = output_clean && passed_once;
+
+            prop_assert_eq!(
+                verify_child_run(SELECTED, success, &stdout, "").is_ok(),
+                expected,
+                "stdout: {}",
+                stdout
+            );
+        }
+    }
 }
