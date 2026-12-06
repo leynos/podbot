@@ -3,7 +3,9 @@
 //! Unit tests always receive `tokio::io::empty()` so they never consume the
 //! runner's stdin. In non-test builds, integration tests can force the same
 //! empty reader by setting `PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS=1`;
-//! otherwise Podbot forwards the real host stdin.
+//! otherwise Podbot forwards the real host stdin. The override is resolved
+//! once when the engine entry point builds its session options, so the helpers
+//! here only consume the explicit policy and never read the environment.
 
 use std::pin::Pin;
 
@@ -15,28 +17,13 @@ use tokio::io::AsyncRead;
 /// environment; other or absent values leave forwarding enabled.
 const DISABLE_STDIN_FORWARDING_ENV: &str = "PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS";
 
-/// Returns `false` in test builds; stdin forwarding is always treated as
-/// enabled at this layer so that `default_host_stdin()` returns the
-/// appropriate empty reader via its own `#[cfg(test)]` variant.
-#[cfg(test)]
-pub(super) const fn stdin_forwarding_disabled_for_tests() -> bool {
-    false
-}
-
-/// Returns `true` when the `PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS`
-/// environment variable is set to `"1"`, allowing integration tests to
-/// suppress real stdin forwarding without a rebuild.
-#[cfg(not(test))]
-pub(super) fn stdin_forwarding_disabled_for_tests() -> bool {
-    stdin_forwarding_disabled_with_env(&mockable::DefaultEnv)
-}
-
 /// Query the existing environment reader without broadening the override syntax.
 ///
 /// For example, a reader returning `Ok(String::from("1"))` disables forwarding;
-/// missing or non-Unicode values leave it enabled. Only the host-stdio boundary
-/// and its deterministic regressions use this uncached query.
-fn stdin_forwarding_disabled_with_env<E: mockable::Env>(env: &E) -> bool {
+/// missing or non-Unicode values leave it enabled. Only the composition-time
+/// session-option resolution and its deterministic regressions use this
+/// uncached query.
+pub(super) fn stdin_forwarding_disabled_with_env<E: mockable::Env>(env: &E) -> bool {
     env.raw(DISABLE_STDIN_FORWARDING_ENV)
         .is_ok_and(|value| value == "1")
 }
@@ -49,15 +36,12 @@ pub(super) fn default_host_stdin() -> Pin<Box<dyn AsyncRead + Send>> {
     Box::pin(tokio::io::empty())
 }
 
-/// Returns host stdin unless stdin forwarding is explicitly disabled.
+/// Returns the process's real host stdin.
 ///
-/// When `PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS=1` is set, returns
-/// `tokio::io::empty()` instead of the real `tokio::io::stdin()`.
+/// Callers select an empty reader from their session options before reaching
+/// this helper, so no environment read happens here.
 #[cfg(not(test))]
 pub(super) fn default_host_stdin() -> Pin<Box<dyn AsyncRead + Send>> {
-    if stdin_forwarding_disabled_for_tests() {
-        return Box::pin(tokio::io::empty());
-    }
     Box::pin(tokio::io::stdin())
 }
 

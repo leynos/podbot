@@ -205,8 +205,9 @@ project:
   generated with cargo doc.
 - Prefer immutable data and avoid unnecessary `mut` bindings.
 - Use explicit version ranges in `Cargo.toml` and keep dependencies up-to-date.
-- Avoid `unsafe` code unless absolutely necessary, and document any usage
-  clearly with a "SAFETY" comment.
+- `unsafe` code is forbidden by the package lint table
+  (`unsafe_code = "forbid"`). Do not add it; if a case genuinely requires it,
+  change the package policy in `Cargo.toml` with a documented reason first.
 - Place function attributes **after** doc comments.
 - Do not use `return` in single-line functions.
 - Use predicate functions for conditional criteria with more than two branches.
@@ -253,9 +254,12 @@ project:
 - Prefer `mockall` for ad hoc mocks/stubs.
 - For testing of functionality depending upon environment variables, dependency
   injection and the `mockable` crate are the preferred option.
-- If mockable cannot be used, env mutations in tests MUST be wrapped in shared
-  guards and mutexes placed in a shared `test_utils` or `test_helpers` crate.
-  Direct environment mutation is FORBIDDEN in tests.
+- Direct environment reads and mutations are FORBIDDEN in tests: Clippy denies
+  `std::env::{var, var_os, vars, vars_os, set_var, remove_var, set_current_dir}`
+  and `temp_env`'s entry points. Isolate unavoidable access in a subprocess
+  (`Command::env`, `Command::current_dir`), and give a site that cannot yet
+  migrate a tightly scoped, reasoned
+  `#[expect(clippy::disallowed_methods, reason = "...")]`.
 
 ### Dependency management
 

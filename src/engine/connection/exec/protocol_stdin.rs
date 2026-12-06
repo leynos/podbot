@@ -16,7 +16,6 @@ use tokio::time::timeout;
 
 use super::super::acp_helpers;
 use super::super::acp_runtime::WriteCmd;
-use super::super::host_io::stdin_forwarding_disabled_for_tests;
 use super::super::runtime_helpers::exec_failed;
 use super::{ProtocolSessionOptions, STDIN_BUFFER_CAPACITY};
 use crate::error::PodbotError;
@@ -115,7 +114,7 @@ pub(super) async fn settle_stdin_forwarding_task(
         // cleanly before shutdown, so protocol mode must surface that failure
         // instead of reporting success with potentially truncated input.
         abort_stdin_forwarding_task(stdin_task);
-        if options.disable_stdin_forwarding || stdin_forwarding_disabled_for_tests() {
+        if options.disable_stdin_forwarding {
             return Ok(());
         }
         return Err(exec_failed(
