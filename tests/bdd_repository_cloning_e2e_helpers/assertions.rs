@@ -6,6 +6,7 @@ use podbot::error::{ContainerError, PodbotError};
 use rstest_bdd_macros::then;
 use testcontainers::core::ExecCommand;
 
+use super::container::complete_scenario;
 use super::state::{RepositoryCloningE2eState, SandboxBundle, StepResult};
 
 #[then("repository cloning succeeds")]
@@ -171,4 +172,12 @@ fn exec_capture_stdout(bundle: &SandboxBundle, cmd: Vec<String>) -> StepResult<S
 
 fn strip_quotes(value: &str) -> String {
     value.trim_matches('"').to_owned()
+}
+
+#[then("the isolated e2e child completed")]
+pub(crate) fn the_isolated_e2e_child_completed(
+    repository_cloning_e2e_state: &RepositoryCloningE2eState,
+) -> StepResult<()> {
+    let _ = repository_cloning_e2e_state;
+    complete_scenario()
 }

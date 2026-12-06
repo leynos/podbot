@@ -12,6 +12,7 @@
 //! scenarios in a child process whose `DOCKER_HOST` is supplied with
 //! `Command::env`; this module never mutates the process environment.
 
+use std::io::Write as _;
 use std::sync::Arc;
 
 use bollard::API_DEFAULT_VERSION;
@@ -62,43 +63,81 @@ pub fn resolve_docker_host_endpoint(environment: &dyn Env) -> StepResult<String>
 /// Marker set on the isolated child process that runs one scenario.
 const CHILD_MARKER: &str = "PODBOT_E2E_CHILD";
 
-/// Whether this process is the isolated child started for one scenario.
+/// Line emitted by a scenario's final step, proving it did not skip.
+pub const COMPLETION_MARKER: &str = "PODBOT_E2E_SCENARIO_COMPLETE";
+
+/// Whether this process is the isolated child started for the scenarios.
 #[must_use]
 pub fn is_isolated_child() -> bool {
     DefaultEnv.string(CHILD_MARKER).is_some()
 }
 
-/// Re-run the current libtest case in a child process with `DOCKER_HOST`.
+/// Emit the completion marker consumed by the parent's child verification.
 ///
-/// libtest names each test thread after its test, so the current thread name
-/// scopes the child to exactly this scenario. The endpoint is resolved through
-/// the injected reader and supplied with `Command::env`; the child inherits it
-/// before any thread starts.
+/// The marker proves the scenario reached its final step instead of skipping
+/// or being filtered out.
+///
+/// # Errors
+///
+/// Returns an error when writing to standard output fails.
+pub fn complete_scenario() -> StepResult<()> {
+    writeln!(std::io::stdout(), "{COMPLETION_MARKER}")
+        .map_err(|error| format!("cannot report e2e scenario completion: {error}"))
+}
+
+/// Run the selected scenario in a child process with `DOCKER_HOST`.
+///
+/// The endpoint is resolved through the injected reader and supplied with
+/// `Command::env`; the child inherits it before any thread starts. The parent
+/// verifies the exact selected test line, a clean one-test summary, and the
+/// completion marker, so a zero-test filter, a skipped child, or a failed
+/// child cannot masquerade as success.
 ///
 /// # Errors
 ///
 /// Returns an actionable message when the endpoint cannot be resolved, the
-/// child cannot start, or the child scenario fails.
-pub fn run_scenario_in_child() -> StepResult<()> {
+/// child cannot start, or the child does not complete the selected scenario.
+pub fn run_scenario_in_child(selector: &str) -> StepResult<()> {
     let endpoint = resolve_docker_host_endpoint(&DefaultEnv)?;
-    let test_name = std::thread::current()
-        .name()
-        .map(str::to_owned)
-        .ok_or_else(|| String::from("the e2e scenario must run on a named libtest thread"))?;
     let executable = std::env::current_exe()
         .map_err(|error| format!("cannot locate the e2e test binary: {error}"))?;
-    let status = std::process::Command::new(executable)
-        .args(["--exact", &test_name, "--nocapture", "--test-threads=1"])
+    let output = std::process::Command::new(executable)
+        .args(["--exact", selector, "--nocapture", "--test-threads=1"])
         .env(CHILD_MARKER, "1")
         .env("DOCKER_HOST", &endpoint)
-        .status()
+        .output()
         .map_err(|error| format!("cannot run the e2e child: {error}"))?;
 
-    if status.success() {
+    verify_child_run(
+        selector,
+        output.status.success(),
+        &String::from_utf8_lossy(&output.stdout),
+        &String::from_utf8_lossy(&output.stderr),
+    )
+}
+
+/// Require the child to have run the selected scenario to completion.
+fn verify_child_run(selector: &str, success: bool, stdout: &str, stderr: &str) -> StepResult<()> {
+    let selected_line = format!("test {selector} ...");
+    let ran_selected = stdout.lines().any(|line| line.starts_with(&selected_line));
+    let one_passed = stdout
+        .lines()
+        .any(|line| line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;"));
+    let completions = stdout.matches(COMPLETION_MARKER).count();
+
+    let exited = success && ran_selected;
+    let passed = exited && one_passed;
+    let complete = passed && completions == 1;
+
+    if complete {
         return Ok(());
     }
+
     Err(format!(
-        "the e2e child for {test_name} failed with {status}"
+        "the e2e child did not complete {selector} \
+         (success={success}, ran_selected={ran_selected}, \
+         one_passed={one_passed}, completion_markers={completions}):\n\
+         stdout:\n{stdout}\nstderr:\n{stderr}"
     ))
 }
 
@@ -160,4 +199,92 @@ pub const fn askpass_path() -> &'static str {
 #[must_use]
 pub const fn workspace_path() -> &'static str {
     WORKSPACE_PATH
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for the child-run verification boundary.
+
+    use rstest::rstest;
+
+    use super::*;
+
+    const SELECTED: &str = "repository_clone_succeeds_against_a_real_container";
+
+    fn report(completions: usize, body: &str) -> String {
+        let marker = format!("{COMPLETION_MARKER}\n");
+        format!("{}{body}\n", marker.repeat(completions))
+    }
+
+    #[rstest]
+    #[case::completed(
+        true,
+        concat!(
+            "test repository_clone_succeeds_against_a_real_container ... ok\n",
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ",
+            "10 filtered out; finished in 22.0s",
+        ),
+        1,
+        true
+    )]
+    #[case::missing_marker(
+        true,
+        concat!(
+            "test repository_clone_succeeds_against_a_real_container ... ok\n",
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ",
+            "10 filtered out; finished in 22.0s",
+        ),
+        0,
+        false
+    )]
+    #[case::zero_selected(
+        true,
+        concat!(
+            "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; ",
+            "11 filtered out; finished in 0.0s",
+        ),
+        0,
+        false
+    )]
+    #[case::skipped_child(
+        true,
+        concat!(
+            "test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; ",
+            "10 filtered out; finished in 0.0s",
+        ),
+        0,
+        false
+    )]
+    #[case::failing_child(
+        false,
+        concat!(
+            "test repository_clone_succeeds_against_a_real_container ... FAILED\n",
+            "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; ",
+            "10 filtered out; finished in 12.0s",
+        ),
+        0,
+        false
+    )]
+    #[case::wrong_scenario(
+        true,
+        concat!(
+            "test clone_exec_failure_is_reported_against_a_real_container ... ok\n",
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ",
+            "10 filtered out; finished in 11.0s",
+        ),
+        1,
+        false
+    )]
+    fn verification_accepts_only_the_selected_completed_child(
+        #[case] success: bool,
+        #[case] body: &str,
+        #[case] completions: usize,
+        #[case] expected_ok: bool,
+    ) {
+        let stdout = report(completions, body);
+
+        let result = verify_child_run(SELECTED, success, &stdout, "");
+
+        assert_eq!(result.is_ok(), expected_ok, "{result:?}");
+    }
 }

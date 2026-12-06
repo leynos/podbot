@@ -9,7 +9,30 @@ use rstest_bdd_macros::{given, when};
 use super::container::{
     askpass_path, is_isolated_child, launch_sandbox_bundle, run_scenario_in_child, workspace_path,
 };
-use super::state::{RepositoryCloningE2eState, SandboxBundle, StepResult};
+use super::state::{RepositoryCloningE2eState, SandboxBundle, ScenarioSelector, StepResult};
+
+fn set_child_selector(
+    repository_cloning_e2e_state: &RepositoryCloningE2eState,
+    selector: ScenarioSelector,
+) {
+    repository_cloning_e2e_state
+        .child_selector
+        .set(String::from(selector.test_name()));
+}
+
+#[given("the success scenario runs in an isolated child")]
+pub(crate) fn the_success_scenario_runs_in_an_isolated_child(
+    repository_cloning_e2e_state: &RepositoryCloningE2eState,
+) {
+    set_child_selector(repository_cloning_e2e_state, ScenarioSelector::CloneSuccess);
+}
+
+#[given("the failure scenario runs in an isolated child")]
+pub(crate) fn the_failure_scenario_runs_in_an_isolated_child(
+    repository_cloning_e2e_state: &RepositoryCloningE2eState,
+) {
+    set_child_selector(repository_cloning_e2e_state, ScenarioSelector::CloneFailure);
+}
 
 #[given("a sandbox container running with git installed")]
 pub(crate) fn a_sandbox_container_running_with_git_installed(
@@ -18,7 +41,11 @@ pub(crate) fn a_sandbox_container_running_with_git_installed(
     // Move the scenario into a child process whose environment already carries
     // DOCKER_HOST; the parent then skips rather than starting a container.
     if !is_isolated_child() {
-        run_scenario_in_child()?;
+        let selector = required_slot(
+            repository_cloning_e2e_state.child_selector.get(),
+            "child_selector",
+        )?;
+        run_scenario_in_child(&selector)?;
         rstest_bdd::skip!("the e2e scenario runs in an isolated child process");
     }
 

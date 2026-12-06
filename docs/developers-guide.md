@@ -550,9 +550,12 @@ UI verification harness runs trybuild in a child copy of the test binary
 started with `Command::env`, because trybuild reads the inherited environment.
 The sandbox end-to-end helpers no longer mutate the process environment:
 `testcontainers` still has no public client-injection seam, so each scenario
-re-runs its libtest case in a child process whose `DOCKER_HOST` is supplied with
-`Command::env`. The parent case then skips via the `@allow_skipped` feature
-tag, while the child runs the scenario with the inherited variable.
+re-runs its own libtest case in a child process whose `DOCKER_HOST` is supplied
+with `Command::env`. The feature's selector step names the libtest case, the
+parent skips via the `@allow_skipped` feature tag, and the child runs only that
+selected test with the inherited variable. The parent accepts the run only when
+the exact selected test line, a clean one-test summary, and the completion
+marker are present.
 
 For screen readers: The following class diagram summarizes the stable exec
 Application Programming Interface (API) request and outcome types, the cached
@@ -1653,7 +1656,10 @@ Required structure for testcontainers-backed BDD suites:
   `DOCKER_HOST` when it constructs its client and exposes no public injection
   seam, so the first scenario step re-executes the current libtest case with
   `Command::env` carrying the resolved endpoint and then skips the parent case
-  via the `@allow_skipped` tag. Never mutate the parent process environment,
+  via the `@allow_skipped` tag. The parent requires the exact selected test
+  line, a clean one-test libtest summary, and one completion marker emitted by
+  the final step, so a zero-test, wrong-scenario, skipped, or failed child
+  cannot masquerade as success. Never mutate the parent process environment,
   and do not describe a `OnceLock` as making such a write safe. Continuous
   integration runners with Docker pre-installed and developers with rootless
   Podman both pick the right socket without manual configuration.

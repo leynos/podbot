@@ -15,6 +15,26 @@ use tokio::runtime::Runtime;
 /// Step result type for the end-to-end repository-cloning scenarios.
 pub type StepResult<T> = Result<T, String>;
 
+/// Which container-backed scenario the isolated child must run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScenarioSelector {
+    /// The successful clone scenario.
+    CloneSuccess,
+    /// The clone-failure scenario.
+    CloneFailure,
+}
+
+impl ScenarioSelector {
+    /// The libtest name of the scenario's Rust test.
+    #[must_use]
+    pub const fn test_name(self) -> &'static str {
+        match self {
+            Self::CloneSuccess => "repository_clone_succeeds_against_a_real_container",
+            Self::CloneFailure => "clone_exec_failure_is_reported_against_a_real_container",
+        }
+    }
+}
+
 /// Owned bundle of the sandbox container, its accompanying tokio runtime, and
 /// the Bollard client pointed at the same socket.
 ///
@@ -52,6 +72,8 @@ impl Drop for SandboxBundle {
 /// Shared scenario state for the end-to-end repository-cloning BDD tests.
 #[derive(Default, ScenarioState)]
 pub struct RepositoryCloningE2eState {
+    /// Libtest name of the scenario that the isolated child must run.
+    pub(crate) child_selector: Slot<String>,
     /// Sandbox container guard kept alive for the duration of the scenario.
     pub(crate) bundle: Slot<Arc<SandboxBundle>>,
     /// `GIT_ASKPASS` helper path inside the container.
