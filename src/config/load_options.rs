@@ -31,12 +31,19 @@ pub struct ConfigOverrides {
 
 impl ConfigOverrides {
     /// Returns whether no overrides are present.
+    ///
+    /// The exhaustive destructure mirrors the conversion mapping, so adding a
+    /// field forces both places to be updated together.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.engine_socket.is_none()
-            && self.image.is_none()
-            && self.agent_kind.is_none()
-            && self.agent_mode.is_none()
+        let Self {
+            engine_socket,
+            image,
+            agent_kind,
+            agent_mode,
+        } = self;
+
+        engine_socket.is_none() && image.is_none() && agent_kind.is_none() && agent_mode.is_none()
     }
 }
 
@@ -44,8 +51,8 @@ impl ConfigOverrides {
 ///
 /// Only fields that carry a value are emitted: absent fields are omitted rather
 /// than represented as `null`, so they cannot mask values from lower-precedence
-/// layers. An empty override set converts to [`Value::Null`], which lets the
-/// loader skip pushing the layer entirely.
+/// layers. An override set that produces no mapped keys converts to
+/// [`Value::Null`], which lets the loader skip pushing the layer entirely.
 ///
 /// `agent` is emitted as a nested object containing whichever of `agent.kind`
 /// and `agent.mode` are set, and is omitted when neither is present. Values are
@@ -53,6 +60,8 @@ impl ConfigOverrides {
 ///
 /// The exhaustive destructure below means that adding a field to
 /// [`ConfigOverrides`] fails compilation until the new field is mapped here.
+/// Emptiness is derived from the assembled layer rather than from a separate
+/// field list, so the null guard cannot drift from the mapping.
 impl From<&ConfigOverrides> for Value {
     fn from(overrides: &ConfigOverrides) -> Self {
         let ConfigOverrides {
@@ -61,10 +70,6 @@ impl From<&ConfigOverrides> for Value {
             agent_kind,
             agent_mode,
         } = overrides;
-
-        if overrides.is_empty() {
-            return Self::Null;
-        }
 
         let mut layer = Map::new();
 
@@ -80,7 +85,11 @@ impl From<&ConfigOverrides> for Value {
             layer.insert("agent".to_owned(), Self::Object(agent));
         }
 
-        Self::Object(layer)
+        if layer.is_empty() {
+            Self::Null
+        } else {
+            Self::Object(layer)
+        }
     }
 }
 

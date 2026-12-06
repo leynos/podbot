@@ -648,7 +648,8 @@ delegates to it. Only fields that carry a value are emitted, `agent.kind` and
 `agent.mode` are nested under `agent`, and an empty override set becomes JSON
 `null`, which the loader skips. The conversion destructures `ConfigOverrides`
 exhaustively, so adding an override field requires a matching mapping before
-the crate compiles.
+the crate compiles. Emptiness is derived from the assembled layer, so the
+`null` guard cannot drift from the field mapping.
 
 When the `cli` feature is enabled, the CLI adapter uses
 `podbot::cli::Cli::config_load_options()` to convert parsed flags into the
