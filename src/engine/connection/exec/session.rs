@@ -191,35 +191,33 @@ mod tests {
     //! Unit tests for exec session capability policies.
 
     use mockable::MockEnv;
+    use rstest::rstest;
 
     use super::*;
 
-    #[test]
-    fn composition_reads_the_stdin_override_once_from_the_injected_environment() {
+    #[rstest]
+    #[case::override_set(Ok(String::from("1")), true)]
+    #[case::no_override(Err(std::env::VarError::NotPresent), false)]
+    fn composition_resolves_the_stdin_override(
+        #[case] value: Result<String, std::env::VarError>,
+        #[case] expected_disabled: bool,
+    ) {
         let mut env = MockEnv::new();
         env.expect_raw()
             .withf(|key| key == "PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS")
             .times(1)
-            .return_once(|_| Ok(String::from("1")));
+            .return_once(move |_| value);
 
         let opts = ExecSessionOptions::from_composition_with_env(&env);
 
-        assert!(opts.disable_host_stdin);
-        assert!(opts.disable_protocol_stdin_forwarding);
-    }
-
-    #[test]
-    fn composition_leaves_forwarding_enabled_without_the_override() {
-        let mut env = MockEnv::new();
-        env.expect_raw()
-            .withf(|key| key == "PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS")
-            .times(1)
-            .return_once(|_| Err(std::env::VarError::NotPresent));
-
-        let opts = ExecSessionOptions::from_composition_with_env(&env);
-
-        assert!(!opts.disable_host_stdin);
-        assert!(!opts.disable_protocol_stdin_forwarding);
+        assert_eq!(
+            opts.disable_host_stdin, expected_disabled,
+            "the attached host-stdin policy must follow the override"
+        );
+        assert_eq!(
+            opts.disable_protocol_stdin_forwarding, expected_disabled,
+            "the protocol host-stdin policy must follow the override"
+        );
     }
 
     #[test]
