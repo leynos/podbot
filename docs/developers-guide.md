@@ -995,6 +995,14 @@ still probes the filesystem and the process working directory, so the injected
 source is not a filesystem sandbox. Fixtures shared by the discovery
 integration tests live in `tests/load_config_discovery_helpers/`.
 
+New `ConfigOverrides` fields must be mapped in the
+`From<&ConfigOverrides> for serde_json::Value` implementation in
+`src/config/load_options.rs`. The conversion destructures the struct
+exhaustively, turning an unmapped field into a compile error rather than a
+silently dropped override. `ConfigOverrides::is_empty` destructures the same
+fields exhaustively, and the conversion derives its `null` result from the
+assembled layer, so the guard cannot diverge from the mapping.
+
 See [podbot-design.md, Configuration](podbot-design.md#configuration) for the
 design rationale.
 
