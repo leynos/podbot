@@ -538,9 +538,16 @@ forces the runner to serialize them; `clippy.toml` disallows `std::env::var`,
 `#[expect(clippy::disallowed_methods, reason = "...")]`. `mockable::Env` is
 the injected reader; a harness that legitimately needs the host's own
 variables, such as the sandbox end-to-end composition root, passes
-`DefaultEnv`. The two subprocess parent/child markers can only travel through
-`Command::env` because libtest rejects unknown arguments; the child checks its
+`DefaultEnv`. The subprocess parent/child markers can only travel through
+`Command::env` because libtest rejects unknown arguments; each child checks its
 marker through that same injected `DefaultEnv` reader.
+
+The one sanctioned `#[expect(clippy::disallowed_methods)]` site is
+`tests/test_utils/ui_verification/mod.rs::ambient_environment`. The UI route
+guard must reject unsupported profile backends across the complete inherited
+environment, including non-Unicode entries that `mockable::Env` cannot
+represent, so that boundary reads a lossless native `vars_os` snapshot
+directly. Do not reuse it as a general environment source.
 
 Mocked-daemon tests that must not read the harness's stdin call the hidden,
 `internal`-feature `EngineConnector::exec_without_host_stdin` (through
@@ -1497,6 +1504,15 @@ The project enforces clippy pedantic mode with additional denied lints:
 - `unwrap_used` — use `.ok_or_else()` or `?` instead
 - `indexing_slicing` — use `.get()` with bounds checks
 - `print_stdout` / `print_stderr` — use logging or dedicated output functions
+- `disallowed_methods` — ambient environment access is denied; the
+  `clippy.toml` `disallowed-methods` list names the sanctioned reader and
+  subprocess routes
+
+The package lint table sets `disallowed_methods = "deny"`, so the `clippy.toml`
+list applies to every target and feature. The Rust lint table sets
+`unsafe_code = "forbid"`: `unsafe` code is not permitted in this crate. A site
+that genuinely needs it must change the package policy in `Cargo.toml` with a
+documented reason, not add a local suppression.
 
 When a lint cannot be satisfied due to API constraints, use `#[expect]` (not
 `#[allow]`) with a clear reason. The GitHub error classifier instead borrows

@@ -205,6 +205,7 @@ pub const fn workspace_path() -> &'static str {
 mod tests {
     //! Unit tests for the child-run verification boundary.
 
+    use proptest::prelude::*;
     use rstest::rstest;
 
     use super::*;
@@ -226,6 +227,16 @@ mod tests {
         ),
         1,
         true
+    )]
+    #[case::two_markers(
+        true,
+        concat!(
+            "test repository_clone_succeeds_against_a_real_container ... ok\n",
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; ",
+            "10 filtered out; finished in 22.0s",
+        ),
+        2,
+        false
     )]
     #[case::missing_marker(
         true,
@@ -286,5 +297,38 @@ mod tests {
         let result = verify_child_run(SELECTED, success, &stdout, "");
 
         assert_eq!(result.is_ok(), expected_ok, "{result:?}");
+    }
+
+    proptest! {
+        #[test]
+        fn verification_accepts_exactly_one_completion_marker(
+            success in any::<bool>(),
+            selected_line in any::<bool>(),
+            one_test_summary in any::<bool>(),
+            completions in 0usize..=4,
+        ) {
+            let test_line = if selected_line {
+                "test repository_clone_succeeds_against_a_real_container ... ok\n"
+            } else {
+                "test clone_exec_failure_is_reported_against_a_real_container ... ok\n"
+            };
+            let summary = if one_test_summary {
+                "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out"
+            } else {
+                "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out"
+            };
+            let stdout = report(completions, &format!("{test_line}{summary}"));
+
+            let output_clean = success && selected_line;
+            let passed_once = one_test_summary && completions == 1;
+            let expected = output_clean && passed_once;
+
+            prop_assert_eq!(
+                verify_child_run(SELECTED, success, &stdout, "").is_ok(),
+                expected,
+                "stdout: {}",
+                stdout
+            );
+        }
     }
 }

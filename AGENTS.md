@@ -205,8 +205,9 @@ project:
   generated with cargo doc.
 - Prefer immutable data and avoid unnecessary `mut` bindings.
 - Use explicit version ranges in `Cargo.toml` and keep dependencies up-to-date.
-- Avoid `unsafe` code unless absolutely necessary, and document any usage
-  clearly with a "SAFETY" comment.
+- `unsafe` code is forbidden by the package lint table
+  (`unsafe_code = "forbid"`). Do not add it; if a case genuinely requires it,
+  change the package policy in `Cargo.toml` with a documented reason first.
 - Place function attributes **after** doc comments.
 - Do not use `return` in single-line functions.
 - Use predicate functions for conditional criteria with more than two branches.
