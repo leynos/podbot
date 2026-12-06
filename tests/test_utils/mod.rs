@@ -19,6 +19,9 @@ use rstest::rstest;
 /// order.
 mod exec_client_mock;
 
+/// Pure Docker-compatible socket selection shared with the container e2e suite.
+pub mod docker_socket;
+
 /// Execute an API `ExecRequest` against a mock engine client in integration tests.
 ///
 /// This keeps the engine-to-API translation in one place for integration tests

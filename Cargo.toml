@@ -140,6 +140,7 @@ result_large_err                    = "deny"
 
 [lints.rust]
 missing_docs                        = "deny"
+unsafe_code                         = "forbid"
 
 [[bin]]
 name = "podbot"

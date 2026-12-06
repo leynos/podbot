@@ -6,13 +6,22 @@ use podbot::api::{AskpassPath, BranchName, RepositoryRef, WorkspacePath};
 use podbot::engine::{RepositoryCloneRequest, clone_repository_into_workspace};
 use rstest_bdd_macros::{given, when};
 
-use super::container::{askpass_path, launch_sandbox_bundle, workspace_path};
+use super::container::{
+    askpass_path, is_isolated_child, launch_sandbox_bundle, run_scenario_in_child, workspace_path,
+};
 use super::state::{RepositoryCloningE2eState, SandboxBundle, StepResult};
 
 #[given("a sandbox container running with git installed")]
 pub(crate) fn a_sandbox_container_running_with_git_installed(
     repository_cloning_e2e_state: &RepositoryCloningE2eState,
 ) -> StepResult<()> {
+    // Move the scenario into a child process whose environment already carries
+    // DOCKER_HOST; the parent then skips rather than starting a container.
+    if !is_isolated_child() {
+        run_scenario_in_child()?;
+        rstest_bdd::skip!("the e2e scenario runs in an isolated child process");
+    }
+
     // Starting a container is expensive and not idempotent. Skip the work if
     // a previous invocation in the same scenario has already populated the
     // bundle slot.

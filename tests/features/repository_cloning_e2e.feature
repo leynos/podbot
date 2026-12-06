@@ -4,6 +4,7 @@ Feature: Repository cloning end-to-end
   container started by testcontainers, so the success path is exercised
   through the same Bollard exec seam used in production.
 
+  @allow_skipped
   Scenario: Repository clone succeeds against a real container
     Given a sandbox container running with git installed
     And a local bare repository leynos/podbot has branch main
@@ -15,6 +16,7 @@ Feature: Repository cloning end-to-end
     And the workspace at "/work" contains a git repository
     And the checked out branch in the workspace is "main"
 
+  @allow_skipped
   Scenario: Clone exec failure is reported against a real container
     Given a sandbox container running with git installed
     And the git askpass helper path is "/usr/local/bin/git-askpass"

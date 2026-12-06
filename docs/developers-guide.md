@@ -548,9 +548,11 @@ Mocked-daemon tests that must not read the harness's stdin call the hidden,
 private exec-session options. Configuration tests inject a `mockable::Env`. The
 UI verification harness runs trybuild in a child copy of the test binary
 started with `Command::env`, because trybuild reads the inherited environment.
-The one remaining sanctioned site is the one-shot `DOCKER_HOST` write in the
-sandbox end-to-end helpers, because `testcontainers` offers no in-process
-alternative.
+The sandbox end-to-end helpers no longer mutate the process environment:
+`testcontainers` still has no public client-injection seam, so each scenario
+re-runs its libtest case in a child process whose `DOCKER_HOST` is supplied with
+`Command::env`. The parent case then skips via the `@allow_skipped` feature
+tag, while the child runs the scenario with the inherited variable.
 
 For screen readers: The following class diagram summarizes the stable exec
 Application Programming Interface (API) request and outcome types, the cached
@@ -933,9 +935,9 @@ during incident analysis.
 Reusable integration-test support has explicit ownership boundaries:
 
 - `tests/test_utils/mod.rs` owns cross-crate integration utilities, including
-  environment guards, the `clean_env` fixture, and the API-to-engine exec
-  bridge. An integration-test crate opts in by declaring `mod test_utils;`;
-  production modules must not depend on this directory.
+  the API-to-engine exec bridge and the shared Docker socket-selection policy.
+  An integration-test crate opts in by declaring `mod test_utils;`; production
+  modules must not depend on this directory.
 - `tests/test_utils/exec_client_mock.rs` owns the exported
   `define_exec_client_mock!` macro. The macro is for behavioural test crates
   under `tests/` that need contract-level `ContainerExecClient` doubles. It
@@ -1642,16 +1644,19 @@ Required structure for testcontainers-backed BDD suites:
   `tests/bdd_repository_cloning_e2e_helpers/state.rs`). The bundle's `Drop`
   must call `runtime.block_on(container.rm())` so the `testcontainers`
   async-drop helper has a live reactor.
-- Resolve the container socket through `DOCKER_HOST`, then
-  `/var/run/docker.sock`, then `$XDG_RUNTIME_DIR/podman/podman.sock`, reading
-  each variable through the injected `mockable::Env` and supplying `DefaultEnv`
-  at the suite's composition root. Wrap the one unavoidable `DOCKER_HOST`
-  mutation in a `OnceLock` (or equivalent) and a reasoned
-  `#[expect(clippy::disallowed_methods, ...)]`, because `testcontainers` offers
-  no in-process alternative, so concurrent test threads cannot race on the
-  unsafe env write. Continuous integration runners with Docker pre-installed
-  and developers with rootless Podman both pick the right socket without manual
-  configuration.
+- Keep socket selection pure: pass the configured host, the runtime directory,
+  and socket availability into the resolver, reading the variables through the
+  injected `mockable::Env` and supplying `DefaultEnv` at the suite's
+  composition root. The canonical policy lives in
+  `tests/test_utils/docker_socket.rs`.
+- Run each scenario in an isolated child process. `testcontainers` reads
+  `DOCKER_HOST` when it constructs its client and exposes no public injection
+  seam, so the first scenario step re-executes the current libtest case with
+  `Command::env` carrying the resolved endpoint and then skips the parent case
+  via the `@allow_skipped` tag. Never mutate the parent process environment,
+  and do not describe a `OnceLock` as making such a write safe. Continuous
+  integration runners with Docker pre-installed and developers with rootless
+  Podman both pick the right socket without manual configuration.
 - Construct the Bollard `Docker` client against the same socket the fixture
   resolved, so production exec calls route through the live container.
 - Pin the image tag (do **not** rely on `latest`) and prefer a small image
