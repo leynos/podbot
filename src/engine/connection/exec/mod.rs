@@ -262,7 +262,7 @@ impl EngineConnector {
         client: &C,
         request: &ExecRequest,
     ) -> Result<ExecResult, PodbotError> {
-        Self::exec_async_with_options(client, request, ExecSessionOptions::new()).await
+        Self::exec_async_with_options(client, request, ExecSessionOptions::from_composition()).await
     }
 
     /// Execute a command in a running container with explicit session options.

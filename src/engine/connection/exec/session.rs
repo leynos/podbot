@@ -70,14 +70,47 @@ impl ExecSessionOptions {
         }
     }
 
+    /// Resolve session options at the engine composition boundary.
+    ///
+    /// The integration-test stdin override is resolved exactly once here, then
+    /// carried explicitly through attached and protocol sessions. Host-IO
+    /// helpers never read the ambient environment themselves.
+    #[cfg(not(test))]
+    #[must_use]
+    pub(super) fn from_composition() -> Self {
+        Self::from_composition_with_env(&mockable::DefaultEnv)
+    }
+
+    /// Resolve test-build session options, which ignore the ambient override.
+    ///
+    /// The test-only empty reader already protects unit tests, so a developer
+    /// shell variable cannot change their behaviour.
+    #[cfg(test)]
+    #[must_use]
+    pub(super) const fn from_composition() -> Self {
+        Self::new()
+    }
+
+    /// Resolve session options from an injected environment reader.
+    #[must_use]
+    fn from_composition_with_env<E: mockable::Env>(env: &E) -> Self {
+        let disabled = super::host_io::stdin_forwarding_disabled_with_env(env);
+        Self::new().with_host_stdin_policy(disabled)
+    }
+
+    /// Set the attached and protocol host-stdin policies together.
+    const fn with_host_stdin_policy(mut self, disabled: bool) -> Self {
+        self.disable_host_stdin = disabled;
+        self.disable_protocol_stdin_forwarding = disabled;
+        self
+    }
+
     /// Replace host stdin with an empty reader in attached and protocol
     /// sessions.
     #[cfg(any(test, feature = "internal"))]
     #[must_use]
-    pub const fn with_host_stdin_disabled(mut self, disable: bool) -> Self {
-        self.disable_host_stdin = disable;
-        self.disable_protocol_stdin_forwarding = disable;
-        self
+    pub const fn with_host_stdin_disabled(self, disable: bool) -> Self {
+        self.with_host_stdin_policy(disable)
     }
 
     /// Report whether attached sessions must not read the process's stdin.
@@ -157,7 +190,37 @@ impl CapabilityPolicy {
 mod tests {
     //! Unit tests for exec session capability policies.
 
+    use mockable::MockEnv;
+
     use super::*;
+
+    #[test]
+    fn composition_reads_the_stdin_override_once_from_the_injected_environment() {
+        let mut env = MockEnv::new();
+        env.expect_raw()
+            .withf(|key| key == "PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS")
+            .times(1)
+            .return_once(|_| Ok(String::from("1")));
+
+        let opts = ExecSessionOptions::from_composition_with_env(&env);
+
+        assert!(opts.disable_host_stdin);
+        assert!(opts.disable_protocol_stdin_forwarding);
+    }
+
+    #[test]
+    fn composition_leaves_forwarding_enabled_without_the_override() {
+        let mut env = MockEnv::new();
+        env.expect_raw()
+            .withf(|key| key == "PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS")
+            .times(1)
+            .return_once(|_| Err(std::env::VarError::NotPresent));
+
+        let opts = ExecSessionOptions::from_composition_with_env(&env);
+
+        assert!(!opts.disable_host_stdin);
+        assert!(!opts.disable_protocol_stdin_forwarding);
+    }
 
     #[test]
     fn exec_session_options_default_enables_stdin_forwarding() {

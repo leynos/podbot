@@ -418,17 +418,19 @@ src/engine/connection/exec/
 |                        #   build_start_exec_options, validate_command,
 |                        #   validate_required_field, error mappers)
 +-- host_io.rs           # Host-stdio boundary helpers; default_host_stdin
-|                        #   returns tokio::io::stdin() in production,
-|                        #   tokio::io::empty() in tests, and an empty
-|                        #   reader in non-test builds when
-|                        #   PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS=1
+|                        #   returns tokio::io::stdin() in production and
+|                        #   tokio::io::empty() in tests. The
+|                        #   PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS
+|                        #   override is resolved once by session options
+|                        #   at the engine composition boundary
 +-- session.rs           # ExecSessionOptions struct and
 |                        #   protocol_session_options helper; controls
 |                        #   per-call session knobs (stdin forwarding
 |                        #   disable seam for tests via
 |                        #   with_protocol_stdin_forwarding_disabled(bool);
-|                        #   ACP enforcement policy selection via
-|                        #   with_capability_policy(CapabilityPolicy))
+|                        #   from_composition() resolves the integration
+|                        #   override once; ACP enforcement policy selection
+|                        #   via with_capability_policy(CapabilityPolicy))
 +-- runtime_helpers.rs   # Blocking runtime helpers for synchronous exec
 |                        #   wrappers; block_on_runtime detects nested
 |                        #   Tokio contexts and routes to block_in_place
@@ -497,20 +499,21 @@ terminal framing.
   `with_protocol_stdin_forwarding_disabled(bool)`. Lives in
   `src/engine/connection/exec/session.rs`.
 
-The private `host_io::stdin_forwarding_disabled_with_env` query reads
+The `host_io::stdin_forwarding_disabled_with_env` query reads
 `PODBOT_DISABLE_STDIN_FORWARDING_FOR_TESTS` through the existing
-`mockable::Env` dependency. The zero-argument production wrapper supplies
-`DefaultEnv`; only the exact ASCII value `1` disables forwarding. An absent
-key, a non-Unicode value, or any other value keeps forwarding enabled. The
-query runs at each existing decision point: attached-reader selection,
-protocol-reader selection, and protocol settle-timeout handling. Keep these
-reads per-call rather than caching the result. Unit-test builds retain the
-constant-false wrapper and empty default reader.
+`mockable::Env` dependency. `ExecSessionOptions::from_composition` supplies
+`DefaultEnv` once, when `EngineConnector::exec_async` builds its session
+options, and carries the resulting boolean through the attached and protocol
+options; the host-IO helpers and the protocol settle path consume only that
+explicit policy and never read the environment. Only the exact ASCII value `1`
+disables forwarding; an absent key, a non-Unicode value, or any other value
+keeps it enabled. Unit-test builds resolve no override and retain the empty
+default reader.
 
-This environment seam belongs only at the host-stdio boundary. Reuse the
-existing `Env` dependency there; do not introduce a generic engine-wide
-environment adapter or add callers without review. Lossless native `OsString`
-adapters remain a separate
+This environment seam belongs only at the engine composition boundary that
+resolves the session options. Reuse the existing `Env` dependency there; do not
+introduce a generic engine-wide environment adapter or add callers without
+review. Lossless native `OsString` adapters remain a separate
 [Concordat #157](https://github.com/leynos/concordat/issues/157) concern; this
 seam does not waive that requirement.
 
