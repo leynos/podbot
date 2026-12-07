@@ -6,6 +6,7 @@
 //! going through command-line parsing.
 
 use camino::Utf8PathBuf;
+use ortho_config::serde_json::{Map, Value};
 
 use crate::config::{AgentKind, AgentMode, CommandIntent};
 
@@ -30,13 +31,107 @@ pub struct ConfigOverrides {
 
 impl ConfigOverrides {
     /// Returns whether no overrides are present.
+    ///
+    /// The exhaustive destructure mirrors the conversion mapping, so adding a
+    /// field forces both places to be updated together.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.engine_socket.is_none()
-            && self.image.is_none()
-            && self.agent_kind.is_none()
-            && self.agent_mode.is_none()
+        let Self {
+            engine_socket,
+            image,
+            agent_kind,
+            agent_mode,
+        } = self;
+
+        engine_socket.is_none() && image.is_none() && agent_kind.is_none() && agent_mode.is_none()
     }
+}
+
+/// Converts borrowed host overrides into a sparse JSON configuration layer.
+///
+/// Only fields that carry a value are emitted: absent fields are omitted rather
+/// than represented as `null`, so they cannot mask values from lower-precedence
+/// layers. An override set that produces no mapped keys converts to
+/// [`Value::Null`], which lets the loader skip pushing the layer entirely.
+///
+/// `agent` is emitted as a nested object containing whichever of `agent.kind`
+/// and `agent.mode` are set, and is omitted when neither is present. Values are
+/// copied verbatim, including whitespace.
+///
+/// The exhaustive destructure below means that adding a field to
+/// [`ConfigOverrides`] fails compilation until the new field is mapped here.
+/// Emptiness is derived from the assembled layer rather than from a separate
+/// field list, so the null guard cannot drift from the mapping.
+impl From<&ConfigOverrides> for Value {
+    fn from(overrides: &ConfigOverrides) -> Self {
+        let ConfigOverrides {
+            engine_socket,
+            image,
+            agent_kind,
+            agent_mode,
+        } = overrides;
+
+        let mut layer = Map::new();
+
+        if let Some(socket) = engine_socket {
+            layer.insert("engine_socket".to_owned(), Self::String(socket.clone()));
+        }
+
+        if let Some(image_value) = image {
+            layer.insert("image".to_owned(), Self::String(image_value.clone()));
+        }
+
+        if let Some(agent) = agent_override_layer(*agent_kind, *agent_mode) {
+            layer.insert("agent".to_owned(), Self::Object(agent));
+        }
+
+        if layer.is_empty() {
+            Self::Null
+        } else {
+            Self::Object(layer)
+        }
+    }
+}
+
+/// Converts owned host overrides into a sparse JSON configuration layer.
+///
+/// This delegates to the borrowed implementation so both forms share one field
+/// mapping and one set of sparse-output semantics.
+impl From<ConfigOverrides> for Value {
+    fn from(overrides: ConfigOverrides) -> Self {
+        Self::from(&overrides)
+    }
+}
+
+/// Builds the nested `agent` override object when any agent field is set.
+///
+/// Returns `None` for an empty agent override so the caller can omit the
+/// `agent` key entirely.
+fn agent_override_layer(
+    kind: Option<AgentKind>,
+    mode: Option<AgentMode>,
+) -> Option<Map<String, Value>> {
+    if kind.is_none() && mode.is_none() {
+        return None;
+    }
+
+    let mut agent = Map::new();
+
+    if let Some(kind_value) = kind {
+        agent.insert(
+            "kind".to_owned(),
+            Value::String(kind_value.as_token().to_owned()),
+        );
+    }
+
+    if let Some(mode_value) = mode {
+        agent.insert(
+            "mode".to_owned(),
+            Value::String(mode_value.as_token().to_owned()),
+        );
+    }
+
+    Some(agent)
 }
 
 /// Options controlling how podbot loads configuration.

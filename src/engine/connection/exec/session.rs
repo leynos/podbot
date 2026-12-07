@@ -107,7 +107,7 @@ impl ExecSessionOptions {
 
     /// Replace host stdin with an empty reader in attached and protocol
     /// sessions.
-    #[cfg(any(test, feature = "internal"))]
+    #[cfg(feature = "internal")]
     #[must_use]
     pub const fn with_host_stdin_disabled(self, disable: bool) -> Self {
         self.with_host_stdin_policy(disable)

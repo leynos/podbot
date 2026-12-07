@@ -30,8 +30,37 @@ fn agent_mode_serializes_to_lowercase(#[case] mode: AgentMode, #[case] expected:
 }
 
 #[rstest]
+#[case(AgentKind::Claude, "claude")]
+#[case(AgentKind::Codex, "codex")]
+#[case(AgentKind::Custom, "custom")]
+fn agent_kind_as_token_matches_serde(#[case] kind: AgentKind, #[case] expected: &str) {
+    assert_eq!(kind.as_token(), expected);
+    let serialized = serde_json::to_value(kind).expect("serialization should succeed");
+    assert_eq!(serialized, serde_json::Value::String(expected.to_owned()));
+
+    let deserialized: AgentKind =
+        serde_json::from_value(serialized).expect("deserialization should succeed");
+    assert_eq!(deserialized, kind);
+}
+
+#[rstest]
+#[case(AgentMode::Podbot, "podbot")]
+#[case(AgentMode::CodexAppServer, "codex_app_server")]
+#[case(AgentMode::Acp, "acp")]
+fn agent_mode_as_token_matches_serde(#[case] mode: AgentMode, #[case] expected: &str) {
+    assert_eq!(mode.as_token(), expected);
+    let serialized = serde_json::to_value(mode).expect("serialization should succeed");
+    assert_eq!(serialized, serde_json::Value::String(expected.to_owned()));
+
+    let deserialized: AgentMode =
+        serde_json::from_value(serialized).expect("deserialization should succeed");
+    assert_eq!(deserialized, mode);
+}
+
+#[rstest]
 #[case("\"claude\"", AgentKind::Claude)]
 #[case("\"codex\"", AgentKind::Codex)]
+#[case("\"custom\"", AgentKind::Custom)]
 fn agent_kind_deserializes_from_lowercase(#[case] input: &str, #[case] expected: AgentKind) {
     let kind: AgentKind = serde_json::from_str(input).expect("deserialization should succeed");
     assert_eq!(kind, expected);
@@ -39,6 +68,8 @@ fn agent_kind_deserializes_from_lowercase(#[case] input: &str, #[case] expected:
 
 #[rstest]
 #[case("\"podbot\"", AgentMode::Podbot)]
+#[case("\"codex_app_server\"", AgentMode::CodexAppServer)]
+#[case("\"acp\"", AgentMode::Acp)]
 fn agent_mode_deserializes_from_lowercase(#[case] input: &str, #[case] expected: AgentMode) {
     let mode: AgentMode = serde_json::from_str(input).expect("deserialization should succeed");
     assert_eq!(mode, expected);

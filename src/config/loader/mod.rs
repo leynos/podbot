@@ -58,7 +58,7 @@ use ortho_config::serde_json;
 use ortho_config::{MergeComposer, SharedEnvSource, toml};
 
 use crate::config::env_vars::collect_env_vars;
-use crate::config::{AppConfig, ConfigLoadOptions, ConfigOverrides};
+use crate::config::{AppConfig, ConfigLoadOptions};
 use crate::error::{ConfigError, Result};
 
 mod discovery;
@@ -185,7 +185,7 @@ fn load_config_with_discovery_source<E: mockable::Env>(
     }
 
     // Layer 4: host overrides.
-    let overrides = build_overrides(&options.overrides)?;
+    let overrides = serde_json::Value::from(&options.overrides);
     if !overrides.is_null() {
         composer.push_cli(overrides);
     }
@@ -275,64 +275,4 @@ fn discover_config_path(enabled: bool, env_source: Option<SharedEnvSource>) -> O
         .into_iter()
         .filter(|path| path.exists())
         .find_map(|path| Utf8PathBuf::try_from(path).ok())
-}
-
-/// Build a JSON value containing host overrides.
-fn build_overrides(overrides: &ConfigOverrides) -> Result<serde_json::Value> {
-    if overrides.is_empty() {
-        return Ok(serde_json::Value::Null);
-    }
-
-    let mut json_overrides = serde_json::Map::new();
-
-    if let Some(ref socket) = overrides.engine_socket {
-        json_overrides.insert(
-            "engine_socket".to_owned(),
-            serde_json::Value::String(socket.clone()),
-        );
-    }
-
-    if let Some(ref image) = overrides.image {
-        json_overrides.insert("image".to_owned(), serde_json::Value::String(image.clone()));
-    }
-
-    if let Some(agent) = build_agent_overrides(overrides)? {
-        json_overrides.insert("agent".to_owned(), serde_json::Value::Object(agent));
-    }
-
-    Ok(serde_json::Value::Object(json_overrides))
-}
-
-/// Build the nested agent override object, if any agent override is set.
-fn build_agent_overrides(
-    overrides: &ConfigOverrides,
-) -> Result<Option<serde_json::Map<String, serde_json::Value>>> {
-    if overrides.agent_kind.is_none() && overrides.agent_mode.is_none() {
-        return Ok(None);
-    }
-
-    let mut agent = serde_json::Map::new();
-
-    if let Some(kind) = overrides.agent_kind {
-        agent.insert("kind".to_owned(), serialize_agent_override("kind", kind)?);
-    }
-
-    if let Some(mode) = overrides.agent_mode {
-        agent.insert("mode".to_owned(), serialize_agent_override("mode", mode)?);
-    }
-
-    Ok(Some(agent))
-}
-
-/// Serialize a single agent override field, labelling failures by field name.
-fn serialize_agent_override<T: serde::Serialize>(
-    field: &str,
-    value: T,
-) -> Result<serde_json::Value> {
-    serde_json::to_value(value).map_err(|error| {
-        ConfigError::ParseError {
-            message: format!("failed to serialize agent {field} override: {error}"),
-        }
-        .into()
-    })
 }
