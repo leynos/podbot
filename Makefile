@@ -83,10 +83,13 @@ TYPOS_CONFIG_BUILDER_VERSION ?= v0.1.3
 TYPOS_CONFIG_BUILDER = $(UV_ENV) $(UV) tool run --python 3.14 --from \
 	"git+https://github.com/leynos/typos-config-builder.git@$(TYPOS_CONFIG_BUILDER_VERSION)" \
 	typos-config-builder
+# Worker count for the workflow contract suites' pytest-xdist `-n`.
+PYTEST_XDIST_WORKERS ?= auto
 WORKFLOW_CONTRACTS_DIR := tests/workflow_contracts
 WORKFLOW_CONTRACTS_PYTEST = $(UV_ENV) $(UV) run --no-project --python 3.14 \
 	--with pytest==9.0.2 --with pyyaml==$(PYYAML_VERSION) \
-	--with hypothesis==$(HYPOTHESIS_VERSION) python -m pytest
+	--with hypothesis==$(HYPOTHESIS_VERSION) --with pytest-xdist==3.8.0 \
+	python -m pytest -n $(PYTEST_XDIST_WORKERS) --dist loadfile
 WORKFLOW_PY_SRCS := \
 	scripts/workflow_contracts.py scripts/workflow_commands.py \
 	scripts/workflow_condition.py scripts/workflow_coverage.py scripts/workflow_placement.py \
@@ -150,7 +153,8 @@ WORKFLOW_PY_TESTS := $(filter scripts/tests/test_%,$(WORKFLOW_PY_SRCS))
 WORKFLOW_PY_DOCTESTS := $(filter-out $(WORKFLOW_PY_TESTS) scripts/tests/conftest.py,$(WORKFLOW_PY_SRCS))
 WORKFLOW_PYTEST = $(UV_ENV) $(UV) run --no-project --python 3.14 \
 	--with pytest==9.0.2 --with pyyaml==$(PYYAML_VERSION) \
-	--with hypothesis==$(HYPOTHESIS_VERSION) python -m pytest
+	--with hypothesis==$(HYPOTHESIS_VERSION) --with pytest-xdist==3.8.0 \
+	python -m pytest -n $(PYTEST_XDIST_WORKERS) --dist loadfile
 
 build: target/debug/$(TARGET) ## Build debug binary
 release: target/release/$(TARGET) ## Build release binary
