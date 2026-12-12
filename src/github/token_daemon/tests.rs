@@ -119,7 +119,6 @@ fn daemon_retries_transient_failures(daemon: DaemonHarness) {
     } = daemon;
     let shutdown = DaemonShutdown::new();
     let mut signal = shutdown.subscribe();
-    let shutdown_for_success = shutdown.clone();
     let mut client = MockTokenClient::new();
 
     client
@@ -135,13 +134,7 @@ fn daemon_retries_transient_failures(daemon: DaemonHarness) {
     client
         .expect_acquire_installation_token()
         .times(1)
-        .returning(move |_, _| {
-            let success_shutdown = shutdown_for_success.clone();
-            Box::pin(async move {
-                success_shutdown.shutdown();
-                Ok(token())
-            })
-        });
+        .returning(|_, _| Box::pin(async { Ok(token()) }));
 
     let store_for_task = store.clone();
     runtime.block_on(async move {
@@ -155,6 +148,11 @@ fn daemon_retries_transient_failures(daemon: DaemonHarness) {
             };
             run_daemon(&context, &mut signal).await
         });
+
+        // Let the backoff elapse so the second acquisition runs and writes
+        // the token, then stop the daemon before its refresh deadline.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        shutdown.shutdown();
 
         handle
             .await
