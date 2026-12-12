@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use camino::Utf8PathBuf;
-use rstest::rstest;
+use mockall::mock;
+use rstest::{fixture, rstest};
+use tempfile::TempDir;
 
 use super::*;
 use crate::config::{GitHubConfig, SandboxConfig};
@@ -116,5 +118,164 @@ fn daemon_failure_is_preserved_when_cleanup_also_fails() {
             Err(PodbotError::GitHub(GitHubError::DaemonFailed { .. }))
         ),
         "daemon failure should take precedence, got {result:?}"
+    );
+}
+
+mock! {
+    LifecycleClient {}
+    impl crate::engine::ContainerLifecycleClient for LifecycleClient {
+        fn start_container(&self, container_id: &str) -> crate::engine::StartContainerFuture<'_>;
+        fn stop_container(
+            &self,
+            container_id: &str,
+            grace_seconds: i32,
+        ) -> crate::engine::StopContainerFuture<'_>;
+        fn remove_container(
+            &self,
+            container_id: &str,
+            force: bool,
+        ) -> crate::engine::RemoveContainerFuture<'_>;
+        fn inspect_container(
+            &self,
+            container_id: &str,
+        ) -> crate::engine::InspectContainerFuture<'_>;
+        fn list_containers(
+            &self,
+            label_filter: &str,
+        ) -> crate::engine::ListContainersFuture<'_>;
+    }
+}
+
+#[fixture]
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime should build")
+}
+
+#[fixture]
+fn store() -> (TempDir, TokenStore) {
+    let runtime_dir = tempfile::tempdir().expect("temporary runtime directory should be created");
+    let path = camino::Utf8Path::from_path(runtime_dir.path()).expect("temp path should be UTF-8");
+    let store = TokenStore::new(path, "session-1").expect("token store should be created");
+    (runtime_dir, store)
+}
+
+fn server_error(status_code: u16) -> bollard::errors::Error {
+    bollard::errors::Error::DockerResponseServerError {
+        status_code,
+        message: String::from("engine rejected request"),
+    }
+}
+
+fn managed_labels() -> std::collections::HashMap<String, String> {
+    std::collections::HashMap::from([(
+        String::from(crate::engine::MANAGED_LABEL_KEY),
+        String::from(crate::engine::MANAGED_LABEL_VALUE),
+    )])
+}
+
+fn inspect_response(name: &str, managed: bool) -> bollard::models::ContainerInspectResponse {
+    bollard::models::ContainerInspectResponse {
+        id: Some(String::from("engine-id")),
+        name: Some(String::from(name)),
+        config: Some(bollard::models::ContainerConfig {
+            labels: managed.then(managed_labels),
+            ..bollard::models::ContainerConfig::default()
+        }),
+        ..bollard::models::ContainerInspectResponse::default()
+    }
+}
+
+#[rstest]
+fn session_key_prefers_the_container_name(runtime: tokio::runtime::Runtime) {
+    let mut client = MockLifecycleClient::new();
+    client
+        .expect_inspect_container()
+        .times(1)
+        .returning(|_| Box::pin(async { Ok(inspect_response("/podbot-session", true)) }));
+
+    let key = resolve_session_key(&client, runtime.handle(), "engine-id")
+        .expect("managed container should resolve");
+
+    assert_eq!(key, "podbot-session");
+}
+
+#[rstest]
+fn unmanaged_containers_are_refused(runtime: tokio::runtime::Runtime) {
+    let mut client = MockLifecycleClient::new();
+    client
+        .expect_inspect_container()
+        .returning(|_| Box::pin(async { Ok(inspect_response("/other", false)) }));
+
+    let result = resolve_session_key(&client, runtime.handle(), "engine-id");
+
+    assert!(
+        matches!(
+            result,
+            Err(PodbotError::Container(ContainerError::NotManaged { .. }))
+        ),
+        "expected NotManaged, got {result:?}"
+    );
+}
+
+#[rstest]
+fn cleanup_runs_when_the_container_is_gone(
+    runtime: tokio::runtime::Runtime,
+    store: (TempDir, TokenStore),
+) {
+    let (_runtime_dir, store) = store;
+    store.write_token("token").expect("token should be written");
+    let mut client = MockLifecycleClient::new();
+    client
+        .expect_inspect_container()
+        .returning(|_| Box::pin(async { Err(server_error(404)) }));
+
+    cleanup_if_session_ended(&client, runtime.handle(), "engine-id", &store)
+        .expect("cleanup should succeed");
+
+    assert!(!store.session_dir().exists(), "store should be removed");
+}
+
+#[rstest]
+fn cleanup_keeps_the_store_while_the_container_exists(
+    runtime: tokio::runtime::Runtime,
+    store: (TempDir, TokenStore),
+) {
+    let (_runtime_dir, store) = store;
+    store.write_token("token").expect("token should be written");
+    let mut client = MockLifecycleClient::new();
+    client
+        .expect_inspect_container()
+        .returning(|_| Box::pin(async { Ok(inspect_response("/podbot-session", true)) }));
+
+    cleanup_if_session_ended(&client, runtime.handle(), "engine-id", &store)
+        .expect("cleanup should succeed");
+
+    assert!(
+        store.token_path().exists(),
+        "a live session keeps its mounted token"
+    );
+}
+
+#[rstest]
+fn cleanup_is_skipped_when_the_container_cannot_be_checked(
+    runtime: tokio::runtime::Runtime,
+    store: (TempDir, TokenStore),
+) {
+    let (_runtime_dir, store) = store;
+    store.write_token("token").expect("token should be written");
+    let mut client = MockLifecycleClient::new();
+    client
+        .expect_inspect_container()
+        .returning(|_| Box::pin(async { Err(bollard::errors::Error::RequestTimeoutError) }));
+
+    cleanup_if_session_ended(&client, runtime.handle(), "engine-id", &store)
+        .expect("an unknown container state should not fail the daemon");
+
+    assert!(
+        store.token_path().exists(),
+        "the store should be left alone"
     );
 }

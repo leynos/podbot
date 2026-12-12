@@ -1,13 +1,19 @@
 //! Token-refresh daemon orchestration.
 //!
 //! Resolves GitHub App credentials, builds the Octocrab client, and runs the
-//! shared refresh loop against a host-side [`TokenStore`]. The store is
-//! removed on every exit path so a stopped sandbox leaves no token behind.
+//! shared refresh loop against a host-side [`TokenStore`]. The store key is
+//! the container name, the same key `run_agent` uses, so a daemon started
+//! against an engine identifier refreshes the file the sandbox has mounted.
+//!
+//! The store is removed only once its container has also gone. While the
+//! container exists, the session owns the mounted token file and removing the
+//! directory underneath it would break refresh.
 
 use mockable::DefaultClock;
 
 use crate::config::AppConfig;
-use crate::error::{ConfigError, PodbotError, Result as PodbotResult};
+use crate::engine::{ContainerLifecycleClient, EngineConnector, is_managed};
+use crate::error::{ConfigError, ContainerError, PodbotError, Result as PodbotResult};
 use crate::github::{
     DaemonShutdown, OctocrabAppClient, RefreshContext, TokenStore, build_app_client,
     load_private_key, run_daemon,
@@ -17,15 +23,17 @@ use super::CommandOutcome;
 
 /// Run the token refresh daemon for a container.
 ///
-/// The daemon writes refreshed tokens to
-/// `$XDG_RUNTIME_DIR/podbot/<container_id>/ghapp_token` and stops when
-/// `shutdown` is triggered or token acquisition fails closed.
+/// The identifier may be an engine ID or a container name; both resolve to the
+/// session name that keys
+/// `$XDG_RUNTIME_DIR/podbot/<container_name>/ghapp_token`. The daemon stops
+/// when `shutdown` is triggered or token acquisition fails closed.
 ///
 /// # Errors
 ///
 /// Returns configuration errors for incomplete GitHub credentials or a blank
-/// container identifier, and GitHub errors when the token cannot be acquired
-/// or persisted.
+/// container identifier, `ContainerError::NotFound` for an unknown container,
+/// `ContainerError::NotManaged` for a container podbot does not own, and
+/// GitHub errors when the token cannot be acquired or persisted.
 pub fn run_token_daemon(
     config: &AppConfig,
     container_id: &str,
@@ -34,8 +42,10 @@ pub fn run_token_daemon(
     let validated_id = validate_container_id(container_id)?;
     config.github.validate()?;
     let (app_id, installation_id, private_key_path) = github_credentials(config)?;
-    let store = TokenStore::from_env(&mockable::DefaultEnv, validated_id)?;
     let runtime = super::create_runtime()?;
+    let docker = super::connect_engine(config)?;
+    let session_key = resolve_session_key(&docker, runtime.handle(), validated_id)?;
+    let store = TokenStore::from_env(&mockable::DefaultEnv, &session_key)?;
 
     let daemon_result = runtime.block_on(async {
         let private_key = load_private_key(private_key_path)?;
@@ -54,7 +64,66 @@ pub fn run_token_daemon(
         run_daemon(&context, &mut signal).await
     });
 
-    finish_with_cleanup(daemon_result, store.cleanup())
+    let cleanup = cleanup_if_session_ended(&docker, runtime.handle(), &session_key, &store);
+    finish_with_cleanup(daemon_result, cleanup)
+}
+
+/// Resolve the store key for the session that owns `container`.
+///
+/// `run_agent` names its store after the container name, so an identifier must
+/// be resolved to the same name before tokens are written. Only containers
+/// carrying the podbot managed label are accepted: a daemon must not write
+/// credentials for an unrelated workload.
+fn resolve_session_key<C: ContainerLifecycleClient + Sync>(
+    client: &C,
+    runtime: &tokio::runtime::Handle,
+    container: &str,
+) -> PodbotResult<String> {
+    let inspected = EngineConnector::inspect_container(runtime, client, container)?;
+    let labels = inspected
+        .config
+        .as_ref()
+        .and_then(|config| config.labels.as_ref());
+    if !is_managed(labels) {
+        return Err(ContainerError::NotManaged {
+            container: String::from(container),
+        }
+        .into());
+    }
+
+    let canonical_name = inspected
+        .name
+        .as_deref()
+        .map(|name| name.trim_start_matches('/').to_owned())
+        .filter(|name| !name.is_empty());
+    Ok(canonical_name
+        .or(inspected.id)
+        .unwrap_or_else(|| String::from(container)))
+}
+
+/// Remove the store only once its container has gone.
+///
+/// While the container exists, the running session owns the mounted token
+/// file. Once the container has been removed the store is debris, and the
+/// daemon that discovers this is the right place to clean it up.
+fn cleanup_if_session_ended<C: ContainerLifecycleClient + Sync>(
+    client: &C,
+    runtime: &tokio::runtime::Handle,
+    container: &str,
+    store: &TokenStore,
+) -> PodbotResult<()> {
+    match EngineConnector::inspect_container(runtime, client, container) {
+        Ok(_) => Ok(()),
+        Err(PodbotError::Container(ContainerError::NotFound { .. })) => store.cleanup(),
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                container,
+                "failed to check the container before token-store cleanup"
+            );
+            Ok(())
+        }
+    }
 }
 
 /// Reject blank container identifiers before any engine or GitHub work.
