@@ -13,6 +13,8 @@
 mod daemon;
 mod entry;
 mod request;
+#[cfg(test)]
+mod tests;
 
 use mockable::{Clock, Env};
 
