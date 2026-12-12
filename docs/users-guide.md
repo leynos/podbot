@@ -50,6 +50,17 @@ podbot run --repo owner/name --branch feature-branch
 
 ### Subcommands
 
+The `run`, `token-daemon`, `ps`, and `stop` subcommands are experimental. They
+are compiled only when the binary is built with the `experimental` Cargo
+feature:
+
+```bash
+cargo install --path . --features experimental
+```
+
+A default build still lists the subcommands but returns a feature-gate
+configuration error when they are invoked.
+
 #### `run`
 
 Run an AI agent in a sandboxed container.
