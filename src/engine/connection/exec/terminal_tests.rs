@@ -47,26 +47,35 @@ fn output_with(status_code: i32, stdout: &[u8], stderr: &[u8]) -> std::process::
     }
 }
 
+/// Build a successful `Output` with the given stdout on any platform.
+#[cfg(not(unix))]
+fn successful_output_with(stdout: &[u8]) -> std::process::Output {
+    std::process::Output {
+        status: std::process::ExitStatus::default(),
+        stdout: stdout.to_vec(),
+        stderr: Vec::new(),
+    }
+}
+
+/// Build a successful `Output` with the given stdout on any platform.
+#[cfg(unix)]
+fn successful_output_with(stdout: &[u8]) -> std::process::Output {
+    output_with(0, stdout, b"")
+}
+
+/// Detect with both streams reported as terminals and the supplied output.
+fn detect_with_output(
+    output: std::process::Output,
+) -> Result<super::TerminalSize, TerminalSizeError> {
+    detect_terminal_size(true, true, stty_runner(Ok(output)))
+}
+
 /// Detection succeeds with a parsed size when both streams are terminals and
 /// the command prints a valid size.
 #[test]
 fn detect_terminal_size_parses_successful_output() {
-    #[cfg(unix)]
-    let result = detect_terminal_size(
-        true,
-        true,
-        stty_runner(Ok(output_with(0, b"42 120\n", b""))),
-    );
-    #[cfg(not(unix))]
-    let result = detect_terminal_size(true, true, || {
-        Ok(std::process::Output {
-            status: std::process::ExitStatus::default(),
-            stdout: b"42 120\n".to_vec(),
-            stderr: Vec::new(),
-        })
-    });
-
-    let size = result.expect("valid output should parse");
+    let size =
+        detect_with_output(successful_output_with(b"42 120\n")).expect("valid output should parse");
     assert_eq!((size.width, size.height), (120, 42));
 }
 
@@ -129,33 +138,15 @@ fn detect_terminal_size_reports_non_zero_status() {
 /// Invalid UTF-8 yields `InvalidUtf8`.
 #[test]
 fn detect_terminal_size_reports_invalid_utf8() {
-    #[cfg(unix)]
-    let result = detect_terminal_size(
-        true,
-        true,
-        stty_runner(Ok(output_with(0, &[0xff, 0xfe], b""))),
-    );
-    #[cfg(not(unix))]
-    let result = detect_terminal_size(true, true, || {
-        Ok(std::process::Output {
-            status: std::process::ExitStatus::default(),
-            stdout: vec![0xff, 0xfe],
-            stderr: Vec::new(),
-        })
-    });
+    let result = detect_with_output(successful_output_with(&[0xff, 0xfe]));
 
     assert!(matches!(result, Err(TerminalSizeError::InvalidUtf8(_))));
 }
 
 /// Unparsable output yields `Unparsable` carrying the raw stdout.
-#[cfg(unix)]
 #[test]
 fn detect_terminal_size_reports_unparsable_output() {
-    let result = detect_terminal_size(
-        true,
-        true,
-        stty_runner(Ok(output_with(0, b"not a size", b""))),
-    );
+    let result = detect_with_output(successful_output_with(b"not a size"));
 
     match result {
         Err(TerminalSizeError::Unparsable { stdout }) => {
