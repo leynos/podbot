@@ -310,7 +310,10 @@ fn a_daemon_failure_stops_the_sandbox_and_propagates() {
         ),
         "a daemon failure must propagate, got {result:?}"
     );
-    let remaining: Vec<_> = std::fs::read_dir(runtime_path.join("podbot"))
+    let root = cap_std::fs_utf8::Dir::open_ambient_dir(runtime_path, cap_std::ambient_authority())
+        .expect("the runtime directory should open");
+    let remaining: Vec<_> = root
+        .read_dir("podbot")
         .expect("the podbot root should exist")
         .collect();
     assert!(
