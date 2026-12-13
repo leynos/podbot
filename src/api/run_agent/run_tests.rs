@@ -160,18 +160,21 @@ fn run_drives_the_lifecycle_and_maps_the_outcome(#[case] scenario: Scenario) {
     }
 }
 
-#[rstest]
-fn a_daemon_failure_stops_the_sandbox_and_propagates() {
+/// A token store in a fresh temporary directory, with an already-expired
+/// token written so the daemon refreshes immediately.
+fn expired_token_store() -> (
+    tempfile::TempDir,
+    crate::github::TokenStore,
+    crate::github::InstallationAccessToken,
+) {
     let runtime_dir = tempfile::tempdir().expect("temp dir should be created");
     let store = crate::github::TokenStore::new(
         camino::Utf8Path::from_path(runtime_dir.path()).expect("temp path should be UTF-8"),
         "session-1",
     )
     .expect("token store should build");
-    // A token whose refresh point has already passed makes the daemon
-    // refresh immediately instead of waiting out the expiry window.
     let now = std::time::SystemTime::now();
-    let initial = crate::github::InstallationAccessToken::from_metadata(
+    let token = crate::github::InstallationAccessToken::from_metadata(
         String::from("initial"),
         now - Duration::from_secs(7200),
         now - Duration::from_secs(3600),
@@ -179,9 +182,27 @@ fn a_daemon_failure_stops_the_sandbox_and_propagates() {
     )
     .expect("token metadata should be valid");
     store
-        .write_token(initial.token())
+        .write_token(token.token())
         .expect("initial token should persist");
+    (runtime_dir, store, token)
+}
 
+#[rstest]
+fn a_daemon_failure_stops_the_sandbox_and_propagates() {
+    let (_runtime_dir, store, initial) = expired_token_store();
+    let (stop_sender, is_stopped) = std::sync::mpsc::channel::<()>();
+    let sender = std::sync::Arc::new(std::sync::Mutex::new(stop_sender));
+    let sender_for_mock = std::sync::Arc::clone(&sender);
+    let mut harness = Harness::new();
+    harness
+        .lifecycle
+        .expect_stop_container()
+        .times(1)
+        .returning(move |_, _| {
+            let guard = sender_for_mock.lock().expect("stop channel should lock");
+            assert!(guard.send(()).is_ok(), "the test should await the stop");
+            Box::pin(async { Ok(()) })
+        });
     let mut client = MockTokenClient::new();
     client
         .expect_acquire_installation_token()
@@ -192,23 +213,9 @@ fn a_daemon_failure_stops_the_sandbox_and_propagates() {
                 })
             })
         });
-    // The daemon fails closed and stops the sandbox; the attached work must
-    // keep running until that stop arrives, as a real agent session would.
-    let (stopped, is_stopped) = std::sync::mpsc::channel::<()>();
-    let stopped = std::sync::Mutex::new(stopped);
-    let mut harness = Harness::new();
-    harness
-        .lifecycle
-        .expect_stop_container()
-        .times(1)
-        .returning(move |_, _| {
-            let stopped = stopped.lock().expect("stop channel should lock");
-            let _ = stopped.send(());
-            Box::pin(async { Ok(()) })
-        });
 
     let mut plan = run_plan();
-    plan.token_store = Some(store.clone());
+    plan.token_store = Some(store);
     plan.installation_id = Some(42);
     let run = DaemonRun {
         plan: &plan,
