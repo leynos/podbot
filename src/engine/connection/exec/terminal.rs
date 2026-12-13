@@ -36,36 +36,113 @@ pub(super) struct SystemTerminalSizeProvider;
 
 impl TerminalSizeProvider for SystemTerminalSizeProvider {
     fn terminal_size(&self) -> Option<TerminalSize> {
-        if !local_stdio_is_terminal() {
-            log_non_terminal_stdio_from_process();
-            return None;
+        let stdin_is_terminal = std::io::stdin().is_terminal();
+        let stdout_is_terminal = std::io::stdout().is_terminal();
+        match detect_terminal_size(stdin_is_terminal, stdout_is_terminal, run_stty_size) {
+            Ok(size) => Some(size),
+            Err(error) => {
+                log_detection_failure(&error);
+                None
+            }
         }
-
-        let output = stty_size_output()?;
-        let stdout = decode_stty_stdout(output.stdout)?;
-        parse_stty_size_logged(&stdout)
     }
 }
 
-/// Log why terminal size detection is skipped when local stdio is not a TTY.
+/// Why terminal-size detection produced no dimensions.
 ///
-/// `stdin_is_terminal` and `stdout_is_terminal` are passed in so the values
-/// reported in the event match the decision that was taken: `terminal_size`
-/// uses `&&`, so a single non-terminal stream short-circuits the second check.
-pub(super) fn log_non_terminal_stdio(stdin_is_terminal: bool, stdout_is_terminal: bool) {
-    tracing::debug!(
-        stdin_is_terminal,
-        stdout_is_terminal,
-        "terminal size detection skipped because stdin or stdout is not a terminal"
-    );
+/// The variants are the five failure paths the issue asks to surface, kept
+/// separate from logging so detection stays pure and testable.
+#[derive(Debug)]
+pub(super) enum TerminalSizeError {
+    /// Standard input or standard output is not a terminal.
+    NotTerminal {
+        /// Whether standard input is a terminal.
+        stdin_is_terminal: bool,
+        /// Whether standard output is a terminal.
+        stdout_is_terminal: bool,
+    },
+    /// The `stty size` command could not be executed.
+    Spawn(std::io::Error),
+    /// The `stty size` command exited with a non-zero status.
+    Status(Output),
+    /// The command output was not valid UTF-8.
+    InvalidUtf8(std::string::FromUtf8Error),
+    /// The output could not be parsed into dimensions.
+    Unparsable {
+        /// The raw stdout that failed to parse.
+        stdout: String,
+    },
 }
 
-/// Report the process's own stream state when detection is skipped.
-fn log_non_terminal_stdio_from_process() {
-    log_non_terminal_stdio(
-        std::io::stdin().is_terminal(),
-        std::io::stdout().is_terminal(),
-    );
+/// Determine terminal dimensions without logging.
+///
+/// `stdin_is_terminal` and `stdout_is_terminal` are the caller-observed stream
+/// states, and `run_stty` performs the `stty size` query. Passing both in keeps
+/// detection free of ambient reads and side effects, so tests drive every
+/// failure path directly.
+fn detect_terminal_size(
+    stdin_is_terminal: bool,
+    stdout_is_terminal: bool,
+    run_stty: impl FnOnce() -> std::io::Result<Output>,
+) -> Result<TerminalSize, TerminalSizeError> {
+    if !(stdin_is_terminal && stdout_is_terminal) {
+        return Err(TerminalSizeError::NotTerminal {
+            stdin_is_terminal,
+            stdout_is_terminal,
+        });
+    }
+
+    let output = run_stty().map_err(TerminalSizeError::Spawn)?;
+    if !output.status.success() {
+        return Err(TerminalSizeError::Status(output));
+    }
+
+    let stdout = String::from_utf8(output.stdout).map_err(TerminalSizeError::InvalidUtf8)?;
+    parse_stty_size(&stdout).ok_or(TerminalSizeError::Unparsable { stdout })
+}
+
+/// Run `stty size` with the host's `stty` command.
+fn run_stty_size() -> std::io::Result<Output> {
+    Command::new(STTY_COMMAND).arg("size").output()
+}
+
+/// Emit exactly one debug event describing why detection returned no size.
+fn log_detection_failure(error: &TerminalSizeError) {
+    match error {
+        TerminalSizeError::NotTerminal {
+            stdin_is_terminal,
+            stdout_is_terminal,
+        } => tracing::debug!(
+            stdin_is_terminal,
+            stdout_is_terminal,
+            "terminal size detection skipped because stdin or stdout is not a terminal"
+        ),
+        TerminalSizeError::Spawn(spawn_error) => tracing::debug!(
+            command = STTY_COMMAND,
+            args = "size",
+            error = %spawn_error,
+            "failed to execute stty to detect terminal size"
+        ),
+        TerminalSizeError::Status(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            tracing::debug!(
+                status = %output.status,
+                exit_code = ?output.status.code(),
+                stderr = stderr.trim(),
+                stdout = stdout.trim(),
+                "stty size exited with a non-zero status"
+            );
+        }
+        TerminalSizeError::InvalidUtf8(utf8_error) => tracing::debug!(
+            error = %utf8_error,
+            stdout_bytes = ?utf8_error.as_bytes(),
+            "stty size output is not valid UTF-8"
+        ),
+        TerminalSizeError::Unparsable { stdout } => {
+            tracing::debug!(stdout = ?stdout, "failed to parse stty size output");
+        }
+    }
 }
 
 /// Log why interactive resize is skipped when the request has no TTY.
@@ -78,81 +155,6 @@ pub(super) fn log_resize_skipped_without_tty(request: &ExecRequest) {
         container_id = request.container_id(),
         "terminal size detection skipped because the exec request has no tty"
     );
-}
-
-/// Run `stty size`, returning its output only when the command succeeds.
-///
-/// Emits a debug event and returns `None` when `stty` cannot be executed or
-/// exits with a non-zero status.
-fn stty_size_output() -> Option<Output> {
-    let output = Command::new(STTY_COMMAND)
-        .arg("size")
-        .output()
-        .map_err(log_stty_spawn_failure)
-        .ok()?;
-    stty_output_or_log_status(output)
-}
-
-/// Emit a debug event describing a `stty` spawn failure.
-///
-/// The command name is reported as `STTY_COMMAND`, matching the actual
-/// invocation, so tests can trigger the failure with an empty command name
-/// without changing what is logged in production.
-fn log_stty_spawn_failure(error: std::io::Error) -> std::io::Error {
-    tracing::debug!(
-        command = STTY_COMMAND,
-        args = "size",
-        error = %error,
-        "failed to execute stty to detect terminal size"
-    );
-    error
-}
-
-/// Return successful output, or log the status failure and return `None`.
-fn stty_output_or_log_status(output: Output) -> Option<Output> {
-    if output.status.success() {
-        Some(output)
-    } else {
-        log_stty_status_failure(&output);
-        None
-    }
-}
-
-/// Emit a debug event describing a non-zero `stty size` exit status.
-fn log_stty_status_failure(output: &Output) {
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    tracing::debug!(
-        status = %output.status,
-        exit_code = ?output.status.code(),
-        stderr = stderr.trim(),
-        stdout = stdout.trim(),
-        "stty size exited with a non-zero status"
-    );
-}
-
-/// Decode `stty size` stdout as UTF-8, logging and returning `None` on failure.
-fn decode_stty_stdout(stdout: Vec<u8>) -> Option<String> {
-    match String::from_utf8(stdout) {
-        Ok(decoded) => Some(decoded),
-        Err(error) => {
-            tracing::debug!(
-                error = %error,
-                stdout_bytes = ?error.as_bytes(),
-                "stty size output is not valid UTF-8"
-            );
-            None
-        }
-    }
-}
-
-/// Parse `stty size` output, logging and returning `None` when it is malformed.
-fn parse_stty_size_logged(stdout: &str) -> Option<TerminalSize> {
-    let size = parse_stty_size(stdout);
-    if size.is_none() {
-        tracing::debug!(stdout = ?stdout, "failed to parse stty size output");
-    }
-    size
 }
 
 /// Resize exec to the supplied terminal dimensions when a size is available.
@@ -192,12 +194,6 @@ fn parse_stty_size(output: &str) -> Option<TerminalSize> {
     let height = parts.next()?.parse::<u16>().ok()?;
     let width = parts.next()?.parse::<u16>().ok()?;
     Some(TerminalSize { width, height })
-}
-
-/// Require both local input and output to be terminals before querying `stty`.
-/// For example, redirected stdout yields `false` even with terminal input.
-fn local_stdio_is_terminal() -> bool {
-    std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
 }
 
 /// Subscribe to Unix window changes only for requests that allocate a TTY.

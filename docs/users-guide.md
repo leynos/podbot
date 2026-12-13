@@ -407,8 +407,9 @@ structured diagnostics to standard error. The CLI installs a tracing subscriber
 only when the variable is set. Leave it unset, empty, or set to `off` for the
 default quiet behaviour. Diagnostics never use standard output, so attached
 container protocol traffic is unaffected. For example,
-`PODBOT_LOG=debug podbot exec ...` reports why terminal-size detection returned
-no dimensions.
+`PODBOT_LOG=debug podbot exec ...` reports the configuration discovery source
+and, when the attached session skips resize, why terminal-size detection
+produced no dimensions.
 
 ### Container engine socket
 

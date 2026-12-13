@@ -51,6 +51,8 @@ fn normalize_process_exit_code_maps_codes_into_byte_range(#[case] raw: i64, #[ca
 #[case(Some("debug"), Some(tracing::Level::DEBUG))]
 #[case(Some("trace"), Some(tracing::Level::TRACE))]
 #[case(Some("DEBUG"), Some(tracing::Level::DEBUG))]
+#[case(Some("  debug  "), Some(tracing::Level::DEBUG))]
+#[case(Some(" off "), None)]
 fn parse_diagnostic_level_accepts_supported_values(
     #[case] value: Option<&str>,
     #[case] expected: Option<tracing::Level>,
@@ -70,6 +72,31 @@ fn parse_diagnostic_level_rejects_unknown_values() {
         error.to_string().contains("PODBOT_LOG"),
         "error should name the variable: {error}"
     );
+}
+
+/// The accepted set is closed: after trimming and ASCII case folding, only the
+/// five level names map to a level, `""` and `off` map to disabled, and every
+/// other string is rejected with an error naming the variable.
+#[test]
+fn parse_diagnostic_level_matches_the_trimmed_case_folded_contract() {
+    use proptest::prelude::*;
+
+    proptest!(|(raw in "\\PC*")| {
+        let normalized = raw.trim().to_ascii_lowercase();
+        let result = parse_diagnostic_level(Some(&raw));
+        match normalized.as_str() {
+            "" | "off" => prop_assert_eq!(result.expect("empty/off should parse"), None),
+            "error" => prop_assert_eq!(result.expect("error should parse"), Some(tracing::Level::ERROR)),
+            "warn" => prop_assert_eq!(result.expect("warn should parse"), Some(tracing::Level::WARN)),
+            "info" => prop_assert_eq!(result.expect("info should parse"), Some(tracing::Level::INFO)),
+            "debug" => prop_assert_eq!(result.expect("debug should parse"), Some(tracing::Level::DEBUG)),
+            "trace" => prop_assert_eq!(result.expect("trace should parse"), Some(tracing::Level::TRACE)),
+            _ => {
+                let error = result.expect_err("unknown values should be rejected");
+                prop_assert!(error.to_string().contains("PODBOT_LOG"));
+            }
+        }
+    });
 }
 
 /// The diagnostics initializer reads `PODBOT_LOG` through the injected

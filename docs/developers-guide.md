@@ -1131,10 +1131,10 @@ that delegate to those APIs.
 
 ### 10.1. Feature matrix
 
-| Feature        | Default | Enables                                                       |
-| -------------- | ------- | ------------------------------------------------------------- |
-| `cli`          | Yes     | `clap` dependency; `podbot::cli`                              |
-| `experimental` | No      | Experimental orchestration API and matching CLI command paths |
+| Feature        | Default | Enables                                                                                    |
+| -------------- | ------- | ------------------------------------------------------------------------------------------ |
+| `cli`          | Yes     | `clap` and optional `tracing-subscriber` dependencies; `podbot::cli`; `PODBOT_LOG` (§10.5) |
+| `experimental` | No      | Experimental orchestration API and matching CLI command paths                              |
 
 ### 10.2. Adding a new feature-gated item
 
@@ -1471,8 +1471,9 @@ The `Cargo.toml` `[dev-dependencies]` section includes:
   output.
 - **tempfile** — creates temporary directories for integration tests that
   write to the filesystem; used by key-loading and audit-target tests.
-- **tracing-subscriber** — used in unit tests to capture `tracing` output
-  via a custom `MakeWriter`.
+- **tracing-subscriber** — also an optional runtime dependency enabled by the
+  `cli` feature; the CLI boundary installs it from `PODBOT_LOG` (see §10.5). In
+  unit tests it captures `tracing` output via a custom `MakeWriter`.
 - **tracing-test** — provides `#[tracing_test::traced_test]`, which installs one
   process-global subscriber before any callsite initializes and captures events
   per test-name span. It removes the callsite-interest race that a scoped
