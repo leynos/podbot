@@ -128,7 +128,7 @@ impl Harness {
             exec: MockExec::new(),
             uploader: MockUploader::new(),
             host_runner: StubHostRunner,
-            env: MockEnv::new(),
+            env: runtime_env(),
             clock: DefaultClock,
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -161,6 +161,14 @@ impl Harness {
             exec_mode: crate::engine::ExecMode::Detached,
         }
     }
+}
+
+/// Environment with a runtime directory, so a clone plan can build a store.
+fn runtime_env() -> MockEnv {
+    let mut env = MockEnv::new();
+    env.expect_string()
+        .returning(|key| (key == "XDG_RUNTIME_DIR").then(|| String::from("/run/user/1000")));
+    env
 }
 
 #[fixture]

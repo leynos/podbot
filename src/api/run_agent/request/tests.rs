@@ -270,6 +270,7 @@ fn agent_exec_request_attaches_a_tty() {
 #[rstest]
 fn agent_environment_exports_the_askpass_helper() {
     let config = AppConfig {
+        image: Some(String::from("podbot-sandbox:latest")),
         github: crate::config::GitHubConfig {
             app_id: Some(1),
             installation_id: Some(2),

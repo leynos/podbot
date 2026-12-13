@@ -10,16 +10,23 @@ use super::tests::support::{Harness, created_response, server_error};
 use super::*;
 use crate::api::RunRequest;
 
-use bollard::exec::StartExecResults;
+use bollard::exec::{CreateExecResults, StartExecResults};
 use bollard::models::ExecInspectResponse;
 
 /// Configuration whose credential copy is disabled, so the run never reads
 /// the host home directory.
 fn run_config() -> AppConfig {
     AppConfig {
+        image: Some(String::from("podbot-sandbox:latest")),
         creds: crate::config::CredsConfig {
             copy_claude: false,
             copy_codex: false,
+        },
+        workspace: crate::config::WorkspaceConfig {
+            source: crate::config::WorkspaceSource::HostMount,
+            host_path: Some(camino::Utf8PathBuf::from("/tmp/podbot-workspace")),
+            container_path: Some(camino::Utf8PathBuf::from("/workspace")),
+            ..crate::config::WorkspaceConfig::default()
         },
         ..AppConfig::default()
     }
@@ -46,6 +53,17 @@ fn expect_create_and_start(harness: &mut Harness) {
 
 /// Expect the detached agent exec to complete with `exit_code`.
 fn expect_agent_exit(harness: &mut Harness, exit_code: i64) {
+    harness
+        .exec
+        .expect_create_exec()
+        .times(1)
+        .returning(|_, _| {
+            Box::pin(async {
+                Ok(CreateExecResults {
+                    id: String::from("exec-1"),
+                })
+            })
+        });
     harness
         .exec
         .expect_start_exec()
