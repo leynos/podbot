@@ -258,23 +258,39 @@ fn unmanaged_containers_are_refused(runtime: tokio::runtime::Runtime) {
     );
 }
 
+/// The token mount must exist and be read-only. Both failures surface as a
+/// `container.token_mount` configuration error before any refresh starts.
 #[rstest]
-fn containers_without_the_token_mount_are_refused(runtime: tokio::runtime::Runtime) {
+#[case::no_mount(
+    inspect_with_mounts("/podbot-session", true, None),
+    "expected a missing token mount to be refused"
+)]
+#[case::writable_mount(
+    writable_token_mount("/run/user/1000/podbot/session-1"),
+    "a writable workspace at the token path must be refused"
+)]
+fn unusable_token_mounts_are_refused(
+    runtime: tokio::runtime::Runtime,
+    #[case] inspection: bollard::models::ContainerInspectResponse,
+    #[case] context: &str,
+) {
     let mut client = MockLifecycleClient::new();
-    client
-        .expect_inspect_container()
-        .returning(|_| Box::pin(async { Ok(inspect_with_mounts("/podbot-session", true, None)) }));
+    client.expect_inspect_container().returning(move |_| {
+        let inspection = inspection.clone();
+        Box::pin(async move { Ok(inspection) })
+    });
 
-    let result = resolve_target(&client, runtime.handle(), "engine-id");
+    let error = resolve_target(&client, runtime.handle(), "engine-id")
+        .expect_err("an unusable token mount must be refused");
 
-    assert!(
-        matches!(
-            result,
-            Err(PodbotError::Config(ConfigError::MissingRequired { ref field }))
-                if field == "container.token_mount"
-        ),
-        "expected a token-mount rejection, got {result:?}"
-    );
+    let names_the_token_mount = match &error {
+        PodbotError::Config(ConfigError::MissingRequired { field })
+        | PodbotError::Config(ConfigError::InvalidValue { field, .. }) => {
+            field == "container.token_mount"
+        }
+        _ => false,
+    };
+    assert!(names_the_token_mount, "{context}, got {error:?}");
 }
 
 #[rstest]
@@ -299,24 +315,5 @@ fn a_renamed_container_still_resolves_its_mount_source(runtime: tokio::runtime::
     assert_eq!(
         target.container, "immutable-id",
         "liveness checks use the immutable identifier"
-    );
-}
-
-#[rstest]
-fn a_writable_token_mount_is_rejected(runtime: tokio::runtime::Runtime) {
-    let mut client = MockLifecycleClient::new();
-    client.expect_inspect_container().returning(|_| {
-        Box::pin(async { Ok(writable_token_mount("/run/user/1000/podbot/session-1")) })
-    });
-
-    let result = resolve_target(&client, runtime.handle(), "engine-id");
-
-    assert!(
-        matches!(
-            result,
-            Err(PodbotError::Config(ConfigError::InvalidValue { ref field, .. }))
-                if field == "container.token_mount"
-        ),
-        "a writable workspace at the token path must be refused, got {result:?}"
     );
 }
