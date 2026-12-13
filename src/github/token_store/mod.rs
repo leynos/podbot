@@ -54,14 +54,45 @@ impl TokenStore {
     /// or blank, and `ConfigError::InvalidValue` when `session_id` is empty or
     /// contains characters that could escape the runtime directory.
     pub fn from_env(env: &dyn mockable::Env, session_id: &str) -> Result<Self, PodbotError> {
-        let runtime_dir = env
-            .string(XDG_RUNTIME_DIR)
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| ConfigError::MissingRequired {
-                field: String::from(XDG_RUNTIME_DIR),
-            })?;
+        Self::new(&runtime_dir(env)?, session_id)
+    }
 
-        Self::new(Utf8Path::new(runtime_dir.trim()), session_id)
+    /// Adopt the host directory a container reports as its token mount.
+    ///
+    /// The directory must be exactly `<XDG_RUNTIME_DIR>/podbot/<session>`.
+    /// Anything else is rejected: a managed container can mount its writable
+    /// workspace at the token path, and writing or recursively deleting there
+    /// would corrupt operator data. The returned store writes to and cleans up
+    /// that exact directory rather than a path reconstructed from its name.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ConfigError::MissingRequired` when the runtime directory is
+    /// absent, and `ConfigError::InvalidValue` when the mount is outside the
+    /// podbot store root.
+    pub fn at_mounted_dir(
+        env: &dyn mockable::Env,
+        mounted: impl Into<Utf8PathBuf>,
+    ) -> Result<Self, PodbotError> {
+        let mounted = mounted.into();
+        let store_root = runtime_dir(env)?.join("podbot");
+        let valid = mounted.is_absolute()
+            && mounted.parent() == Some(store_root.as_path())
+            && mounted
+                .file_name()
+                .is_some_and(|name| validate_session_id(name).is_ok());
+        if !valid {
+            return Err(ConfigError::InvalidValue {
+                field: String::from("container.token_mount"),
+                reason: format!("expected a podbot token store under {store_root}"),
+            }
+            .into());
+        }
+
+        Ok(Self {
+            token_path: mounted.join(TOKEN_FILE_NAME),
+            session_dir: mounted,
+        })
     }
 
     /// Create a token store under an explicit runtime directory.
@@ -73,38 +104,6 @@ impl TokenStore {
     pub fn new(runtime_dir: &Utf8Path, session_id: &str) -> Result<Self, PodbotError> {
         validate_session_id(session_id)?;
         let session_dir = runtime_dir.join("podbot").join(session_id);
-
-        Ok(Self {
-            token_path: session_dir.join(TOKEN_FILE_NAME),
-            session_dir,
-        })
-    }
-
-    /// Adopt an existing session directory as the store.
-    ///
-    /// Used when a container reports the host directory it mounts, so writes
-    /// target the exact directory the sandbox reads even if the container has
-    /// since been renamed.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ConfigError::InvalidValue` when the directory is not a safe
-    /// absolute path ending in a single path segment.
-    pub fn at_session_dir(session_dir: Utf8PathBuf) -> Result<Self, PodbotError> {
-        if !session_dir.is_absolute() {
-            return Err(ConfigError::InvalidValue {
-                field: String::from("token_store.session_dir"),
-                reason: String::from("expected an absolute host directory"),
-            }
-            .into());
-        }
-        let session_id = session_dir.file_name().ok_or_else(|| {
-            PodbotError::from(ConfigError::InvalidValue {
-                field: String::from("token_store.session_dir"),
-                reason: String::from("expected a session directory name"),
-            })
-        })?;
-        validate_session_id(session_id)?;
 
         Ok(Self {
             token_path: session_dir.join(TOKEN_FILE_NAME),
@@ -200,6 +199,19 @@ fn remove_session_dir(
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         Err(error) => Err(token_store_cleanup_failed(display, &error)),
     }
+}
+
+/// Read the per-user runtime directory from the environment.
+fn runtime_dir(env: &dyn mockable::Env) -> Result<Utf8PathBuf, PodbotError> {
+    env.string(XDG_RUNTIME_DIR)
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| Utf8PathBuf::from(value.trim()))
+        .ok_or_else(|| {
+            ConfigError::MissingRequired {
+                field: String::from(XDG_RUNTIME_DIR),
+            }
+            .into()
+        })
 }
 
 /// Reject session identifiers that could escape the runtime directory.

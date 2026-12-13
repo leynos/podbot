@@ -45,7 +45,7 @@ pub fn run_token_daemon(
     let runtime = super::create_runtime()?;
     let docker = super::connect_engine(config)?;
     let target = resolve_target(&docker, runtime.handle(), validated_id)?;
-    let store = TokenStore::at_session_dir(target.session_dir.clone())?;
+    let store = TokenStore::at_mounted_dir(&mockable::DefaultEnv, &target.session_dir)?;
 
     let engine_id = target.container.clone();
     let runtime_handle = runtime.handle().clone();

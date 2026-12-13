@@ -195,3 +195,38 @@ fn from_env_requires_runtime_directory() {
         "expected XDG_RUNTIME_DIR rejection, got {result:?}"
     );
 }
+
+#[rstest]
+fn mounted_store_accepts_only_the_podbot_store_root() {
+    let mut env = MockEnv::new();
+    env.expect_string()
+        .returning(|key| (key == XDG_RUNTIME_DIR).then(|| String::from("/run/user/1000")));
+
+    let accepted = TokenStore::at_mounted_dir(&env, "/run/user/1000/podbot/session-1")
+        .expect("the podbot store root should be accepted");
+    assert_eq!(
+        accepted.token_path().as_str(),
+        "/run/user/1000/podbot/session-1/ghapp_token"
+    );
+}
+
+#[rstest]
+#[case::workspace_at_token_path("/run/user/1000/podbot")]
+#[case::outside_the_root("/tmp/other/session")]
+#[case::nested_below_a_session("/run/user/1000/podbot/session-1/nested")]
+fn mounted_store_rejects_other_directories(#[case] mounted: &str) {
+    let mut env = MockEnv::new();
+    env.expect_string()
+        .returning(|key| (key == XDG_RUNTIME_DIR).then(|| String::from("/run/user/1000")));
+
+    let result = TokenStore::at_mounted_dir(&env, mounted);
+
+    assert!(
+        matches!(
+            result,
+            Err(PodbotError::Config(ConfigError::InvalidValue { ref field, .. }))
+                if field == "container.token_mount"
+        ),
+        "expected a token-mount rejection for {mounted}, got {result:?}"
+    );
+}

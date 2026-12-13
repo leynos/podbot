@@ -167,6 +167,11 @@ pub async fn run_daemon_with_watcher(
     let Some(token) = acquire_with_retries(context, shutdown).await? else {
         return Ok(());
     };
+    // The container can disappear during the initial acquisition; do not
+    // publish into a store teardown may have just removed.
+    if container_ended(watcher) {
+        return Ok(());
+    }
     persist_token(context, &token)?;
 
     refresh_loop(context, shutdown, token, watcher).await

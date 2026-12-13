@@ -1109,11 +1109,15 @@ as success. Both functions have `*_with_client` variants that accept an injected
 
 `run_token_daemon(config, container_id, shutdown)` validates the container
 identifier and GitHub credentials, inspects the container, and refuses one that
-is unmanaged or does not mount the token directory. It resolves the host token
-store key from the container name (the key `run_agent` uses), runs the shared
-refresh loop until `shutdown` fires, the container disappears, or token
-acquisition fails closed, and removes the store only once the container has
-gone. The CLI adapter triggers `shutdown` on `SIGINT` (Ctrl-C) and `SIGTERM`.
+is unmanaged or whose token mount is not a validated podbot store
+(`<XDG_RUNTIME_DIR>/podbot/<session>`); a managed host-mount container that
+mounts its workspace there cannot redirect token writes into operator data. It
+keys the store by that mounted host directory, uses the immutable container ID
+for liveness checks, runs the shared refresh loop until `shutdown` fires, the
+container disappears, or token acquisition fails closed, and removes the store
+only once the container has gone. Every write — including the initial token —
+is preceded by a liveness check. The CLI adapter triggers `shutdown` on
+`SIGINT` (Ctrl-C) and `SIGTERM`.
 
 #### Live end-to-end coverage
 
