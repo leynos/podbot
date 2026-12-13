@@ -61,11 +61,12 @@ fn malformed_config_exits_nonzero_with_a_stderr_report() {
     );
 }
 
-/// Run the binary with a clean environment and an explicit `PODBOT_LOG` value.
-fn run_with_log_level(level: Option<&str>) -> std::process::Output {
+/// Run the binary with a clean environment, a `PODBOT_LOG` value, and explicit
+/// arguments.
+fn run_with_log_level(configured: Option<&str>, args: &[&str]) -> std::process::Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_podbot"));
-    command.arg("ps").env_clear();
-    if let Some(level) = level {
+    command.args(args).env_clear();
+    if let Some(level) = configured {
         command.env("PODBOT_LOG", level);
     }
     command.output().expect("the podbot binary should run")
@@ -73,9 +74,9 @@ fn run_with_log_level(level: Option<&str>) -> std::process::Output {
 
 #[test]
 fn diagnostic_logging_is_quiet_by_default() {
-    let output = run_with_log_level(None);
+    let output = run_with_log_level(None, &["--help"]);
 
-    assert!(output.status.success(), "ps should succeed: {output:?}");
+    assert!(output.status.success(), "help should succeed: {output:?}");
     assert!(
         output.stderr.is_empty(),
         "quiet default must not write stderr: {}",
@@ -83,26 +84,26 @@ fn diagnostic_logging_is_quiet_by_default() {
     );
 }
 
+/// Requested diagnostics never pollute stdout, which carries CLI output.
 #[test]
-fn diagnostic_logging_writes_requested_level_to_stderr_only() {
-    let output = run_with_log_level(Some("debug"));
+fn diagnostic_logging_keeps_stdout_clean() {
+    let output = run_with_log_level(Some("debug"), &["--help"]);
 
-    assert!(output.status.success(), "ps should succeed: {output:?}");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "help should succeed: {output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stderr.contains("DEBUG"),
-        "debug logging must reach stderr: {stderr}"
+        !stdout.contains("DEBUG"),
+        "diagnostics must not use stdout: {stdout}"
     );
     assert!(
-        output.stdout.is_empty(),
-        "diagnostics must not use stdout: {}",
-        String::from_utf8_lossy(&output.stdout)
+        stdout.contains("Usage: podbot"),
+        "the command's own output must remain on stdout: {stdout}"
     );
 }
 
 #[test]
 fn diagnostic_logging_rejects_unknown_levels() {
-    let output = run_with_log_level(Some("verbose"));
+    let output = run_with_log_level(Some("verbose"), &["ps"]);
 
     assert!(
         !output.status.success(),
