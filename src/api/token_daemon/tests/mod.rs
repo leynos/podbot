@@ -1,5 +1,8 @@
 //! Unit tests for token-daemon orchestration helpers.
 
+mod core;
+mod presence;
+
 use std::path::PathBuf;
 
 use camino::Utf8PathBuf;
@@ -271,68 +274,6 @@ fn containers_without_the_token_mount_are_refused(runtime: tokio::runtime::Runti
                 if field == "container.token_mount"
         ),
         "expected a token-mount rejection, got {result:?}"
-    );
-}
-
-#[rstest]
-fn container_existence_drives_the_refresh_loop(runtime: tokio::runtime::Runtime) {
-    let mut client = MockLifecycleClient::new();
-    client
-        .expect_inspect_container()
-        .returning(|_| Box::pin(async { Ok(inspect_response("/podbot-session", true)) }));
-    assert!(container_exists(&client, runtime.handle(), "engine-id"));
-
-    let mut gone = MockLifecycleClient::new();
-    gone.expect_inspect_container()
-        .returning(|_| Box::pin(async { Err(server_error(404)) }));
-    assert!(!container_exists(&gone, runtime.handle(), "engine-id"));
-}
-
-#[derive(Clone, Copy, Debug)]
-enum CleanupCase {
-    ContainerGone,
-    ContainerPresent,
-    InspectFails,
-}
-
-#[rstest]
-#[case::container_gone(CleanupCase::ContainerGone)]
-#[case::container_present(CleanupCase::ContainerPresent)]
-#[case::inspect_fails(CleanupCase::InspectFails)]
-fn cleanup_follows_the_container_state(
-    runtime: tokio::runtime::Runtime,
-    store: (TempDir, TokenStore),
-    #[case] case: CleanupCase,
-) {
-    let (_runtime_dir, token_store) = store;
-    token_store
-        .write_token("token")
-        .expect("token should be written");
-    let target = DaemonTarget {
-        session_dir: token_store.session_dir().to_owned(),
-        container: String::from("engine-id"),
-    };
-    let mut client = MockLifecycleClient::new();
-    match case {
-        CleanupCase::ContainerGone => client
-            .expect_inspect_container()
-            .returning(|_| Box::pin(async { Err(server_error(404)) })),
-        CleanupCase::ContainerPresent => client
-            .expect_inspect_container()
-            .returning(|_| Box::pin(async { Ok(inspect_response("/podbot-session", true)) })),
-        CleanupCase::InspectFails => client
-            .expect_inspect_container()
-            .returning(|_| Box::pin(async { Err(bollard::errors::Error::RequestTimeoutError) })),
-    };
-
-    cleanup_if_session_ended(&client, runtime.handle(), &target, &token_store)
-        .expect("cleanup should not fail for this case");
-
-    let store_should_remain = !matches!(case, CleanupCase::ContainerGone);
-    assert_eq!(
-        token_store.token_path().exists(),
-        store_should_remain,
-        "unexpected store state for {case:?}"
     );
 }
 

@@ -185,45 +185,59 @@ fn expect_token_mount(harness: &mut Harness) {
         });
 }
 
-/// Expect the exec sessions of a clone run: preparation commands complete at
-/// once, while the agent's own exec (`agent-exec`) stays open until `stopped`
-/// is set. Only the agent exec is pending, as in a real session.
+/// Expect the exec sessions of a clone run. Clone and branch-verification
+/// commands complete at once under their own identifiers, while only the
+/// agent's `agent-exec` stays open until `stopped` is set and announces that
+/// it has started through `agent_started`.
 fn expect_exec_until_stopped(
     harness: &mut Harness,
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    agent_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
-    let next_id = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    harness.exec.expect_create_exec().returning(move |_, _| {
-        let index = next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let id = if index == 0 {
-            String::from("clone-exec")
-        } else {
-            String::from("agent-exec")
-        };
-        Box::pin(async move { Ok(bollard::exec::CreateExecResults { id }) })
-    });
+    harness
+        .exec
+        .expect_create_exec()
+        .times(3)
+        .returning(|_, options| {
+            // The executable identifies the lifecycle step: only the agent
+            // command is the one that must stay pending.
+            let executable = options
+                .cmd
+                .as_ref()
+                .and_then(|command| command.first())
+                .map_or("agent-exec", String::as_str);
+            let exec_id = match executable {
+                "git" => String::from("clone-exec"),
+                "sh" => String::from("verify-exec"),
+                _ => String::from("agent-exec"),
+            };
+            Box::pin(async move { Ok(bollard::exec::CreateExecResults { id: exec_id }) })
+        });
     harness
         .exec
         .expect_start_exec()
+        .times(3)
         .returning(|_, _| Box::pin(async { Ok(bollard::exec::StartExecResults::Detached) }));
     harness
         .exec
         .expect_inspect_exec()
         .returning(move |exec_id| {
             let is_agent = exec_id == "agent-exec";
+            let started = std::sync::Arc::clone(&agent_started);
             let flag = std::sync::Arc::clone(&stopped);
             Box::pin(async move {
                 if is_agent {
-                    wait_until_stopped(&flag).await;
+                    started.store(true, std::sync::atomic::Ordering::SeqCst);
+                    wait_for_flag(&flag).await;
                 }
                 Ok(completed_exec())
             })
         });
 }
 
-/// Block until the sandbox stop releases the attached agent exec.
-async fn wait_until_stopped(stopped: &std::sync::atomic::AtomicBool) {
-    while !stopped.load(std::sync::atomic::Ordering::SeqCst) {
+/// Block until `flag` is set.
+async fn wait_for_flag(flag: &std::sync::atomic::AtomicBool) {
+    while !flag.load(std::sync::atomic::Ordering::SeqCst) {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
@@ -258,8 +272,15 @@ fn expect_daemon_stop_then_teardown(
         .returning(|_, _| Box::pin(async { Ok(()) }));
 }
 
-/// A token client that returns an already-expired first token and then fails.
-fn failing_refresh_client() -> MockTokenClient {
+/// A token client that returns an already-expired first token, then fails
+/// every later refresh once `agent_started` is set.
+///
+/// Gating the failures keeps the daemon alive while the clone and branch
+/// verification run, so the failure lands after the agent exec is pending
+/// rather than before it starts.
+fn failing_refresh_client(
+    agent_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> MockTokenClient {
     let mut client = MockTokenClient::new();
     client
         .expect_acquire_installation_token()
@@ -277,8 +298,10 @@ fn failing_refresh_client() -> MockTokenClient {
         });
     client
         .expect_acquire_installation_token()
-        .returning(|_, _| {
-            Box::pin(async {
+        .returning(move |_, _| {
+            let started = std::sync::Arc::clone(&agent_started);
+            Box::pin(async move {
+                wait_for_flag(&started).await;
                 Err(crate::error::GitHubError::TokenAcquisitionFailed {
                     message: String::from("github unavailable"),
                 })
@@ -305,14 +328,19 @@ fn a_daemon_failure_stops_the_sandbox_and_propagates() {
     let runtime_path =
         camino::Utf8Path::from_path(runtime_dir.path()).expect("temp path should be UTF-8");
     let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let agent_started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut harness = Harness::new();
     harness.use_runtime_dir(runtime_path);
     harness.use_multi_thread_runtime();
     expect_create_and_start(&mut harness);
     expect_token_mount(&mut harness);
-    expect_exec_until_stopped(&mut harness, std::sync::Arc::clone(&stopped));
+    expect_exec_until_stopped(
+        &mut harness,
+        std::sync::Arc::clone(&stopped),
+        std::sync::Arc::clone(&agent_started),
+    );
     expect_daemon_stop_then_teardown(&mut harness, std::sync::Arc::clone(&stopped));
-    let client = failing_refresh_client();
+    let client = failing_refresh_client(agent_started);
     let runtime_handle = harness.runtime.handle().clone();
     let runner = AgentRunner {
         token_client: Some(&client),

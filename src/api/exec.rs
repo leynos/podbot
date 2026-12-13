@@ -333,7 +333,10 @@ fn exec_with_runner(
         request.command().to_vec(),
         request.mode().into(),
     )?
-    .with_tty(request.tty());
+    .with_tty(request.tty())
+    // Environment entries are part of the request contract; dropping them
+    // would leave e.g. `GIT_ASKPASS` unset inside the exec session.
+    .with_env(request.env().map(<[String]>::to_vec));
     let exit_code = run(&engine_request)?;
 
     if exit_code == 0 {

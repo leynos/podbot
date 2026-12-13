@@ -15,8 +15,8 @@ use crate::config::AppConfig;
 use crate::engine::{ContainerLifecycleClient, EngineConnector, is_managed};
 use crate::error::{ConfigError, ContainerError, PodbotError, Result as PodbotResult};
 use crate::github::{
-    ContainerWatcher, DaemonShutdown, OctocrabAppClient, RefreshContext, TokenStore,
-    build_app_client, load_private_key, run_daemon_with_watcher,
+    ContainerWatcher, DaemonShutdown, GitHubInstallationTokenClient, OctocrabAppClient,
+    RefreshContext, TokenStore, build_app_client, load_private_key, run_daemon_with_watcher,
 };
 
 use super::CommandOutcome;
@@ -47,22 +47,71 @@ pub fn run_token_daemon(
     let target = resolve_target(&docker, runtime.handle(), validated_id)?;
     let store = TokenStore::at_mounted_dir(&mockable::DefaultEnv, &target.session_dir)?;
 
-    let engine_id = target.container.clone();
-    let runtime_handle = runtime.handle().clone();
-    let daemon_result = runtime.block_on(async {
-        let private_key = load_private_key(private_key_path)?;
-        let octocrab = build_app_client(app_id, private_key)?;
-        let client = OctocrabAppClient::new(octocrab);
-        let clock = DefaultClock;
-        let context = RefreshContext {
-            client: &client,
-            installation_id,
-            store: &store,
-            clock: &clock,
-        };
-        let mut signal = shutdown.subscribe();
+    // `build_app_client` spawns a Tower buffer task, so the client must be
+    // built while a runtime context is active.
+    let client = {
+        let _entered = runtime.enter();
+        build_app_client(app_id, load_private_key(private_key_path)?).map(OctocrabAppClient::new)?
+    };
+    let clock = DefaultClock;
+    let session = DaemonSession {
+        lifecycle: &docker,
+        runtime: &runtime,
+        target: &target,
+        store: &store,
+        token_client: &client,
+        installation_id,
+        clock: &clock,
+    };
+
+    run_session(&session, shutdown)
+}
+
+/// Injected dependencies for one standalone daemon run.
+///
+/// Grouping them keeps [`run_session`] within the project's argument limit and
+/// lets the daemon be driven end to end with test doubles.
+struct DaemonSession<'a, L, T> {
+    /// Lifecycle port used for the container watcher and post-run cleanup.
+    lifecycle: &'a L,
+    /// Runtime the refresh loop executes on.
+    runtime: &'a tokio::runtime::Runtime,
+    /// Container and store location resolved from the live container.
+    target: &'a DaemonTarget,
+    /// Host-side store receiving refreshed tokens.
+    store: &'a TokenStore,
+    /// Token acquisition port.
+    token_client: &'a T,
+    /// GitHub App installation identifier.
+    installation_id: u64,
+    /// Clock used to schedule refreshes.
+    clock: &'a dyn mockable::Clock,
+}
+
+/// Refresh tokens for `session.target` until shutdown, failure, or removal.
+///
+/// The store is removed only once its container has also gone, so a daemon
+/// that stops while the sandbox keeps running leaves the mounted file intact.
+fn run_session<L, T>(
+    session: &DaemonSession<'_, L, T>,
+    shutdown: DaemonShutdown,
+) -> PodbotResult<CommandOutcome>
+where
+    L: ContainerLifecycleClient + Sync,
+    T: GitHubInstallationTokenClient,
+{
+    let engine_id = session.target.container.as_str();
+    let context = RefreshContext {
+        client: session.token_client,
+        installation_id: session.installation_id,
+        store: session.store,
+        clock: session.clock,
+    };
+    let mut signal = shutdown.subscribe();
+    let daemon_result = session.runtime.block_on(async {
         spawn_shutdown_signals(shutdown);
-        let is_running = || container_exists(&docker, &runtime_handle, &engine_id);
+        let is_running =
+            || container_exists(session.lifecycle, session.runtime.handle(), engine_id);
 
         run_daemon_with_watcher(
             &context,
@@ -72,7 +121,12 @@ pub fn run_token_daemon(
         .await
     });
 
-    let cleanup = cleanup_if_session_ended(&docker, runtime.handle(), &target, &store);
+    let cleanup = cleanup_if_session_ended(
+        session.lifecycle,
+        session.runtime.handle(),
+        session.target,
+        session.store,
+    );
     finish_with_cleanup(daemon_result, cleanup)
 }
 
@@ -153,15 +207,27 @@ struct DaemonTarget {
 }
 
 /// Return whether the session container still exists.
+///
+/// Only an explicit `NotFound` counts as removal. Any other inspection failure
+/// is not proof that the sandbox has gone, so the watcher keeps refreshing,
+/// but the error is reported rather than being silently read as presence.
 fn container_exists<C: ContainerLifecycleClient + Sync>(
     client: &C,
     runtime: &tokio::runtime::Handle,
     container: &str,
 ) -> bool {
-    !matches!(
-        EngineConnector::inspect_container(runtime, client, container),
-        Err(PodbotError::Container(ContainerError::NotFound { .. }))
-    )
+    match EngineConnector::inspect_container(runtime, client, container) {
+        Ok(_) => true,
+        Err(PodbotError::Container(ContainerError::NotFound { .. })) => false,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                container,
+                "failed to inspect the session container; treating it as still running"
+            );
+            true
+        }
+    }
 }
 
 /// Remove the store only once its container has gone.

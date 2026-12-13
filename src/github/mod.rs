@@ -46,8 +46,9 @@ pub(crate) use private_key::load_private_key_from_dir;
 use retry_metrics::PodbotOctocrabRetryMetrics;
 #[cfg(any(feature = "experimental", test))]
 pub use token_daemon::{
-    ContainerWatcher, DEFAULT_EXPIRY_BUFFER, DaemonShutdown, DaemonShutdownSignal, RefreshContext,
-    run_daemon, run_daemon_with_token, run_daemon_with_watcher,
+    ContainerWatcher, DEFAULT_EXPIRY_BUFFER, DEFAULT_MAX_ATTEMPTS, DaemonShutdown,
+    DaemonShutdownSignal, RefreshContext, run_daemon, run_daemon_with_token,
+    run_daemon_with_watcher,
 };
 #[cfg(any(feature = "experimental", test))]
 pub use token_store::{CONTAINER_TOKEN_DIR, TOKEN_FILE_NAME, TokenStore};
