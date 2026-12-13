@@ -78,6 +78,7 @@ testcontainers = "0.27.3"
 toml = "1.0.6"
 trybuild = { version = "1.0.116", features = ["diff"] }
 tracing-subscriber = { version = "0.3.22", features = ["fmt"] }
+tracing-test = "0.2.6"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

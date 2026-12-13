@@ -2,8 +2,6 @@
 //! removal, preservation of unrelated capabilities, and pass-through of
 //! non-initialize or malformed frames.
 
-use std::sync::{Arc, Mutex};
-
 use proptest::prelude::*;
 use rstest::rstest;
 
@@ -206,126 +204,85 @@ proptest! {
     }
 }
 
-/// Capture the DEBUG events a `tracing` call emits while `run_test` executes.
-///
-/// The subscriber is scoped to the closure, so no global subscriber is
-/// installed and concurrent tests keep their own buffers. Returns `Result` so
-/// callers report capture failures with test-specific context.
-fn capture_debug_logs(run_test: impl FnOnce()) -> Result<String, String> {
-    let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let writer = SharedLogBuffer {
-        buffer: Arc::clone(&buffer),
-    };
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .without_time()
-        .with_ansi(false)
-        .with_writer(writer)
-        .finish();
-
-    tracing::subscriber::with_default(subscriber, run_test);
-
-    let bytes = buffer
-        .lock()
-        .map_err(|error| format!("log buffer lock should not be poisoned: {error}"))?
-        .clone();
-    String::from_utf8(bytes).map_err(|error| format!("logs should be UTF-8: {error}"))
-}
-
 /// Assert that a captured event rendered the `error` field with content.
-fn assert_error_field_has_content(logs: &str) {
-    let field = logs
-        .split_once("error=")
-        .map(|(_, rest)| rest.trim())
-        .unwrap_or_default();
-    assert!(
-        !field.is_empty(),
-        "event should carry a non-empty error field: {logs}"
-    );
-}
-
-#[derive(Clone)]
-struct SharedLogBuffer {
-    buffer: Arc<Mutex<Vec<u8>>>,
-}
-
-impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for SharedLogBuffer {
-    type Writer = SharedLogWriter;
-
-    fn make_writer(&'writer self) -> Self::Writer {
-        SharedLogWriter {
-            buffer: Arc::clone(&self.buffer),
+///
+/// `#[traced_test]` writes each event on its own line, so the field is the
+/// remainder of the line after `error=`.
+fn assert_error_field_has_content(line_marker: &str) {
+    logs_assert(|lines: &[&str]| {
+        let matching = lines
+            .iter()
+            .find(|line| line.contains(line_marker))
+            .ok_or_else(|| format!("no captured line contained {line_marker:?}"))?;
+        let field = matching
+            .split_once("error=")
+            .map(|(_, rest)| rest.trim())
+            .unwrap_or_default();
+        if field.is_empty() {
+            Err(format!(
+                "event should carry a non-empty error field: {matching}"
+            ))
+        } else {
+            Ok(())
         }
-    }
+    });
 }
 
-struct SharedLogWriter {
-    buffer: Arc<Mutex<Vec<u8>>>,
-}
-
-impl std::io::Write for SharedLogWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        let mut buffer = self
-            .buffer
-            .lock()
-            .map_err(|error| std::io::Error::other(error.to_string()))?;
-        buffer.extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
+/// `#[traced_test]` installs one process-global subscriber before any callsite
+/// initialises, so concurrent tests cannot race the callsite-interest cache.
+/// The scoped `with_default` helper used previously did race and failed
+/// intermittently in full-suite runs.
 #[test]
+#[tracing_test::traced_test]
 fn malformed_frames_report_deserialization_failure_with_error() {
     let frame = malformed_initialize_bytes();
-    let logs = capture_debug_logs(|| {
-        assert_eq!(mask_acp_initialize_frame(&frame), frame);
-    })
-    .expect("deserialization logs should be captured");
+    assert_eq!(mask_acp_initialize_frame(&frame), frame);
 
     assert!(
-        logs.contains("ACP frame JSON deserialization failed; forwarding unchanged"),
-        "expected deserialization message: {logs}"
+        logs_contain("ACP frame JSON deserialization failed; forwarding unchanged"),
+        "expected deserialization message"
     );
-    assert_error_field_has_content(&logs);
+    assert_error_field_has_content("ACP frame JSON deserialization failed");
 }
 
 #[test]
+#[tracing_test::traced_test]
 fn unmaskable_frames_report_the_guard_without_an_error_field() {
     let mut frame = session_new_bytes();
     frame.push(b'\n');
-    let logs = capture_debug_logs(|| {
-        assert_eq!(mask_acp_initialize_frame(&frame), frame);
-    })
-    .expect("unmaskable logs should be captured");
+    assert_eq!(mask_acp_initialize_frame(&frame), frame);
 
     assert!(
-        logs.contains("ACP frame is not a maskable initialize request; forwarding unchanged"),
-        "expected unmaskable message: {logs}"
+        logs_contain("ACP frame is not a maskable initialize request; forwarding unchanged"),
+        "expected unmaskable message"
     );
-    assert!(
-        !logs.contains("error="),
-        "unmaskable events must not carry an error field: {logs}"
-    );
+    logs_assert(|lines: &[&str]| {
+        let event = lines
+            .iter()
+            .find(|line| line.contains("not a maskable initialize request"))
+            .ok_or_else(|| String::from("no unmaskable event was captured"))?;
+        if event.contains("error=") {
+            Err(format!(
+                "unmaskable event must not carry an error field: {event}"
+            ))
+        } else {
+            Ok(())
+        }
+    });
 }
 
 /// `serde_json::Value` always serialises, so the failure branch is unreachable
 /// through masking; call the diagnostic directly with a constructed error.
 #[test]
+#[tracing_test::traced_test]
 fn serialization_failure_reports_error_field() {
     let error = serde_json::to_vec(&std::collections::BTreeMap::from([(vec![1_u8], 1_u8)]))
         .expect_err("non-string map keys cannot be serialized");
-    let logs = capture_debug_logs(|| {
-        super::super::super::acp_helpers::log_frame_serialization_failure(&error);
-    })
-    .expect("serialization logs should be captured");
+    super::super::super::acp_helpers::log_frame_serialization_failure(&error);
 
     assert!(
-        logs.contains("ACP frame JSON serialization failed after masking; forwarding unchanged"),
-        "expected serialization message: {logs}"
+        logs_contain("ACP frame JSON serialization failed after masking; forwarding unchanged"),
+        "expected serialization message"
     );
-    assert_error_field_has_content(&logs);
+    assert_error_field_has_content("ACP frame JSON serialization failed after masking");
 }
