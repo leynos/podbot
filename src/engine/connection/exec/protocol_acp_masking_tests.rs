@@ -204,28 +204,42 @@ proptest! {
     }
 }
 
-/// Assert that a captured event rendered the `error` field with content.
+/// Assert that the captured event matching `line_marker` rendered a non-empty
+/// `error` field.
 ///
 /// `#[traced_test]` writes each event on its own line, so the field is the
-/// remainder of the line after `error=`.
-fn assert_error_field_has_content(line_marker: &str) {
-    logs_assert(|lines: &[&str]| {
-        let matching = lines
-            .iter()
-            .find(|line| line.contains(line_marker))
-            .ok_or_else(|| format!("no captured line contained {line_marker:?}"))?;
-        let field = matching
-            .split_once("error=")
-            .map(|(_, rest)| rest.trim())
-            .unwrap_or_default();
-        if field.is_empty() {
-            Err(format!(
-                "event should carry a non-empty error field: {matching}"
-            ))
-        } else {
-            Ok(())
-        }
-    });
+/// remainder of the matching line after `error=`. The helper receives the
+/// lines because `logs_assert` is injected into the annotated test body only.
+fn assert_error_field_has_content(lines: &[&str], line_marker: &str) -> Result<(), String> {
+    let matching = lines
+        .iter()
+        .find(|line| line.contains(line_marker))
+        .ok_or_else(|| format!("no captured line contained {line_marker:?}"))?;
+    let field = matching
+        .split_once("error=")
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or_default();
+    if field.is_empty() {
+        Err(format!(
+            "event should carry a non-empty error field: {matching}"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Assert that the captured event matching `line_marker` carries no `error`
+/// field.
+fn assert_no_error_field(lines: &[&str], line_marker: &str) -> Result<(), String> {
+    let matching = lines
+        .iter()
+        .find(|line| line.contains(line_marker))
+        .ok_or_else(|| format!("no captured line contained {line_marker:?}"))?;
+    if matching.contains("error=") {
+        Err(format!("event must not carry an error field: {matching}"))
+    } else {
+        Ok(())
+    }
 }
 
 /// `#[traced_test]` installs one process-global subscriber before any callsite
@@ -242,7 +256,9 @@ fn malformed_frames_report_deserialization_failure_with_error() {
         logs_contain("ACP frame JSON deserialization failed; forwarding unchanged"),
         "expected deserialization message"
     );
-    assert_error_field_has_content("ACP frame JSON deserialization failed");
+    logs_assert(|lines: &[&str]| {
+        assert_error_field_has_content(lines, "ACP frame JSON deserialization failed")
+    });
 }
 
 #[test]
@@ -256,19 +272,7 @@ fn unmaskable_frames_report_the_guard_without_an_error_field() {
         logs_contain("ACP frame is not a maskable initialize request; forwarding unchanged"),
         "expected unmaskable message"
     );
-    logs_assert(|lines: &[&str]| {
-        let event = lines
-            .iter()
-            .find(|line| line.contains("not a maskable initialize request"))
-            .ok_or_else(|| String::from("no unmaskable event was captured"))?;
-        if event.contains("error=") {
-            Err(format!(
-                "unmaskable event must not carry an error field: {event}"
-            ))
-        } else {
-            Ok(())
-        }
-    });
+    logs_assert(|lines: &[&str]| assert_no_error_field(lines, "not a maskable initialize request"));
 }
 
 /// `serde_json::Value` always serialises, so the failure branch is unreachable
@@ -284,5 +288,7 @@ fn serialization_failure_reports_error_field() {
         logs_contain("ACP frame JSON serialization failed after masking; forwarding unchanged"),
         "expected serialization message"
     );
-    assert_error_field_has_content("ACP frame JSON serialization failed after masking");
+    logs_assert(|lines: &[&str]| {
+        assert_error_field_has_content(lines, "ACP frame JSON serialization failed after masking")
+    });
 }
