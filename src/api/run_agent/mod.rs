@@ -27,8 +27,8 @@ use crate::engine::{
 };
 use crate::error::{ConfigError, ContainerError, PodbotError, Result as PodbotResult};
 use crate::github::{
-    DEFAULT_EXPIRY_BUFFER, DaemonShutdown, GitHubInstallationTokenClient, InstallationAccessToken,
-    RefreshContext, TokenStore,
+    DEFAULT_EXPIRY_BUFFER, DaemonShutdown, DaemonShutdownSignal, GitHubInstallationTokenClient,
+    InstallationAccessToken, RefreshContext, TokenStore,
 };
 
 use daemon::{
@@ -287,15 +287,7 @@ where
             // signals the daemon before the scope joins its thread.
             let guard = DaemonGuard::new(shutdown);
             let daemon = scope.spawn(move || {
-                // A panic must still stop the sandbox: joining alone would
-                // surface it only after the attached agent exits.
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    daemon_loop(&context, signal, initial)
-                }));
-                let result = match outcome {
-                    Ok(result) => result,
-                    Err(_) => Err(daemon_thread_panicked()),
-                };
+                let result = run_daemon_catching_panic(&context, signal, initial);
                 react_to_daemon_result(&result, self.runtime, self.lifecycle, container_id);
                 result
             });
@@ -357,6 +349,21 @@ where
 }
 
 /// Resolve the installation identifier required by the daemon.
+/// Run the daemon loop, converting a panic into a recoverable failure.
+///
+/// A panic must still stop the sandbox: joining alone would surface it only
+/// after the attached agent exits.
+fn run_daemon_catching_panic(
+    context: &RefreshContext<'_>,
+    signal: DaemonShutdownSignal,
+    initial: InstallationAccessToken,
+) -> PodbotResult<()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        daemon_loop(context, signal, initial)
+    }))
+    .unwrap_or_else(|_| Err(daemon_thread_panicked()))
+}
+
 fn installation_id(config: &AppConfig) -> PodbotResult<u64> {
     config.github.installation_id.ok_or_else(|| {
         ConfigError::MissingRequired {

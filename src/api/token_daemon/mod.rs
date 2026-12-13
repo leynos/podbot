@@ -145,39 +145,6 @@ fn container_exists<C: ContainerLifecycleClient + Sync>(
     )
 }
 
-/// Resolve the store key for the session that owns `container`.
-///
-/// `run_agent` names its store after the container name, so an identifier must
-/// be resolved to the same name before tokens are written. Only containers
-/// carrying the podbot managed label are accepted: a daemon must not write
-/// credentials for an unrelated workload.
-fn resolve_session_key<C: ContainerLifecycleClient + Sync>(
-    client: &C,
-    runtime: &tokio::runtime::Handle,
-    container: &str,
-) -> PodbotResult<String> {
-    let inspected = EngineConnector::inspect_container(runtime, client, container)?;
-    let labels = inspected
-        .config
-        .as_ref()
-        .and_then(|config| config.labels.as_ref());
-    if !is_managed(labels) {
-        return Err(ContainerError::NotManaged {
-            container: String::from(container),
-        }
-        .into());
-    }
-
-    let canonical_name = inspected
-        .name
-        .as_deref()
-        .map(|name| name.trim_start_matches('/').to_owned())
-        .filter(|name| !name.is_empty());
-    Ok(canonical_name
-        .or(inspected.id)
-        .unwrap_or_else(|| String::from(container)))
-}
-
 /// Remove the store only once its container has gone.
 ///
 /// While the container exists, the running session owns the mounted token
