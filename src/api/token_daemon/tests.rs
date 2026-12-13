@@ -236,8 +236,10 @@ fn cleanup_follows_the_container_state(
     store: (TempDir, TokenStore),
     #[case] case: CleanupCase,
 ) {
-    let (_runtime_dir, store) = store;
-    store.write_token("token").expect("token should be written");
+    let (_runtime_dir, token_store) = store;
+    token_store
+        .write_token("token")
+        .expect("token should be written");
     let mut client = MockLifecycleClient::new();
     match case {
         CleanupCase::ContainerGone => client
@@ -251,12 +253,12 @@ fn cleanup_follows_the_container_state(
             .returning(|_| Box::pin(async { Err(bollard::errors::Error::RequestTimeoutError) })),
     };
 
-    cleanup_if_session_ended(&client, runtime.handle(), "engine-id", &store)
+    cleanup_if_session_ended(&client, runtime.handle(), "engine-id", &token_store)
         .expect("cleanup should not fail for this case");
 
     let store_should_remain = !matches!(case, CleanupCase::ContainerGone);
     assert_eq!(
-        store.token_path().exists(),
+        token_store.token_path().exists(),
         store_should_remain,
         "unexpected store state for {case:?}"
     );
