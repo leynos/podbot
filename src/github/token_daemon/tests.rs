@@ -63,6 +63,19 @@ fn token() -> InstallationAccessToken {
     .expect("token metadata should be valid")
 }
 
+/// Poll a condition, advancing paused time between checks.
+///
+/// Virtual time only advances when the runtime is idle, so the test cannot
+/// assert immediately after `advance`: the spawned task still needs to run.
+async fn wait_until(mut condition: impl FnMut() -> bool) {
+    for _ in 0..5_000 {
+        if condition() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
 #[rstest]
 fn daemon_writes_token_and_refreshes_before_expiry(daemon: DaemonHarness) {
     let DaemonHarness {
@@ -73,6 +86,8 @@ fn daemon_writes_token_and_refreshes_before_expiry(daemon: DaemonHarness) {
     let shutdown = DaemonShutdown::new();
     let mut signal = shutdown.subscribe();
     let shutdown_for_refresh = shutdown.clone();
+    let refreshes = Arc::new(AtomicUsize::new(0));
+    let refreshes_for_mock = Arc::clone(&refreshes);
     let mut client = MockTokenClient::new();
 
     client
@@ -84,7 +99,9 @@ fn daemon_writes_token_and_refreshes_before_expiry(daemon: DaemonHarness) {
         .times(1)
         .returning(move |_, _| {
             let refresh_shutdown = shutdown_for_refresh.clone();
+            let refresh_count = Arc::clone(&refreshes_for_mock);
             Box::pin(async move {
+                refresh_count.fetch_add(1, Ordering::SeqCst);
                 refresh_shutdown.shutdown();
                 Ok(token())
             })
@@ -103,6 +120,7 @@ fn daemon_writes_token_and_refreshes_before_expiry(daemon: DaemonHarness) {
         });
 
         tokio::time::advance(Duration::from_secs(55 * 60)).await;
+        wait_until(|| refreshes.load(Ordering::SeqCst) > 0).await;
         handle
             .await
             .expect("daemon task should join")
@@ -137,6 +155,7 @@ fn daemon_retries_transient_failures(daemon: DaemonHarness) {
         .returning(|_, _| Box::pin(async { Ok(token()) }));
 
     let store_for_task = store.clone();
+    let token_path = store.token_path().to_path_buf();
     runtime.block_on(async move {
         let handle = tokio::spawn(async move {
             let clock = DefaultClock;
@@ -149,9 +168,10 @@ fn daemon_retries_transient_failures(daemon: DaemonHarness) {
             run_daemon(&context, &mut signal).await
         });
 
-        // Let the backoff elapse so the second acquisition runs and writes
-        // the token, then stop the daemon before its refresh deadline.
+        // Let the backoff elapse and the retry write the token, then stop the
+        // daemon before its refresh deadline.
         tokio::time::advance(Duration::from_secs(2)).await;
+        wait_until(|| token_path.exists()).await;
         shutdown.shutdown();
 
         handle
