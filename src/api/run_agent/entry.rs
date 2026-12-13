@@ -45,6 +45,7 @@ pub fn run_agent(config: &AppConfig, request: &RunRequest) -> PodbotResult<Comma
         clock: &clock,
         env: &env,
         runtime: runtime.handle(),
+        exec_mode: crate::engine::ExecMode::Attached,
     };
     runner.run(config, request)
 }

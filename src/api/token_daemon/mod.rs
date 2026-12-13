@@ -101,12 +101,28 @@ fn resolve_target<C: ContainerLifecycleClient + Sync>(
     // The host side of the mount is the authoritative store: a renamed
     // container keeps its mount, so resolving the directory from the name
     // would diverge from what the sandbox actually reads.
-    let session_dir = inspected
+    let token_mount = inspected
         .mounts
         .unwrap_or_default()
-        .iter()
+        .into_iter()
         .find(|mount| mount.destination.as_deref() == Some(crate::github::CONTAINER_TOKEN_DIR))
-        .and_then(|mount| mount.source.as_deref())
+        .ok_or_else(|| {
+            PodbotError::from(ConfigError::MissingRequired {
+                field: String::from("container.token_mount"),
+            })
+        })?;
+    // The token directory is mounted read-only. A writable mount at the same
+    // path is a workspace, and writing a token into it or deleting it on
+    // cleanup would corrupt operator data.
+    if token_mount.rw == Some(true) {
+        return Err(ConfigError::InvalidValue {
+            field: String::from("container.token_mount"),
+            reason: String::from("the token mount must be read-only"),
+        }
+        .into());
+    }
+    let session_dir = token_mount
+        .source
         .filter(|source| !source.trim().is_empty())
         .map(camino::Utf8PathBuf::from)
         .ok_or_else(|| {

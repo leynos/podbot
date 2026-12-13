@@ -1,0 +1,203 @@
+//! Shared test doubles for the agent lifecycle.
+//!
+//! The `mock!` types cannot be re-exported across modules, so every port
+//! double, the harness that owns them, and the common fixtures live here and
+//! are used by both the lifecycle and end-to-end run tests.
+
+use std::io;
+use std::process::Output;
+use std::time::Duration;
+
+use bollard::models::ContainerCreateResponse;
+use mockable::{DefaultClock, MockEnv};
+use mockall::mock;
+use rstest::fixture;
+
+use super::super::*;
+use crate::api::{BranchName, RepositoryRef, WorkspacePath};
+use crate::engine::{ContainerSecurityOptions, CreateContainerRequest};
+use crate::error::GitHubError;
+
+mock! {
+    pub Creator {}
+    impl ContainerCreator for Creator {
+        fn create_container(
+            &self,
+            options: Option<bollard::query_parameters::CreateContainerOptions>,
+            config: bollard::models::ContainerCreateBody,
+        ) -> crate::engine::CreateContainerFuture<'_>;
+    }
+}
+
+mock! {
+    pub Lifecycle {}
+    impl ContainerLifecycleClient for Lifecycle {
+        fn start_container(&self, container_id: &str) -> crate::engine::StartContainerFuture<'_>;
+        fn stop_container(
+            &self,
+            container_id: &str,
+            grace_seconds: i32,
+        ) -> crate::engine::StopContainerFuture<'_>;
+        fn remove_container(
+            &self,
+            container_id: &str,
+            force: bool,
+        ) -> crate::engine::RemoveContainerFuture<'_>;
+        fn inspect_container(
+            &self,
+            container_id: &str,
+        ) -> crate::engine::InspectContainerFuture<'_>;
+        fn list_containers(
+            &self,
+            label_filter: &str,
+        ) -> crate::engine::ListContainersFuture<'_>;
+    }
+}
+
+mock! {
+    pub Exec {}
+    impl ContainerExecClient for Exec {
+        fn create_exec(
+            &self,
+            container_id: &str,
+            options: bollard::exec::CreateExecOptions<String>,
+        ) -> crate::engine::CreateExecFuture<'_>;
+        fn start_exec(
+            &self,
+            exec_id: &str,
+            options: Option<bollard::exec::StartExecOptions>,
+        ) -> crate::engine::StartExecFuture<'_>;
+        fn inspect_exec(&self, exec_id: &str) -> crate::engine::InspectExecFuture<'_>;
+        fn resize_exec(
+            &self,
+            exec_id: &str,
+            options: bollard::exec::ResizeExecOptions,
+        ) -> crate::engine::ResizeExecFuture<'_>;
+    }
+}
+
+mock! {
+    pub Uploader {}
+    impl ContainerUploader for Uploader {
+        fn upload_to_container(
+            &self,
+            container_id: &str,
+            options: Option<bollard::query_parameters::UploadToContainerOptions>,
+            archive_bytes: Vec<u8>,
+        ) -> crate::engine::UploadToContainerFuture<'_>;
+    }
+}
+
+/// Host command runner that fails if the lifecycle asks it to run anything.
+pub struct StubHostRunner;
+
+impl HostCommandRunner for StubHostRunner {
+    fn run_command(&self, _program: &str, _args: &[&str]) -> io::Result<Output> {
+        Err(io::Error::other("unexpected host command"))
+    }
+}
+
+mock! {
+    pub TokenClient {}
+    impl GitHubInstallationTokenClient for TokenClient {
+        fn acquire_installation_token(
+            &self,
+            installation_id: u64,
+            expiry_buffer: Duration,
+        ) -> crate::github::BoxFuture<'_, Result<InstallationAccessToken, GitHubError>>;
+    }
+}
+
+/// Mock ports and a current-thread runtime shared by every scenario.
+pub struct Harness {
+    pub creator: MockCreator,
+    pub lifecycle: MockLifecycle,
+    pub exec: MockExec,
+    pub uploader: MockUploader,
+    pub host_runner: StubHostRunner,
+    pub env: MockEnv,
+    pub clock: DefaultClock,
+    pub runtime: tokio::runtime::Runtime,
+}
+
+impl Harness {
+    pub fn new() -> Self {
+        Self {
+            creator: MockCreator::new(),
+            lifecycle: MockLifecycle::new(),
+            exec: MockExec::new(),
+            uploader: MockUploader::new(),
+            host_runner: StubHostRunner,
+            env: MockEnv::new(),
+            clock: DefaultClock,
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("test runtime should build"),
+        }
+    }
+
+    pub fn runner(
+        &self,
+    ) -> AgentRunner<
+        '_,
+        MockCreator,
+        MockLifecycle,
+        MockExec,
+        MockUploader,
+        StubHostRunner,
+        MockTokenClient,
+    > {
+        AgentRunner {
+            creator: &self.creator,
+            lifecycle: &self.lifecycle,
+            exec: &self.exec,
+            uploader: &self.uploader,
+            host_runner: &self.host_runner,
+            token_client: None,
+            clock: &self.clock,
+            env: &self.env,
+            runtime: self.runtime.handle(),
+            exec_mode: crate::engine::ExecMode::Detached,
+        }
+    }
+}
+
+#[fixture]
+pub fn harness() -> Harness {
+    Harness::new()
+}
+
+pub fn run_plan() -> RunPlan {
+    RunPlan {
+        session_id: String::from("session-1"),
+        container_name: String::from("podbot-session-1"),
+        create_request: CreateContainerRequest::new(
+            "ghcr.io/example/sandbox:latest",
+            ContainerSecurityOptions::default(),
+        )
+        .expect("request construction should succeed"),
+        workspace_path: WorkspacePath::parse("/workspace/owner/name")
+            .expect("workspace path should be valid"),
+        repository: RepositoryRef::parse("owner/name").expect("repository should be valid"),
+        branch: BranchName::parse("main").expect("branch should be valid"),
+        askpass_path: crate::api::AskpassPath::parse("/usr/local/bin/git-askpass")
+            .expect("askpass path should be valid"),
+        token_store: None,
+        installation_id: None,
+    }
+}
+
+pub fn server_error(status_code: u16) -> bollard::errors::Error {
+    bollard::errors::Error::DockerResponseServerError {
+        status_code,
+        message: String::from("engine rejected request"),
+    }
+}
+
+pub fn created_response() -> ContainerCreateResponse {
+    ContainerCreateResponse {
+        id: String::from("ctr"),
+        warnings: Vec::new(),
+    }
+}

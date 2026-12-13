@@ -164,7 +164,7 @@ pub async fn run_daemon_with_watcher(
         return Ok(());
     }
 
-    let Some(token) = acquire_with_retries(context, shutdown).await? else {
+    let Some(token) = acquire_with_retries(context, shutdown, watcher).await? else {
         return Ok(());
     };
     // The container can disappear during the initial acquisition; do not
@@ -172,7 +172,7 @@ pub async fn run_daemon_with_watcher(
     if container_ended(watcher) {
         return Ok(());
     }
-    persist_token(context, &token)?;
+    persist_token(context, &token, watcher)?;
 
     refresh_loop(context, shutdown, token, watcher).await
 }
@@ -206,7 +206,7 @@ async fn refresh_loop(
         if container_ended(watcher) {
             return Ok(());
         }
-        let Some(refreshed) = acquire_with_retries(context, shutdown).await? else {
+        let Some(refreshed) = acquire_with_retries(context, shutdown, watcher).await? else {
             return Ok(());
         };
         // Re-check before persisting: removal during the acquisition would
@@ -214,7 +214,10 @@ async fn refresh_loop(
         if container_ended(watcher) {
             return Ok(());
         }
-        persist_token(context, &refreshed)?;
+        persist_token(context, &refreshed, watcher)?;
+        if container_ended(watcher) {
+            return Ok(());
+        }
         token = refreshed;
     }
     Ok(())
@@ -247,8 +250,17 @@ async fn wait_for_refresh(
 fn persist_token(
     context: &RefreshContext<'_>,
     token: &InstallationAccessToken,
+    watcher: Option<ContainerWatcher<'_>>,
 ) -> Result<(), PodbotError> {
     context.store.write_token(token.token())?;
+    // A pre-write check cannot stop a removal that lands during the write.
+    // Re-check afterwards and remove the store, so a store never outlives the
+    // container it belongs to. Both removal paths therefore end without a
+    // store: teardown deletes it, or this compensation does.
+    if container_ended(watcher) {
+        context.store.cleanup()?;
+        return Ok(());
+    }
     info!(
         installation_id = context.installation_id,
         refresh_after = ?token.refresh_after(),
@@ -263,12 +275,13 @@ fn persist_token(
 async fn acquire_with_retries(
     context: &RefreshContext<'_>,
     shutdown: &mut DaemonShutdownSignal,
+    watcher: Option<ContainerWatcher<'_>>,
 ) -> Result<Option<InstallationAccessToken>, PodbotError> {
     let mut attempt = 0;
 
     loop {
         attempt += 1;
-        match acquire_once(context, shutdown).await {
+        match acquire_once(context, shutdown, watcher).await {
             Ok(Some(token)) => {
                 // Shutdown may arrive while the request is in flight. Drop the
                 // result rather than publishing a token nobody is waiting for.
@@ -295,16 +308,32 @@ async fn acquire_with_retries(
 async fn acquire_once(
     context: &RefreshContext<'_>,
     shutdown: &mut DaemonShutdownSignal,
+    watcher: Option<ContainerWatcher<'_>>,
 ) -> Result<Option<InstallationAccessToken>, PodbotError> {
-    // A stalled request must not hold shutdown hostage: whichever resolves
-    // first wins, and a shutdown that arrives during the request drops it.
+    // A stalled request must not hold the daemon hostage: shutdown or the
+    // container disappearing both release it, and the token is dropped.
     let acquisition = context
         .client
         .acquire_installation_token(context.installation_id, DEFAULT_EXPIRY_BUFFER);
     tokio::select! {
         biased;
         () = shutdown.wait() => Ok(None),
+        () = wait_for_container_end(watcher) => Ok(None),
         result = acquisition => result.map(Some).map_err(PodbotError::from),
+    }
+}
+
+/// Resolve once the watcher reports the container gone.
+///
+/// Without a watcher this never resolves, leaving the other branches in
+/// control. Polling is cheap relative to the token request it guards.
+async fn wait_for_container_end(watcher: Option<ContainerWatcher<'_>>) {
+    let Some(active) = watcher else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    while active.is_running() {
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 

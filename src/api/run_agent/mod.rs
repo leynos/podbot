@@ -14,6 +14,8 @@ mod daemon;
 mod entry;
 mod request;
 #[cfg(test)]
+mod run_tests;
+#[cfg(test)]
 mod tests;
 
 use mockable::{Clock, Env};
@@ -22,7 +24,7 @@ use crate::api::{CommandOutcome, GitIdentityParams, RunRequest, configure_contai
 use crate::config::{AppConfig, WorkspaceSource};
 use crate::engine::{
     ContainerCreator, ContainerExecClient, ContainerLifecycleClient, ContainerUploader,
-    CredentialUploadRequest, EngineConnector, HostCommandRunner, RepositoryCloneRequest,
+    CredentialUploadRequest, EngineConnector, ExecMode, HostCommandRunner, RepositoryCloneRequest,
     block_on_runtime_handle, clone_repository_into_workspace,
 };
 use crate::error::{ConfigError, ContainerError, PodbotError, Result as PodbotResult};
@@ -69,6 +71,8 @@ where
     pub(crate) env: &'a dyn Env,
     /// Runtime handle used for blocking engine calls.
     pub(crate) runtime: &'a tokio::runtime::Handle,
+    /// Exec mode for the agent session; attached in production.
+    pub(crate) exec_mode: ExecMode,
 }
 
 impl<C, L, E, U, H, T> AgentRunner<'_, C, L, E, U, H, T>
@@ -234,7 +238,7 @@ where
         let engine_request = crate::engine::ExecRequest::new(
             request.container(),
             request.command().to_vec(),
-            request.mode().into(),
+            self.exec_mode,
         )?
         .with_tty(request.tty())
         .with_env(Some(agent_environment(plan)));

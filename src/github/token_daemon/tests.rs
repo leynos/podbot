@@ -78,11 +78,7 @@ async fn wait_until(mut condition: impl FnMut() -> bool) {
 
 #[rstest]
 fn daemon_writes_token_and_refreshes_before_expiry(daemon: DaemonHarness) {
-    let DaemonHarness {
-        runtime,
-        store,
-        _runtime_dir: _dir,
-    } = daemon;
+    let DaemonHarness { runtime, store, .. } = daemon;
     let shutdown = DaemonShutdown::new();
     let mut signal = shutdown.subscribe();
     let shutdown_for_refresh = shutdown.clone();
@@ -130,11 +126,7 @@ fn daemon_writes_token_and_refreshes_before_expiry(daemon: DaemonHarness) {
 
 #[rstest]
 fn daemon_retries_transient_failures(daemon: DaemonHarness) {
-    let DaemonHarness {
-        runtime,
-        store,
-        _runtime_dir: _dir,
-    } = daemon;
+    let DaemonHarness { runtime, store, .. } = daemon;
     let shutdown = DaemonShutdown::new();
     let mut signal = shutdown.subscribe();
     let mut client = MockTokenClient::new();
@@ -187,11 +179,7 @@ fn daemon_retries_transient_failures(daemon: DaemonHarness) {
 
 #[rstest]
 fn daemon_fails_closed_after_exhausting_retries(daemon: DaemonHarness) {
-    let DaemonHarness {
-        runtime,
-        store,
-        _runtime_dir: _dir,
-    } = daemon;
+    let DaemonHarness { runtime, store, .. } = daemon;
     let shutdown = DaemonShutdown::new();
     let mut signal = shutdown.subscribe();
     let mut client = MockTokenClient::new();
@@ -233,11 +221,7 @@ fn daemon_fails_closed_after_exhausting_retries(daemon: DaemonHarness) {
 
 #[rstest]
 fn shutdown_before_start_skips_acquisition(daemon: DaemonHarness) {
-    let DaemonHarness {
-        runtime,
-        store,
-        _runtime_dir: _dir,
-    } = daemon;
+    let DaemonHarness { runtime, store, .. } = daemon;
     let shutdown = DaemonShutdown::new();
     let mut signal = shutdown.subscribe();
     shutdown.shutdown();
@@ -260,11 +244,7 @@ fn shutdown_before_start_skips_acquisition(daemon: DaemonHarness) {
 
 #[rstest]
 fn shutdown_during_acquisition_discards_the_token(daemon: DaemonHarness) {
-    let DaemonHarness {
-        runtime,
-        store,
-        _runtime_dir: _dir,
-    } = daemon;
+    let DaemonHarness { runtime, store, .. } = daemon;
     let shutdown = DaemonShutdown::new();
     let mut signal = shutdown.subscribe();
     let shutdown_for_acquire = shutdown.clone();
@@ -303,11 +283,7 @@ fn shutdown_during_acquisition_discards_the_token(daemon: DaemonHarness) {
 
 #[rstest]
 fn shutdown_interrupts_retry_backoff(daemon: DaemonHarness) {
-    let DaemonHarness {
-        runtime,
-        store,
-        _runtime_dir: _dir,
-    } = daemon;
+    let DaemonHarness { runtime, store, .. } = daemon;
     let shutdown = DaemonShutdown::new();
     let mut signal = shutdown.subscribe();
     let attempts = Arc::new(AtomicUsize::new(0));
@@ -352,11 +328,7 @@ fn shutdown_interrupts_retry_backoff(daemon: DaemonHarness) {
 
 #[rstest]
 fn shutdown_interrupts_a_pending_acquisition(daemon: DaemonHarness) {
-    let DaemonHarness {
-        runtime,
-        store,
-        _runtime_dir: _dir,
-    } = daemon;
+    let DaemonHarness { runtime, store, .. } = daemon;
     let shutdown = DaemonShutdown::new();
     let mut signal = shutdown.subscribe();
     let shutdown_for_timer = shutdown.clone();
@@ -380,7 +352,7 @@ fn shutdown_interrupts_a_pending_acquisition(daemon: DaemonHarness) {
             store: &store,
             clock: &clock,
         };
-        let result = acquire_once(&context, &mut signal).await;
+        let result = acquire_once(&context, &mut signal, None).await;
 
         assert!(
             matches!(result, Ok(None)),
@@ -395,4 +367,30 @@ fn backoff_doubles_up_to_the_cap() {
     assert_eq!(backoff_delay(2), Duration::from_secs(2));
     assert_eq!(backoff_delay(3), Duration::from_secs(4));
     assert_eq!(backoff_delay(10), MAX_BACKOFF);
+}
+
+#[rstest]
+fn a_write_during_removal_is_compensated(daemon: DaemonHarness) {
+    let DaemonHarness { runtime, store, .. } = daemon;
+    // The watcher reports alive before the write and gone afterwards,
+    // modelling removal landing between the check and the write.
+    let checks = Arc::new(AtomicUsize::new(0));
+    let checks_for_watcher = Arc::clone(&checks);
+    let watcher_check = move || checks_for_watcher.fetch_add(1, Ordering::SeqCst) == 0;
+    let watcher = ContainerWatcher::new(&watcher_check);
+    let context = RefreshContext {
+        client: &MockTokenClient::new(),
+        installation_id: 42,
+        store: &store,
+        clock: &DefaultClock,
+    };
+
+    runtime.block_on(async {
+        persist_token(&context, &token(), Some(watcher)).expect("persist should not fail");
+    });
+
+    assert!(
+        !store.session_dir().exists(),
+        "a write racing removal must not leave a store behind"
+    );
 }
