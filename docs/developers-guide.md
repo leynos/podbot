@@ -838,10 +838,12 @@ messages “ACP frame JSON deserialization failed; forwarding unchanged”, “A
 frame is not a maskable initialize request; forwarding unchanged”, and “ACP
 frame JSON serialization failed after masking; forwarding unchanged”. Only the
 first and third carry `error = %error`. The deserialization and unmaskable
-diagnostics are exercised end to end through `mask_acp_initialize_frame` with a
-scoped `tracing` subscriber. The serialization-failure branch is not reachable
-with `serde_json::Value`, because a `Value` always serializes; its diagnostic
-is unit-tested by calling the private helper with a constructed
+diagnostics are exercised end to end through `mask_acp_initialize_frame` under
+`#[tracing_test::traced_test]`, which installs one process-global subscriber
+before any callsite initializes so parallel tests cannot race the
+callsite-interest cache. The serialization-failure branch is not reachable with
+`serde_json::Value`, because a `Value` always serializes; its diagnostic is
+unit-tested by calling the private helper with a constructed
 `serde_json::Error`. On each branch, the masker returns the original bytes
 unchanged, so a serialization failure never forwards partial rewritten bytes.
 These helpers belong to this initial-frame masker, not general JSON or logging
@@ -1183,10 +1185,10 @@ that delegate to those APIs.
 
 ### 10.1. Feature matrix
 
-| Feature        | Default | Enables                                                       |
-| -------------- | ------- | ------------------------------------------------------------- |
-| `cli`          | Yes     | `clap` dependency; `podbot::cli`                              |
-| `experimental` | No      | Experimental orchestration API and matching CLI command paths |
+| Feature        | Default | Enables                                                                                    |
+| -------------- | ------- | ------------------------------------------------------------------------------------------ |
+| `cli`          | Yes     | `clap` and optional `tracing-subscriber` dependencies; `podbot::cli`; `PODBOT_LOG` (§10.5) |
+| `experimental` | No      | Experimental orchestration API and matching CLI command paths                              |
 
 ### 10.2. Adding a new feature-gated item
 
@@ -1230,6 +1232,14 @@ When adding new public modules or dependencies:
   `optional = true` in `Cargo.toml`.
 - Run `cargo check --no-default-features` after any change to the public
   module structure to verify the boundary is intact.
+
+### 10.5. CLI diagnostic logging
+
+The `cli` feature also enables the optional `tracing-subscriber` dependency.
+`src/main.rs` installs a subscriber from `PODBOT_LOG` at startup and writes
+diagnostics to standard error; unset, empty, or `off` values leave tracing
+disabled. The library never installs a global subscriber, so embedding
+applications keep ownership of their own diagnostics pipeline.
 
 ## 11. Stable public library boundary
 
@@ -1517,8 +1527,15 @@ The `Cargo.toml` `[dev-dependencies]` section includes:
   output.
 - **tempfile** — creates temporary directories for integration tests that
   write to the filesystem; used by key-loading and audit-target tests.
-- **tracing-subscriber** — used in unit tests to capture `tracing` output
-  via a custom `MakeWriter` without installing a global subscriber.
+- **tracing-subscriber** — also an optional runtime dependency enabled by the
+  `cli` feature; the CLI boundary installs it from `PODBOT_LOG` (see §10.5). In
+  unit tests it captures `tracing` output via a custom `MakeWriter`.
+- **tracing-test** — provides `#[tracing_test::traced_test]`, which installs one
+  process-global subscriber before any callsite initializes and captures events
+  per test-name span. It removes the callsite-interest race that a scoped
+  `with_default` subscriber can hit in parallel runs. The ACP masking tests in
+  `src/engine/connection/exec/protocol_acp_masking_tests.rs` and the
+  terminal-size diagnostics tests use it.
 - **http** — provides `http::StatusCode` for constructing Octocrab error
   variants in unit tests; kept as a direct dev-dependency to avoid relying on
   transitive re-exports.
