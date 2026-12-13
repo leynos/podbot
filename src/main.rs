@@ -23,6 +23,9 @@ use podbot::config::{AppConfig, load_config};
 use podbot::error::ConfigError;
 use podbot::error::Result as PodbotResult;
 
+/// Environment variable that opts the CLI into tracing diagnostics.
+const DIAGNOSTIC_LOG_ENV: &str = "PODBOT_LOG";
+
 /// Application entry point.
 ///
 /// Loads configuration with layered precedence via `OrthoConfig`, then dispatches
@@ -33,6 +36,7 @@ use podbot::error::Result as PodbotResult;
 fn main() -> EyreResult<()> {
     // Parse CLI first (for subcommand dispatch and global options).
     let cli = Cli::parse();
+    init_diagnostics(&mockable::DefaultEnv)?;
 
     // Load configuration with layered precedence: defaults < file < env < CLI.
     // The CLI is passed to extract --config, --engine-socket, and --image.
@@ -44,6 +48,54 @@ fn main() -> EyreResult<()> {
             std::process::exit(normalize_process_exit_code(code))
         }
         Err(error) => Err(Report::from(error)),
+    }
+}
+
+/// Install the opt-in tracing subscriber used for operator diagnostics.
+///
+/// `PODBOT_LOG` accepts `error`, `warn`, `info`, `debug`, or `trace`. Unset,
+/// empty, or `off` leaves tracing disabled, preserving the CLI's quiet default.
+/// Diagnostics are written to stderr so protocol traffic on stdout is never
+/// corrupted. For example, `PODBOT_LOG=debug podbot exec ...` reports why
+/// terminal-size detection returned no dimensions.
+///
+/// The environment reader is injected so tests never read or change the
+/// process environment.
+///
+/// # Errors
+///
+/// Returns an error when `PODBOT_LOG` is set to an unrecognised level or when
+/// another global subscriber is already installed.
+fn init_diagnostics<E: mockable::Env>(env: &E) -> EyreResult<()> {
+    let configured = env.string(DIAGNOSTIC_LOG_ENV);
+    let Some(level) = parse_diagnostic_level(configured.as_deref())? else {
+        return Ok(());
+    };
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_writer(std::io::stderr)
+        .finish();
+    tracing::subscriber::set_global_default(subscriber).map_err(Report::from)
+}
+
+/// Parse a `PODBOT_LOG` value into a tracing level.
+///
+/// For example, `Some("DEBUG")` yields `Some(Level::DEBUG)`, while `None`,
+/// `Some("")`, and `Some("off")` yield `None`.
+fn parse_diagnostic_level(value: Option<&str>) -> EyreResult<Option<tracing::Level>> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "off" => Ok(None),
+        "error" => Ok(Some(tracing::Level::ERROR)),
+        "warn" => Ok(Some(tracing::Level::WARN)),
+        "info" => Ok(Some(tracing::Level::INFO)),
+        "debug" => Ok(Some(tracing::Level::DEBUG)),
+        "trace" => Ok(Some(tracing::Level::TRACE)),
+        other => eyre::bail!(
+            "{DIAGNOSTIC_LOG_ENV} must be error, warn, info, debug, trace or off; got {other:?}"
+        ),
     }
 }
 

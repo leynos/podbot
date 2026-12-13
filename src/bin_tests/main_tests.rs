@@ -16,6 +16,7 @@ use super::{
 };
 use super::{normalize_process_exit_code, run};
 
+mod diagnostics_tests;
 #[cfg(feature = "experimental")]
 mod observability_helpers;
 #[cfg(feature = "experimental")]

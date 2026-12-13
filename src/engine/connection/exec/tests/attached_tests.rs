@@ -59,6 +59,38 @@ fn exec_async_attached_resize_behaviour(runtime: RuntimeFixture, #[case] case: A
     assert_attached_success_exit_code(&result);
 }
 
+/// A non-TTY attached session skips resize and logs why, so the CLI can
+/// explain the skipped detection without consulting the size provider.
+///
+/// `#[traced_test]` captures the event through the process-global subscriber
+/// installed for this test's span.
+#[rstest]
+#[tracing_test::traced_test]
+fn exec_async_attached_logs_skipped_resize_without_tty(runtime: RuntimeFixture) {
+    let runtime_handle = runtime.expect("runtime fixture should initialize");
+    let mut client = MockExecClient::new();
+    setup_create_exec_expectation(&mut client, "exec-7", false);
+    setup_start_exec_attached(&mut client, false, vec![]);
+    client.expect_resize_exec().never();
+    setup_inspect_exec_once(&mut client, Some(0));
+
+    let request = make_attached_exec_request("sandbox-log", false)
+        .expect("attached exec request should build");
+    let terminal_size_provider = make_terminal_size_provider(120, 42);
+
+    execute_and_assert_success(&runtime_handle, &client, &request, &terminal_size_provider)
+        .expect("attached exec should succeed");
+
+    assert!(
+        logs_contain("terminal size detection skipped because the exec request has no tty"),
+        "non-TTY resize skip should be logged"
+    );
+    assert!(
+        logs_contain("sandbox-log"),
+        "resize skip should include the container id"
+    );
+}
+
 #[rstest]
 fn exec_async_attached_propagates_resize_failures(runtime: RuntimeFixture) {
     let runtime_handle = runtime.expect("runtime fixture should initialize");
