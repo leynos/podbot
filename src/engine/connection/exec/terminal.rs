@@ -38,12 +38,26 @@ impl TerminalSizeProvider for SystemTerminalSizeProvider {
     fn terminal_size(&self) -> Option<TerminalSize> {
         let stdin_is_terminal = std::io::stdin().is_terminal();
         let stdout_is_terminal = std::io::stdout().is_terminal();
-        match detect_terminal_size(stdin_is_terminal, stdout_is_terminal, run_stty_size) {
-            Ok(size) => Some(size),
-            Err(error) => {
-                log_detection_failure(&error);
-                None
-            }
+        terminal_size_with(stdin_is_terminal, stdout_is_terminal, run_stty_size)
+    }
+}
+
+/// Observe one detection attempt and map any failure to `None`.
+///
+/// This is the single logging boundary. The stream flags and the `stty` runner
+/// are parameters so every failure path can be driven deterministically
+/// without a real terminal, while `SystemTerminalSizeProvider` supplies the
+/// process stream state and the host `stty` command.
+fn terminal_size_with(
+    stdin_is_terminal: bool,
+    stdout_is_terminal: bool,
+    run_stty: impl FnOnce() -> std::io::Result<Output>,
+) -> Option<TerminalSize> {
+    match detect_terminal_size(stdin_is_terminal, stdout_is_terminal, run_stty) {
+        Ok(size) => Some(size),
+        Err(error) => {
+            log_detection_failure(&error);
+            None
         }
     }
 }

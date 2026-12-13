@@ -173,6 +173,93 @@ fn terminal_size_logs_non_terminal_stdio_and_returns_none() {
     );
 }
 
+/// The logging boundary reports the non-TTY failure and returns `None`.
+#[test]
+#[tracing_test::traced_test]
+fn terminal_size_with_logs_non_terminal_and_returns_none() {
+    let result = super::terminal_size_with(false, true, || {
+        panic!("stty must not run when stdio is not a terminal")
+    });
+
+    assert!(
+        result.is_none(),
+        "a non-terminal stream should yield no size"
+    );
+    assert!(logs_contain(
+        "terminal size detection skipped because stdin or stdout is not a terminal"
+    ));
+    assert!(logs_contain("stdin_is_terminal=false"));
+}
+
+/// The logging boundary reports a spawn failure and returns `None`.
+#[test]
+#[tracing_test::traced_test]
+fn terminal_size_with_logs_spawn_failure_and_returns_none() {
+    let result = super::terminal_size_with(true, true, || {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "stty not found",
+        ))
+    });
+
+    assert!(result.is_none(), "a spawn failure should yield no size");
+    assert!(logs_contain(
+        "failed to execute stty to detect terminal size"
+    ));
+    assert!(logs_contain("command=\"stty\""));
+    assert!(logs_contain("stty not found"));
+}
+
+/// The logging boundary reports a non-zero status with its details and returns
+/// `None`.
+#[cfg(unix)]
+#[test]
+#[tracing_test::traced_test]
+fn terminal_size_with_logs_status_failure_and_returns_none() {
+    let result = super::terminal_size_with(
+        true,
+        true,
+        stty_runner(Ok(output_with(1, b"partial", b"Inappropriate ioctl"))),
+    );
+
+    assert!(result.is_none(), "a non-zero status should yield no size");
+    assert!(logs_contain("stty size exited with a non-zero status"));
+    assert!(logs_contain("exit_code=Some(1)"));
+    assert!(logs_contain("Inappropriate ioctl"));
+}
+
+/// The logging boundary reports invalid UTF-8 with the raw bytes and returns
+/// `None`.
+#[test]
+#[tracing_test::traced_test]
+fn terminal_size_with_logs_invalid_utf8_and_returns_none() {
+    let result = super::terminal_size_with(
+        true,
+        true,
+        stty_runner(Ok(successful_output_with(&[0xff, 0xfe]))),
+    );
+
+    assert!(result.is_none(), "invalid UTF-8 should yield no size");
+    assert!(logs_contain("stty size output is not valid UTF-8"));
+    assert!(logs_contain("stdout_bytes"));
+}
+
+/// The logging boundary reports unparsable output with the raw stdout and
+/// returns `None`.
+#[test]
+#[tracing_test::traced_test]
+fn terminal_size_with_logs_unparsable_output_and_returns_none() {
+    let result = super::terminal_size_with(
+        true,
+        true,
+        stty_runner(Ok(successful_output_with(b"not a size"))),
+    );
+
+    assert!(result.is_none(), "unparsable output should yield no size");
+    assert!(logs_contain("failed to parse stty size output"));
+    assert!(logs_contain("not a size"));
+}
+
 /// The boundary logs the spawn failure variant.
 #[test]
 #[tracing_test::traced_test]
