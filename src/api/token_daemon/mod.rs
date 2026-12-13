@@ -125,6 +125,7 @@ fn resolve_target<C: ContainerLifecycleClient + Sync>(
 }
 
 /// Resolved standalone-daemon target.
+#[derive(Debug)]
 struct DaemonTarget {
     /// Store key, matching the container name `run_agent` uses.
     session_key: String,

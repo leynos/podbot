@@ -116,13 +116,13 @@ pub struct RefreshContext<'a> {
 /// of engine dependencies; callers supply the check.
 #[derive(Clone, Copy)]
 pub struct ContainerWatcher<'a> {
-    is_running: &'a dyn Fn() -> bool,
+    is_running: &'a (dyn Fn() -> bool + Send + Sync),
 }
 
 impl<'a> ContainerWatcher<'a> {
     /// Wrap a running-state check.
     #[must_use]
-    pub const fn new(is_running: &'a dyn Fn() -> bool) -> Self {
+    pub const fn new(is_running: &'a (dyn Fn() -> bool + Send + Sync)) -> Self {
         Self { is_running }
     }
 
