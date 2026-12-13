@@ -5,10 +5,9 @@
 //! values, configure Git identity, acquire and refresh a GitHub App token,
 //! prepare the workspace, and launch the agent with an attached terminal.
 //!
-//! Every dependency is injected through a port so the lifecycle can be tested
-//! without a container engine, GitHub, or a real clock. Teardown is explicit:
-//! the container is stopped and removed on success and on every failure path,
-//! and the host-side token store is always cleaned up.
+//! Every dependency is injected so the lifecycle is testable without an
+//! engine, GitHub, or a real clock. Teardown is explicit: the container is
+//! stopped and removed on every path.
 
 mod daemon;
 mod entry;
@@ -306,9 +305,8 @@ where
 
     /// Confirm the container mounts the token directory the daemon writes.
     ///
-    /// A store written to a directory the container never mounted is silently
-    /// useless. Checking the live mounts after start catches a mislabelled or
-    /// host-mounted container before the agent runs without refresh.
+    /// A store the container never mounted is silently useless, so check the
+    /// live mounts before the agent runs without refresh.
     fn verify_token_mount(&self, plan: &RunPlan, container_id: &str) -> PodbotResult<()> {
         if plan.token_store.is_none() {
             return Ok(());
@@ -353,10 +351,8 @@ where
 }
 
 /// Resolve the installation identifier required by the daemon.
-/// Run the daemon loop, converting a panic into a recoverable failure.
-///
-/// A panic must still stop the sandbox: joining alone would surface it only
-/// after the attached agent exits.
+/// Run the daemon loop, converting a panic into a recoverable failure so the
+/// sandbox still stops rather than waiting for the agent to exit.
 fn run_daemon_catching_panic(
     context: &RefreshContext<'_>,
     signal: DaemonShutdownSignal,

@@ -78,64 +78,64 @@ fn expect_teardown(harness: &mut Harness) {
         .returning(|_, _| Box::pin(async { Ok(()) }));
 }
 
-#[rstest]
-fn a_successful_run_tears_down_and_reports_success() {
-    let mut harness = Harness::new();
-    expect_create_and_start(&mut harness);
-    expect_agent_exit(&mut harness, 0);
-    expect_teardown(&mut harness);
-    let runner = harness.runner();
-
-    let outcome = runner
-        .run(&run_config(), &run_request())
-        .expect("a successful run should return an outcome");
-
-    assert_eq!(outcome, CommandOutcome::Success);
+/// Expected outcome for one end-to-end run scenario.
+enum Scenario {
+    Success,
+    StartFailure,
+    AgentExit(i64),
 }
 
 #[rstest]
-fn a_start_failure_tears_down_and_reports_the_error() {
+#[case::success(Scenario::Success)]
+#[case::start_failure(Scenario::StartFailure)]
+#[case::non_zero_agent_exit(Scenario::AgentExit(42))]
+fn run_drives_the_lifecycle_and_maps_the_outcome(#[case] scenario: Scenario) {
     let mut harness = Harness::new();
-    harness
-        .creator
-        .expect_create_container()
-        .times(1)
-        .returning(|_, _| Box::pin(async { Ok(created_response()) }));
-    harness
-        .lifecycle
-        .expect_start_container()
-        .returning(|_| Box::pin(async { Err(server_error(500)) }));
-    harness
-        .lifecycle
-        .expect_remove_container()
-        .withf(|container, force| container == "ctr" && *force)
-        .times(1)
-        .returning(|_, _| Box::pin(async { Ok(()) }));
-    harness.lifecycle.expect_stop_container().times(0);
-    let runner = harness.runner();
+    let mut expected = CommandOutcome::Success;
 
-    let result = runner.run(&run_config(), &run_request());
+    match scenario {
+        Scenario::Success | Scenario::AgentExit(_) => {
+            expect_create_and_start(&mut harness);
+            let code = match scenario {
+                Scenario::AgentExit(code) => code,
+                _ => 0,
+            };
+            expect_agent_exit(&mut harness, code);
+            expect_teardown(&mut harness);
+            if let Scenario::AgentExit(code) = scenario {
+                expected = CommandOutcome::CommandExit { code };
+            }
+        }
+        Scenario::StartFailure => {
+            harness
+                .creator
+                .expect_create_container()
+                .times(1)
+                .returning(|_, _| Box::pin(async { Ok(created_response()) }));
+            harness
+                .lifecycle
+                .expect_start_container()
+                .returning(|_| Box::pin(async { Err(server_error(500)) }));
+            harness
+                .lifecycle
+                .expect_remove_container()
+                .withf(|container, force| container == "ctr" && *force)
+                .times(1)
+                .returning(|_, _| Box::pin(async { Ok(()) }));
+            harness.lifecycle.expect_stop_container().times(0);
+        }
+    }
 
-    assert!(
-        matches!(
-            result,
-            Err(PodbotError::Container(ContainerError::StartFailed { .. }))
+    let result = harness.runner().run(&run_config(), &run_request());
+
+    match scenario {
+        Scenario::StartFailure => assert!(
+            matches!(
+                result,
+                Err(PodbotError::Container(ContainerError::StartFailed { .. }))
+            ),
+            "expected StartFailed, got {result:?}"
         ),
-        "expected StartFailed, got {result:?}"
-    );
-}
-
-#[rstest]
-fn a_non_zero_agent_exit_is_reported_after_teardown() {
-    let mut harness = Harness::new();
-    expect_create_and_start(&mut harness);
-    expect_agent_exit(&mut harness, 42);
-    expect_teardown(&mut harness);
-    let runner = harness.runner();
-
-    let outcome = runner
-        .run(&run_config(), &run_request())
-        .expect("the sandbox should run to completion");
-
-    assert_eq!(outcome, CommandOutcome::CommandExit { code: 42 });
+        _ => assert_eq!(result.expect("the run should complete"), expected),
+    }
 }
