@@ -60,3 +60,57 @@ fn malformed_config_exits_nonzero_with_a_stderr_report() {
         "the failure must be reported on stderr: {stderr}"
     );
 }
+
+/// Run the binary with a clean environment and an explicit `PODBOT_LOG` value.
+fn run_with_log_level(level: Option<&str>) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_podbot"));
+    command.arg("ps").env_clear();
+    if let Some(level) = level {
+        command.env("PODBOT_LOG", level);
+    }
+    command.output().expect("the podbot binary should run")
+}
+
+#[test]
+fn diagnostic_logging_is_quiet_by_default() {
+    let output = run_with_log_level(None);
+
+    assert!(output.status.success(), "ps should succeed: {output:?}");
+    assert!(
+        output.stderr.is_empty(),
+        "quiet default must not write stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn diagnostic_logging_writes_requested_level_to_stderr_only() {
+    let output = run_with_log_level(Some("debug"));
+
+    assert!(output.status.success(), "ps should succeed: {output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("DEBUG"),
+        "debug logging must reach stderr: {stderr}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "diagnostics must not use stdout: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn diagnostic_logging_rejects_unknown_levels() {
+    let output = run_with_log_level(Some("verbose"));
+
+    assert!(
+        !output.status.success(),
+        "unknown PODBOT_LOG values must fail"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("PODBOT_LOG"),
+        "the failure must name the variable: {stderr}"
+    );
+}

@@ -13,7 +13,9 @@ use tokio::time::sleep;
 
 use super::helpers::spawn_stdin_forwarding_task;
 use super::host_io::default_host_stdin;
-use super::terminal::{TerminalSizeProvider, resize_exec_to_current_terminal_async};
+use super::terminal::{
+    TerminalSizeProvider, log_resize_skipped_without_tty, resize_exec_to_current_terminal_async,
+};
 #[cfg(unix)]
 use super::terminal::{maybe_sigwinch_listener, wait_for_sigwinch};
 use super::{ContainerExecClient, EXEC_INSPECT_POLL_INTERVAL_MS, ExecRequest, exec_failed};
@@ -332,6 +334,8 @@ async fn maybe_resize_exec_async<C: ContainerExecClient, P: TerminalSizeProvider
             size_provider,
         )
         .await?;
+    } else {
+        log_resize_skipped_without_tty(request);
     }
 
     Ok(())

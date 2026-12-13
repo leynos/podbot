@@ -56,6 +56,18 @@ fn log_non_terminal_stdio() {
     );
 }
 
+/// Log why interactive resize is skipped when the request has no TTY.
+///
+/// The attached session only queries the size provider for TTY requests, so
+/// this records the same non-terminal explanation even though the provider
+/// itself is never consulted.
+pub(super) fn log_resize_skipped_without_tty(request: &ExecRequest) {
+    tracing::debug!(
+        container_id = request.container_id(),
+        "terminal size detection skipped because the exec request has no tty"
+    );
+}
+
 /// Run `stty size`, returning its output only when the command succeeds.
 ///
 /// Emits a debug event and returns `None` when `stty` cannot be executed or
