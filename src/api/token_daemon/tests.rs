@@ -188,6 +188,19 @@ fn token_mount() -> Vec<bollard::models::MountPoint> {
     }]
 }
 
+/// A managed container whose token-path mount is writable and points at a
+/// valid-looking direct child, i.e. a host workspace masquerading as a store.
+fn writable_token_mount(source: &str) -> bollard::models::ContainerInspectResponse {
+    let mut response = inspect_with_mounts("/podbot-session", true, None);
+    response.mounts = Some(vec![bollard::models::MountPoint {
+        source: Some(String::from(source)),
+        destination: Some(String::from(crate::github::CONTAINER_TOKEN_DIR)),
+        rw: Some(true),
+        ..bollard::models::MountPoint::default()
+    }]);
+    response
+}
+
 fn inspect_with_mounts(
     name: &str,
     managed: bool,
@@ -345,5 +358,24 @@ fn a_renamed_container_still_resolves_its_mount_source(runtime: tokio::runtime::
     assert_eq!(
         target.container, "immutable-id",
         "liveness checks use the immutable identifier"
+    );
+}
+
+#[rstest]
+fn a_writable_token_mount_is_rejected(runtime: tokio::runtime::Runtime) {
+    let mut client = MockLifecycleClient::new();
+    client.expect_inspect_container().returning(|_| {
+        Box::pin(async { Ok(writable_token_mount("/run/user/1000/podbot/session-1")) })
+    });
+
+    let result = resolve_target(&client, runtime.handle(), "engine-id");
+
+    assert!(
+        matches!(
+            result,
+            Err(PodbotError::Config(ConfigError::InvalidValue { ref field, .. }))
+                if field == "container.token_mount"
+        ),
+        "a writable workspace at the token path must be refused, got {result:?}"
     );
 }

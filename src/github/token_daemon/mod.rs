@@ -202,7 +202,7 @@ async fn refresh_loop(
     mut token: InstallationAccessToken,
     watcher: Option<ContainerWatcher<'_>>,
 ) -> Result<(), PodbotError> {
-    while wait_for_refresh(&token, context.clock, shutdown).await {
+    while wait_for_refresh(&token, context.clock, shutdown, watcher).await {
         if container_ended(watcher) {
             return Ok(());
         }
@@ -237,13 +237,23 @@ async fn wait_for_refresh(
     token: &InstallationAccessToken,
     clock: &dyn Clock,
     shutdown: &mut DaemonShutdownSignal,
+    watcher: Option<ContainerWatcher<'_>>,
 ) -> bool {
     if shutdown.is_shutdown() {
         return false;
     }
     let delay = refresh_delay(token, clock);
-    let shutdown_fired = tokio::time::timeout(delay, shutdown.wait()).await.is_ok();
-    !shutdown_fired && !shutdown.is_shutdown()
+    // Stop as soon as shutdown or container removal arrives, rather than
+    // waiting out the whole refresh deadline for a container that is gone.
+    let interrupted = tokio::time::timeout(delay, async {
+        tokio::select! {
+            () = shutdown.wait() => (),
+            () = wait_for_container_end(watcher) => (),
+        }
+    })
+    .await
+    .is_ok();
+    !interrupted && !shutdown.is_shutdown()
 }
 
 /// Persist a token and record the refresh without exposing its value.
