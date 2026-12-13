@@ -6,7 +6,9 @@
 
 use rstest::rstest;
 
-use super::tests::support::{Harness, created_response, server_error};
+use std::time::Duration;
+
+use super::tests::support::{Harness, MockTokenClient, created_response, run_plan, server_error};
 use super::*;
 use crate::api::RunRequest;
 
@@ -156,4 +158,84 @@ fn run_drives_the_lifecycle_and_maps_the_outcome(#[case] scenario: Scenario) {
         ),
         _ => assert_eq!(result.expect("the run should complete"), expected),
     }
+}
+
+#[rstest]
+fn a_daemon_failure_stops_the_sandbox_and_propagates() {
+    let runtime_dir = tempfile::tempdir().expect("temp dir should be created");
+    let store = crate::github::TokenStore::new(
+        camino::Utf8Path::from_path(runtime_dir.path()).expect("temp path should be UTF-8"),
+        "session-1",
+    )
+    .expect("token store should build");
+    // A token whose refresh point has already passed makes the daemon
+    // refresh immediately instead of waiting out the expiry window.
+    let now = std::time::SystemTime::now();
+    let initial = crate::github::InstallationAccessToken::from_metadata(
+        String::from("initial"),
+        now - Duration::from_secs(7200),
+        now - Duration::from_secs(3600),
+        Duration::from_secs(60),
+    )
+    .expect("token metadata should be valid");
+    store
+        .write_token(initial.token())
+        .expect("initial token should persist");
+
+    let mut client = MockTokenClient::new();
+    client
+        .expect_acquire_installation_token()
+        .returning(|_, _| {
+            Box::pin(async {
+                Err(crate::error::GitHubError::TokenAcquisitionFailed {
+                    message: String::from("github unavailable"),
+                })
+            })
+        });
+    // The daemon fails closed and stops the sandbox; the attached work must
+    // keep running until that stop arrives, as a real agent session would.
+    let (stopped, is_stopped) = std::sync::mpsc::channel::<()>();
+    let stopped = std::sync::Mutex::new(stopped);
+    let mut harness = Harness::new();
+    harness
+        .lifecycle
+        .expect_stop_container()
+        .times(1)
+        .returning(move |_, _| {
+            let stopped = stopped.lock().expect("stop channel should lock");
+            let _ = stopped.send(());
+            Box::pin(async { Ok(()) })
+        });
+
+    let mut plan = run_plan();
+    plan.token_store = Some(store.clone());
+    plan.installation_id = Some(42);
+    let run = DaemonRun {
+        plan: &plan,
+        container_id: "ctr",
+        initial_token: Some(initial),
+    };
+    let runtime_handle = harness.runtime.handle().clone();
+    let runner = AgentRunner {
+        token_client: Some(&client),
+        runtime: &runtime_handle,
+        ..harness.runner()
+    };
+
+    let result = runner.run_with_daemon(run, || {
+        is_stopped
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the daemon should stop the sandbox");
+        Ok(CommandOutcome::Success)
+    });
+
+    assert!(
+        matches!(
+            result,
+            Err(PodbotError::GitHub(
+                crate::error::GitHubError::DaemonFailed { .. }
+            ))
+        ),
+        "a daemon failure must propagate, got {result:?}"
+    );
 }

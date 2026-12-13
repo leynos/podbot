@@ -895,24 +895,11 @@ Enable the experimental entry points with this dependency declaration:
 podbot = { version = "0.1.0", features = ["experimental"] }
 ```
 
-The three placeholder stubs (`list_containers`, `stop_container`, and
-`run_token_daemon`) are `const fn`, so they may be evaluated in a const
-context. The value is always the same constant success, which makes the stubs
-usable in static configuration without a runtime call:
-
-```rust
-use podbot::api::{CommandOutcome, list_containers};
-
-fn stub_is_const_evaluable() {
-    const STUB_OUTCOME: Result<CommandOutcome, podbot::error::PodbotError> =
-        list_containers();
-
-    assert!(STUB_OUTCOME.is_ok());
-}
-```
-
-This is an additive capability for the experimental surface only; the stubs'
-runtime behaviour and the stable API contract are unchanged. The
+These three entry points perform engine and filesystem work, so they are
+ordinary functions: they are not `const fn` and take the application config
+they need. `list_containers` requires the config to connect to the engine, and
+`stop_container` and `run_token_daemon` require it for the engine and GitHub
+settings respectively. The stable API contract is unchanged. The
 [migration guide](migration-guide.md#020) records the change for callers who
 track the experimental surface across releases.
 
@@ -974,13 +961,13 @@ fn start_token_refresh(
 `run_token_daemon` takes the application config, the container identifier, and a
 `DaemonShutdown` handle. It refreshes installation tokens for the named
 container. Supply the container identifier or name as returned by the container
-engine. The daemon resolves the container to its session name, refuses a
-container that does not mount the token directory, and writes each token to
-`$XDG_RUNTIME_DIR/podbot/<container-name>/ghapp_token`, the same file
-`podbot run` mounts. It stops when `shutdown` fires, when the container is
-removed, or when token acquisition exhausts its bounded retry budget. The token
-directory is removed only once its container has gone; while the container
-runs, its session owns the mounted file.
+engine. The daemon inspects the container, refuses an unmanaged one or a token
+mount that is writable or outside the podbot store root, and writes each token
+to the mounted host directory (`<XDG_RUNTIME_DIR>/podbot/<session>/`), the same
+directory `podbot run` mounts. It stops when `shutdown` fires, when the
+container is removed, or when token acquisition exhausts its bounded retry
+budget. The token directory is removed only once its container has gone; while
+the container runs, its session owns the mounted file.
 
 ## Development
 

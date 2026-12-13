@@ -1688,6 +1688,28 @@ state, or asserts a property that only a real container can exhibit. Assertions
 that cannot be demonstrated against a real container are not behavioural tests
 and must be labelled as contract-level (see §16.2).
 
+### 16.1.1. Exemptions owned by this repository
+
+The standard above applies to behavioural slices whose production path executes
+or inspects a container. Three surfaces are exempt, each for a stated reason:
+
+- **Live `run_agent`.** The production entry point reads `HOME` and attaches
+  the calling terminal, so a live scenario would copy operator credentials into
+  a test container and bind the harness's streams. The lifecycle is covered by
+  contract tests with every port injected (`src/api/run_agent/run_tests.rs`);
+  see the live end-to-end coverage note in §10.
+- **`list_containers` and `stop_container`.** `podbot ps` and `podbot stop`
+  are exercised by contract tests through the injected
+  `ContainerLifecycleClient` (`src/api/containers/tests.rs`) and by the
+  orchestration BDD scenarios in `tests/features/orchestration.feature`. The
+  behaviour under test — managed filtering, ownership refusal, already-stopped
+  handling — is decided entirely by values the client returns, so a live
+  container adds no observable contract. A real-container scenario belongs to
+  `run_agent`'s sandbox lifecycle, not to these two listing and stop adapters.
+
+New behaviour that makes these paths depend on a live engine must add a
+testcontainers suite; these exemptions cover the current contracts only.
+
 Required structure for testcontainers-backed BDD suites:
 
 - Name the scenario file `tests/bdd_<domain>_e2e.rs` and the helper module
