@@ -90,10 +90,12 @@ mock! {
     }
 }
 
-mock! {
-    HostRunner {}
-    impl HostCommandRunner for HostRunner {
-        fn run_command(&self, program: &str, args: &[&str]) -> io::Result<Output>;
+/// Host command runner that fails if the lifecycle asks it to run anything.
+struct StubHostRunner;
+
+impl HostCommandRunner for StubHostRunner {
+    fn run_command(&self, _program: &str, _args: &[&str]) -> io::Result<Output> {
+        Err(io::Error::other("unexpected host command"))
     }
 }
 
@@ -114,7 +116,7 @@ struct Harness {
     lifecycle: MockLifecycle,
     exec: MockExec,
     uploader: MockUploader,
-    host_runner: MockHostRunner,
+    host_runner: StubHostRunner,
     env: MockEnv,
     clock: DefaultClock,
     runtime: tokio::runtime::Runtime,
@@ -127,7 +129,7 @@ impl Harness {
             lifecycle: MockLifecycle::new(),
             exec: MockExec::new(),
             uploader: MockUploader::new(),
-            host_runner: MockHostRunner::new(),
+            host_runner: StubHostRunner,
             env: MockEnv::new(),
             clock: DefaultClock,
             runtime: tokio::runtime::Builder::new_current_thread()
@@ -145,7 +147,7 @@ impl Harness {
         MockLifecycle,
         MockExec,
         MockUploader,
-        MockHostRunner,
+        StubHostRunner,
         MockTokenClient,
     > {
         AgentRunner {
