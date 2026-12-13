@@ -198,11 +198,9 @@ async fn refresh_loop(
     watcher: Option<ContainerWatcher<'_>>,
 ) -> Result<(), PodbotError> {
     while wait_for_refresh(&token, context.clock, shutdown).await {
-        if let Some(watcher) = watcher {
-            if !watcher.is_running() {
-                tracing::info!("session container ended; stopping token refresh");
-                return Ok(());
-            }
+        if watcher.is_some_and(|watch| !watch.is_running()) {
+            tracing::info!("session container ended; stopping token refresh");
+            return Ok(());
         }
         let Some(refreshed) = acquire_with_retries(context, shutdown).await? else {
             return Ok(());
