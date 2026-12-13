@@ -26,7 +26,7 @@ mock! {
 
 /// Isolated runtime and token store shared by the daemon scenarios.
 struct DaemonHarness {
-    /// Current-thread runtime with time paused, matching `#[tokio::test]`.
+    /// Current-thread runtime with time paused.
     runtime: tokio::runtime::Runtime,
     /// Store the daemon writes through.
     store: TokenStore,
@@ -65,8 +65,8 @@ fn token() -> InstallationAccessToken {
 
 /// Poll a condition, advancing paused time between checks.
 ///
-/// Virtual time only advances when the runtime is idle, so the test cannot
-/// assert immediately after `advance`: the spawned task still needs to run.
+/// Virtual time advances only while the runtime is idle, so a spawned task
+/// still needs a poll before its effect is observable.
 async fn wait_until(mut condition: impl FnMut() -> bool) {
     for _ in 0..5_000 {
         if condition() {
@@ -365,11 +365,7 @@ fn shutdown_interrupts_a_pending_acquisition(daemon: DaemonHarness) {
     client
         .expect_acquire_installation_token()
         .times(1)
-        .returning(|_, _| {
-            Box::pin(std::future::pending::<
-                Result<InstallationAccessToken, GitHubError>,
-            >())
-        });
+        .returning(|_, _| Box::pin(std::future::pending()));
 
     runtime.block_on(async move {
         tokio::spawn(async move {
