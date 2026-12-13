@@ -137,6 +137,21 @@ impl Harness {
         }
     }
 
+    /// Point the environment's runtime directory at `runtime_dir`, so a clone
+    /// plan's token store lands there.
+    pub fn use_runtime_dir(&mut self, runtime_dir: &camino::Utf8Path) {
+        self.env = runtime_env_at(runtime_dir.as_str());
+    }
+
+    /// Switch to a multi-thread runtime, matching production.
+    ///
+    /// A current-thread runtime deadlocks when the refresh daemon blocks on
+    /// an engine call through a handle to that same runtime while the
+    /// attached exec is still running.
+    pub fn use_multi_thread_runtime(&mut self) {
+        self.runtime = tokio::runtime::Runtime::new().expect("multi-thread runtime should build");
+    }
+
     pub fn runner(
         &self,
     ) -> AgentRunner<
@@ -165,9 +180,15 @@ impl Harness {
 
 /// Environment with a runtime directory, so a clone plan can build a store.
 fn runtime_env() -> MockEnv {
+    runtime_env_at("/run/user/1000")
+}
+
+/// Environment whose runtime directory is `path`.
+pub fn runtime_env_at(path: &str) -> MockEnv {
+    let owned = String::from(path);
     let mut env = MockEnv::new();
     env.expect_string()
-        .returning(|key| (key == "XDG_RUNTIME_DIR").then(|| String::from("/run/user/1000")));
+        .returning(move |key| (key == "XDG_RUNTIME_DIR").then(|| owned.clone()));
     env
 }
 

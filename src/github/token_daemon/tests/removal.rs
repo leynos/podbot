@@ -31,7 +31,11 @@ fn refresh_wait_stops_when_the_container_disappears(daemon: DaemonHarness) {
     let DaemonHarness { runtime, store, .. } = daemon;
     let shutdown = DaemonShutdown::new();
     let mut signal = shutdown.subscribe();
-    let watcher_check = || false;
+    // The container is present at the start of the wait and disappears while
+    // it is active, rather than being absent before the wait begins.
+    let checks = Arc::new(AtomicUsize::new(0));
+    let checks_for_watcher = Arc::clone(&checks);
+    let watcher_check = move || checks_for_watcher.fetch_add(1, Ordering::SeqCst) < 2;
     let watcher = ContainerWatcher::new(&watcher_check);
 
     runtime.block_on(async {

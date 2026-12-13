@@ -8,7 +8,7 @@ use rstest::rstest;
 
 use std::time::Duration;
 
-use super::tests::support::{Harness, MockTokenClient, created_response, run_plan, server_error};
+use super::tests::support::{Harness, MockTokenClient, created_response, server_error};
 use super::*;
 use crate::api::RunRequest;
 
@@ -162,48 +162,98 @@ fn run_drives_the_lifecycle_and_maps_the_outcome(#[case] scenario: Scenario) {
 
 /// A token store in a fresh temporary directory, with an already-expired
 /// token written so the daemon refreshes immediately.
-fn expired_token_store() -> (
-    tempfile::TempDir,
-    crate::github::TokenStore,
-    crate::github::InstallationAccessToken,
-) {
-    let runtime_dir = tempfile::tempdir().expect("temp dir should be created");
-    let store = crate::github::TokenStore::new(
-        camino::Utf8Path::from_path(runtime_dir.path()).expect("temp path should be UTF-8"),
-        "session-1",
-    )
-    .expect("token store should build");
-    let now = std::time::SystemTime::now();
-    let token = crate::github::InstallationAccessToken::from_metadata(
-        String::from("initial"),
-        now - Duration::from_secs(7200),
-        now - Duration::from_secs(3600),
-        Duration::from_secs(60),
-    )
-    .expect("token metadata should be valid");
-    store
-        .write_token(token.token())
-        .expect("initial token should persist");
-    (runtime_dir, store, token)
+/// Expect a clone-workspace run's mount check to pass and the agent exec to
+/// complete with `exit_code`.
+/// Expect a container whose token directory is mounted, so the mount check
+/// succeeds.
+fn expect_token_mount(harness: &mut Harness) {
+    harness
+        .lifecycle
+        .expect_inspect_container()
+        .times(1)
+        .returning(|_| {
+            Box::pin(async {
+                Ok(bollard::models::ContainerInspectResponse {
+                    id: Some(String::from("ctr")),
+                    mounts: Some(vec![bollard::models::MountPoint {
+                        destination: Some(String::from(crate::github::CONTAINER_TOKEN_DIR)),
+                        ..bollard::models::MountPoint::default()
+                    }]),
+                    ..bollard::models::ContainerInspectResponse::default()
+                })
+            })
+        });
 }
 
-#[rstest]
-fn a_daemon_failure_stops_the_sandbox_and_propagates() {
-    let (_runtime_dir, store, initial) = expired_token_store();
-    let (stop_sender, is_stopped) = std::sync::mpsc::channel::<()>();
-    let sender = std::sync::Arc::new(std::sync::Mutex::new(stop_sender));
-    let sender_for_mock = std::sync::Arc::clone(&sender);
-    let mut harness = Harness::new();
+/// Expect a detached agent exec that stays open until `stopped` is set.
+fn expect_exec_until_stopped(
+    harness: &mut Harness,
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    harness.exec.expect_create_exec().returning(|_, _| {
+        Box::pin(async {
+            Ok(bollard::exec::CreateExecResults {
+                id: String::from("exec-1"),
+            })
+        })
+    });
+    harness
+        .exec
+        .expect_start_exec()
+        .returning(|_, _| Box::pin(async { Ok(bollard::exec::StartExecResults::Detached) }));
+    harness.exec.expect_inspect_exec().returning(move |_| {
+        let flag = std::sync::Arc::clone(&stopped);
+        Box::pin(async move {
+            while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Ok(bollard::models::ExecInspectResponse {
+                exit_code: Some(0),
+                running: Some(false),
+                ..bollard::models::ExecInspectResponse::default()
+            })
+        })
+    });
+}
+
+/// Expect the daemon stop that releases the work, then teardown's stop and
+/// removal.
+fn expect_daemon_stop_then_teardown(
+    harness: &mut Harness,
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
     harness
         .lifecycle
         .expect_stop_container()
-        .times(1)
+        .times(2)
         .returning(move |_, _| {
-            let guard = sender_for_mock.lock().expect("stop channel should lock");
-            assert!(guard.send(()).is_ok(), "the test should await the stop");
+            stopped.store(true, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async { Ok(()) })
         });
+    harness
+        .lifecycle
+        .expect_remove_container()
+        .times(1)
+        .returning(|_, _| Box::pin(async { Ok(()) }));
+}
+
+/// A token client that returns an already-expired first token and then fails.
+fn failing_refresh_client() -> MockTokenClient {
     let mut client = MockTokenClient::new();
+    client
+        .expect_acquire_installation_token()
+        .times(1)
+        .returning(|_, _| {
+            let now = std::time::SystemTime::now();
+            Box::pin(async move {
+                crate::github::InstallationAccessToken::from_metadata(
+                    String::from("initial"),
+                    now - Duration::from_secs(7200),
+                    now - Duration::from_secs(3600),
+                    Duration::from_secs(60),
+                )
+            })
+        });
     client
         .expect_acquire_installation_token()
         .returning(|_, _| {
@@ -213,15 +263,35 @@ fn a_daemon_failure_stops_the_sandbox_and_propagates() {
                 })
             })
         });
+    client
+}
 
-    let mut plan = run_plan();
-    plan.token_store = Some(store);
-    plan.installation_id = Some(42);
-    let run = DaemonRun {
-        plan: &plan,
-        container_id: "ctr",
-        initial_token: Some(initial),
+/// A configuration that needs a GitHub token and clones into the workspace.
+fn clone_run_config() -> AppConfig {
+    let mut config = run_config();
+    config.workspace.source = crate::config::WorkspaceSource::GithubClone;
+    config.github = crate::config::GitHubConfig {
+        app_id: Some(1),
+        installation_id: Some(42),
+        private_key_path: Some(camino::Utf8PathBuf::from("/keys/app.pem")),
     };
+    config
+}
+
+#[rstest]
+fn a_daemon_failure_stops_the_sandbox_and_propagates() {
+    let runtime_dir = tempfile::tempdir().expect("temp dir should be created");
+    let runtime_path =
+        camino::Utf8Path::from_path(runtime_dir.path()).expect("temp path should be UTF-8");
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut harness = Harness::new();
+    harness.use_runtime_dir(runtime_path);
+    harness.use_multi_thread_runtime();
+    expect_create_and_start(&mut harness);
+    expect_token_mount(&mut harness);
+    expect_exec_until_stopped(&mut harness, std::sync::Arc::clone(&stopped));
+    expect_daemon_stop_then_teardown(&mut harness, std::sync::Arc::clone(&stopped));
+    let client = failing_refresh_client();
     let runtime_handle = harness.runtime.handle().clone();
     let runner = AgentRunner {
         token_client: Some(&client),
@@ -229,12 +299,7 @@ fn a_daemon_failure_stops_the_sandbox_and_propagates() {
         ..harness.runner()
     };
 
-    let result = runner.run_with_daemon(run, || {
-        is_stopped
-            .recv_timeout(Duration::from_secs(60))
-            .expect("the daemon should stop the sandbox");
-        Ok(CommandOutcome::Success)
-    });
+    let result = runner.run(&clone_run_config(), &run_request());
 
     assert!(
         matches!(
@@ -244,5 +309,12 @@ fn a_daemon_failure_stops_the_sandbox_and_propagates() {
             ))
         ),
         "a daemon failure must propagate, got {result:?}"
+    );
+    let remaining: Vec<_> = std::fs::read_dir(runtime_path.join("podbot"))
+        .expect("the podbot root should exist")
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "the session token store must be cleaned up after a daemon failure"
     );
 }
