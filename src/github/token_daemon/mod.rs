@@ -110,6 +110,28 @@ pub struct RefreshContext<'a> {
     pub clock: &'a dyn Clock,
 }
 
+/// Answers whether the session container is still running.
+///
+/// A closure is used rather than a port so the shared daemon core stays free
+/// of engine dependencies; callers supply the check.
+#[derive(Clone, Copy)]
+pub struct ContainerWatcher<'a> {
+    is_running: &'a dyn Fn() -> bool,
+}
+
+impl<'a> ContainerWatcher<'a> {
+    /// Wrap a running-state check.
+    #[must_use]
+    pub const fn new(is_running: &'a dyn Fn() -> bool) -> Self {
+        Self { is_running }
+    }
+
+    /// Return whether the container still exists.
+    fn is_running(&self) -> bool {
+        (self.is_running)()
+    }
+}
+
 /// Run the refresh loop until shutdown or a terminal acquisition failure.
 ///
 /// # Errors
@@ -121,6 +143,23 @@ pub async fn run_daemon(
     context: &RefreshContext<'_>,
     shutdown: &mut DaemonShutdownSignal,
 ) -> Result<(), PodbotError> {
+    run_daemon_with_watcher(context, shutdown, None).await
+}
+
+/// Acquire the first token with retries, then refresh while the watcher allows.
+///
+/// A standalone daemon can outlive the sandbox it refreshes. Stopping when the
+/// watcher reports the container gone prevents a later refresh from recreating
+/// a store that teardown has just removed.
+///
+/// # Errors
+///
+/// Returns the same errors as [`run_daemon`].
+pub async fn run_daemon_with_watcher(
+    context: &RefreshContext<'_>,
+    shutdown: &mut DaemonShutdownSignal,
+    watcher: Option<ContainerWatcher<'_>>,
+) -> Result<(), PodbotError> {
     if shutdown.is_shutdown() {
         return Ok(());
     }
@@ -130,7 +169,7 @@ pub async fn run_daemon(
     };
     persist_token(context, &token)?;
 
-    refresh_loop(context, shutdown, token).await
+    refresh_loop(context, shutdown, token, watcher).await
 }
 
 /// Continue refreshing from an already-persisted initial token.
@@ -148,7 +187,7 @@ pub async fn run_daemon_with_token(
     shutdown: &mut DaemonShutdownSignal,
     initial: InstallationAccessToken,
 ) -> Result<(), PodbotError> {
-    refresh_loop(context, shutdown, initial).await
+    refresh_loop(context, shutdown, initial, None).await
 }
 
 /// Sleep until the current token needs refreshing, then replace it.
@@ -156,8 +195,15 @@ async fn refresh_loop(
     context: &RefreshContext<'_>,
     shutdown: &mut DaemonShutdownSignal,
     mut token: InstallationAccessToken,
+    watcher: Option<ContainerWatcher<'_>>,
 ) -> Result<(), PodbotError> {
     while wait_for_refresh(&token, context.clock, shutdown).await {
+        if let Some(watcher) = watcher {
+            if !watcher.is_running() {
+                tracing::info!("session container ended; stopping token refresh");
+                return Ok(());
+            }
+        }
         let Some(refreshed) = acquire_with_retries(context, shutdown).await? else {
             return Ok(());
         };
@@ -206,8 +252,8 @@ async fn acquire_with_retries(
 
     loop {
         attempt += 1;
-        match acquire_once(context).await {
-            Ok(token) => {
+        match acquire_once(context, shutdown).await {
+            Ok(Some(token)) => {
                 // Shutdown may arrive while the request is in flight. Drop the
                 // result rather than publishing a token nobody is waiting for.
                 if shutdown.is_shutdown() {
@@ -215,6 +261,7 @@ async fn acquire_with_retries(
                 }
                 return Ok(Some(token));
             }
+            Ok(None) => return Ok(None),
             Err(error) => {
                 if attempt >= DEFAULT_MAX_ATTEMPTS {
                     return Err(daemon_failed(attempt, &error));
@@ -231,12 +278,18 @@ async fn acquire_with_retries(
 /// Acquire a single installation token through the injected client.
 async fn acquire_once(
     context: &RefreshContext<'_>,
-) -> Result<InstallationAccessToken, PodbotError> {
-    context
+    shutdown: &mut DaemonShutdownSignal,
+) -> Result<Option<InstallationAccessToken>, PodbotError> {
+    // A stalled request must not hold shutdown hostage: whichever resolves
+    // first wins, and a shutdown that arrives during the request drops it.
+    let acquisition = context
         .client
-        .acquire_installation_token(context.installation_id, DEFAULT_EXPIRY_BUFFER)
-        .await
-        .map_err(PodbotError::from)
+        .acquire_installation_token(context.installation_id, DEFAULT_EXPIRY_BUFFER);
+    tokio::select! {
+        biased;
+        () = shutdown.wait() => Ok(None),
+        result = acquisition => result.map(Some).map_err(PodbotError::from),
+    }
 }
 
 /// Report a failed attempt without exposing token material.

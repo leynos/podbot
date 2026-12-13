@@ -36,7 +36,7 @@ use daemon::{
     react_to_daemon_result, report_daemon_outcome,
 };
 pub use entry::run_agent;
-use request::{RunPlan, agent_exec_request, build_run_plan, host_home_dir};
+use request::{RunPlan, agent_environment, agent_exec_request, build_run_plan, host_home_dir};
 
 /// Grace period before the engine kills a container during teardown.
 const TEARDOWN_GRACE_SECONDS: i32 = 10;
@@ -110,6 +110,10 @@ where
         );
         let initial_token = self.prepare_token(config, plan)?;
         let container_id = self.create_and_start(plan)?;
+        if let Err(error) = self.verify_token_mount(plan, &container_id) {
+            let teardown = self.teardown(&container_id);
+            return combine(Err(error), teardown);
+        }
         let work = || self.run_inside(config, plan, &container_id);
         let run = DaemonRun {
             plan,
@@ -173,7 +177,7 @@ where
         self.upload_credentials(config, container_id)?;
         self.configure_git(container_id)?;
         self.clone_workspace(config, plan, container_id)?;
-        self.exec_agent(config, container_id)
+        self.exec_agent(config, plan)
     }
 
     /// Upload selected host credential families into the container.
@@ -225,14 +229,15 @@ where
     }
 
     /// Launch the agent and map its exit code to a command outcome.
-    fn exec_agent(&self, config: &AppConfig, container_id: &str) -> PodbotResult<CommandOutcome> {
-        let request = agent_exec_request(config, container_id)?;
+    fn exec_agent(&self, config: &AppConfig, plan: &RunPlan) -> PodbotResult<CommandOutcome> {
+        let request = agent_exec_request(config, &plan.container_name)?;
         let engine_request = crate::engine::ExecRequest::new(
             request.container(),
             request.command().to_vec(),
             request.mode().into(),
         )?
-        .with_tty(request.tty());
+        .with_tty(request.tty())
+        .with_env(Some(agent_environment(plan)));
         let result = EngineConnector::exec(self.runtime, self.exec, &engine_request)?;
         let code = result.exit_code();
         if code == 0 {
@@ -282,7 +287,15 @@ where
             // signals the daemon before the scope joins its thread.
             let guard = DaemonGuard::new(shutdown);
             let daemon = scope.spawn(move || {
-                let result = daemon_loop(&context, signal, initial);
+                // A panic must still stop the sandbox: joining alone would
+                // surface it only after the attached agent exits.
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    daemon_loop(&context, signal, initial)
+                }));
+                let result = match outcome {
+                    Ok(result) => result,
+                    Err(_) => Err(daemon_thread_panicked()),
+                };
                 react_to_daemon_result(&result, self.runtime, self.lifecycle, container_id);
                 result
             });
@@ -293,6 +306,32 @@ where
                 .unwrap_or_else(|_| Err(daemon_thread_panicked()));
             report_daemon_outcome(work_result, daemon_result)
         })
+    }
+
+    /// Confirm the container mounts the token directory the daemon writes.
+    ///
+    /// A store written to a directory the container never mounted is silently
+    /// useless. Checking the live mounts after start catches a mislabelled or
+    /// host-mounted container before the agent runs without refresh.
+    fn verify_token_mount(&self, plan: &RunPlan, container_id: &str) -> PodbotResult<()> {
+        if plan.token_store.is_none() {
+            return Ok(());
+        }
+        let inspected =
+            EngineConnector::inspect_container(self.runtime, self.lifecycle, container_id)?;
+        let mounted = inspected
+            .mounts
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|mount| mount.destination.as_deref())
+            .any(|destination| destination == crate::github::CONTAINER_TOKEN_DIR);
+        if mounted {
+            return Ok(());
+        }
+        Err(ConfigError::MissingRequired {
+            field: String::from("container.token_mount"),
+        }
+        .into())
     }
 
     /// Stop and remove the container, tolerating an already-absent container.

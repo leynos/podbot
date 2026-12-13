@@ -350,6 +350,49 @@ fn shutdown_interrupts_retry_backoff(daemon: DaemonHarness) {
     });
 }
 
+#[rstest]
+fn shutdown_interrupts_a_pending_acquisition(daemon: DaemonHarness) {
+    let DaemonHarness {
+        runtime,
+        store,
+        _runtime_dir: _dir,
+    } = daemon;
+    let shutdown = DaemonShutdown::new();
+    let mut signal = shutdown.subscribe();
+    let shutdown_for_timer = shutdown.clone();
+    let mut client = MockTokenClient::new();
+
+    client
+        .expect_acquire_installation_token()
+        .times(1)
+        .returning(|_, _| {
+            Box::pin(std::future::pending::<
+                Result<InstallationAccessToken, GitHubError>,
+            >())
+        });
+
+    runtime.block_on(async move {
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            shutdown_for_timer.shutdown();
+        });
+
+        let clock = DefaultClock;
+        let context = RefreshContext {
+            client: &client,
+            installation_id: 42,
+            store: &store,
+            clock: &clock,
+        };
+        let result = acquire_once(&context, &mut signal).await;
+
+        assert!(
+            matches!(result, Ok(None)),
+            "a pending acquisition should stop on shutdown, got {result:?}"
+        );
+    });
+}
+
 #[test]
 fn backoff_doubles_up_to_the_cap() {
     assert_eq!(backoff_delay(1), Duration::from_secs(1));

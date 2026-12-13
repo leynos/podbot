@@ -177,6 +177,21 @@ fn managed_labels() -> std::collections::HashMap<String, String> {
 }
 
 fn inspect_response(name: &str, managed: bool) -> bollard::models::ContainerInspectResponse {
+    inspect_with_mounts(name, managed, Some(token_mount()))
+}
+
+fn token_mount() -> Vec<bollard::models::MountPoint> {
+    vec![bollard::models::MountPoint {
+        destination: Some(String::from(crate::github::CONTAINER_TOKEN_DIR)),
+        ..bollard::models::MountPoint::default()
+    }]
+}
+
+fn inspect_with_mounts(
+    name: &str,
+    managed: bool,
+    mounts: Option<Vec<bollard::models::MountPoint>>,
+) -> bollard::models::ContainerInspectResponse {
     bollard::models::ContainerInspectResponse {
         id: Some(String::from("engine-id")),
         name: Some(String::from(name)),
@@ -184,6 +199,7 @@ fn inspect_response(name: &str, managed: bool) -> bollard::models::ContainerInsp
             labels: managed.then(managed_labels),
             ..bollard::models::ContainerConfig::default()
         }),
+        mounts,
         ..bollard::models::ContainerInspectResponse::default()
     }
 }
@@ -196,10 +212,11 @@ fn session_key_prefers_the_container_name(runtime: tokio::runtime::Runtime) {
         .times(1)
         .returning(|_| Box::pin(async { Ok(inspect_response("/podbot-session", true)) }));
 
-    let key = resolve_session_key(&client, runtime.handle(), "engine-id")
+    let target = resolve_target(&client, runtime.handle(), "engine-id")
         .expect("managed container should resolve");
 
-    assert_eq!(key, "podbot-session");
+    assert_eq!(target.session_key, "podbot-session");
+    assert_eq!(target.container, "engine-id");
 }
 
 #[rstest]
@@ -209,7 +226,7 @@ fn unmanaged_containers_are_refused(runtime: tokio::runtime::Runtime) {
         .expect_inspect_container()
         .returning(|_| Box::pin(async { Ok(inspect_response("/other", false)) }));
 
-    let result = resolve_session_key(&client, runtime.handle(), "engine-id");
+    let result = resolve_target(&client, runtime.handle(), "engine-id");
 
     assert!(
         matches!(
@@ -218,6 +235,39 @@ fn unmanaged_containers_are_refused(runtime: tokio::runtime::Runtime) {
         ),
         "expected NotManaged, got {result:?}"
     );
+}
+
+#[rstest]
+fn containers_without_the_token_mount_are_refused(runtime: tokio::runtime::Runtime) {
+    let mut client = MockLifecycleClient::new();
+    client
+        .expect_inspect_container()
+        .returning(|_| Box::pin(async { Ok(inspect_with_mounts("/podbot-session", true, None)) }));
+
+    let result = resolve_target(&client, runtime.handle(), "engine-id");
+
+    assert!(
+        matches!(
+            result,
+            Err(PodbotError::Config(ConfigError::MissingRequired { ref field }))
+                if field == "container.token_mount"
+        ),
+        "expected a token-mount rejection, got {result:?}"
+    );
+}
+
+#[rstest]
+fn container_existence_drives_the_refresh_loop(runtime: tokio::runtime::Runtime) {
+    let mut client = MockLifecycleClient::new();
+    client
+        .expect_inspect_container()
+        .returning(|_| Box::pin(async { Ok(inspect_response("/podbot-session", true)) }));
+    assert!(container_exists(&client, runtime.handle(), "engine-id"));
+
+    let mut gone = MockLifecycleClient::new();
+    gone.expect_inspect_container()
+        .returning(|_| Box::pin(async { Err(server_error(404)) }));
+    assert!(!container_exists(&gone, runtime.handle(), "engine-id"));
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -240,6 +290,10 @@ fn cleanup_follows_the_container_state(
     token_store
         .write_token("token")
         .expect("token should be written");
+    let target = DaemonTarget {
+        session_key: String::from("session-1"),
+        container: String::from("engine-id"),
+    };
     let mut client = MockLifecycleClient::new();
     match case {
         CleanupCase::ContainerGone => client
@@ -253,7 +307,7 @@ fn cleanup_follows_the_container_state(
             .returning(|_| Box::pin(async { Err(bollard::errors::Error::RequestTimeoutError) })),
     };
 
-    cleanup_if_session_ended(&client, runtime.handle(), "engine-id", &token_store)
+    cleanup_if_session_ended(&client, runtime.handle(), &target, &token_store)
         .expect("cleanup should not fail for this case");
 
     let store_should_remain = !matches!(case, CleanupCase::ContainerGone);

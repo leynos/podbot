@@ -974,10 +974,13 @@ fn start_token_refresh(
 `run_token_daemon` takes the application config, the container identifier, and a
 `DaemonShutdown` handle. It refreshes installation tokens for the named
 container. Supply the container identifier or name as returned by the container
-engine. The daemon writes each token to
-`$XDG_RUNTIME_DIR/podbot/<container-id>/ghapp_token` and stops when `shutdown`
-fires or when token acquisition exhausts its bounded retry budget. The token
-directory is removed on every exit path.
+engine. The daemon resolves the container to its session name, refuses a
+container that does not mount the token directory, and writes each token to
+`$XDG_RUNTIME_DIR/podbot/<container-name>/ghapp_token`, the same file
+`podbot run` mounts. It stops when `shutdown` fires, when the container is
+removed, or when token acquisition exhausts its bounded retry budget. The token
+directory is removed only once its container has gone; while the container
+runs, its session owns the mounted file.
 
 ## Development
 

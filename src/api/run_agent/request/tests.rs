@@ -7,8 +7,9 @@ use rstest::rstest;
 use tempfile::TempDir;
 
 use super::{
-    DEFAULT_ASKPASS_PATH, agent_command, agent_exec_request, allowed_environment, build_run_plan,
-    container_name, host_home_dir, needs_github_token, session_id,
+    DEFAULT_ASKPASS_PATH, agent_command, agent_environment, agent_exec_request,
+    allowed_environment, build_run_plan, container_name, host_home_dir, needs_github_token,
+    session_id,
 };
 use crate::api::RunRequest;
 use crate::config::{AgentKind, AgentMode, AppConfig, WorkspaceSource};
@@ -264,4 +265,34 @@ fn agent_exec_request_attaches_a_tty() {
         Some("claude")
     );
     assert_eq!(DEFAULT_ASKPASS_PATH, "/usr/local/bin/git-askpass");
+}
+
+#[rstest]
+fn agent_environment_exports_the_askpass_helper() {
+    let config = AppConfig {
+        github: crate::config::GitHubConfig {
+            app_id: Some(1),
+            installation_id: Some(2),
+            private_key_path: Some(camino::Utf8PathBuf::from("/keys/app.pem")),
+        },
+        ..AppConfig::default()
+    };
+    let request = RunRequest::new("owner/name", "main").expect("run request should be valid");
+    let mut clock = MockClock::new();
+    clock
+        .expect_utc()
+        .returning(|| DateTime::<Utc>::from_timestamp(1_700_000_000, 0).expect("valid timestamp"));
+    let mut env = MockEnv::new();
+    env.expect_string()
+        .returning(|key| (key == "XDG_RUNTIME_DIR").then(|| String::from("/run/user/1000")));
+    let plan = build_run_plan(&config, &request, &clock, &env)
+        .expect("run plan should be built with complete credentials");
+
+    let environment = agent_environment(&plan);
+
+    assert_eq!(
+        environment,
+        vec![format!("GIT_ASKPASS={DEFAULT_ASKPASS_PATH}")],
+        "the agent must inherit the askpass helper"
+    );
 }

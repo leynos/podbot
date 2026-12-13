@@ -15,8 +15,8 @@ use crate::config::AppConfig;
 use crate::engine::{ContainerLifecycleClient, EngineConnector, is_managed};
 use crate::error::{ConfigError, ContainerError, PodbotError, Result as PodbotResult};
 use crate::github::{
-    DaemonShutdown, OctocrabAppClient, RefreshContext, TokenStore, build_app_client,
-    load_private_key, run_daemon,
+    ContainerWatcher, DaemonShutdown, OctocrabAppClient, RefreshContext, TokenStore,
+    build_app_client, load_private_key, run_daemon_with_watcher,
 };
 
 use super::CommandOutcome;
@@ -44,9 +44,11 @@ pub fn run_token_daemon(
     let (app_id, installation_id, private_key_path) = github_credentials(config)?;
     let runtime = super::create_runtime()?;
     let docker = super::connect_engine(config)?;
-    let session_key = resolve_session_key(&docker, runtime.handle(), validated_id)?;
-    let store = TokenStore::from_env(&mockable::DefaultEnv, &session_key)?;
+    let target = resolve_target(&docker, runtime.handle(), validated_id)?;
+    let store = TokenStore::from_env(&mockable::DefaultEnv, &target.session_key)?;
 
+    let session_key = target.session_key.clone();
+    let runtime_handle = runtime.handle().clone();
     let daemon_result = runtime.block_on(async {
         let private_key = load_private_key(private_key_path)?;
         let octocrab = build_app_client(app_id, private_key)?;
@@ -60,12 +62,86 @@ pub fn run_token_daemon(
         };
         let mut signal = shutdown.subscribe();
         spawn_shutdown_signals(shutdown);
+        let is_running = || container_exists(&docker, &runtime_handle, &session_key);
 
-        run_daemon(&context, &mut signal).await
+        run_daemon_with_watcher(
+            &context,
+            &mut signal,
+            Some(ContainerWatcher::new(&is_running)),
+        )
+        .await
     });
 
-    let cleanup = cleanup_if_session_ended(&docker, runtime.handle(), &session_key, &store);
+    let cleanup = cleanup_if_session_ended(&docker, runtime.handle(), &target, &store);
     finish_with_cleanup(daemon_result, cleanup)
+}
+
+/// Resolve the container name and whether the sandbox mounts the store.
+///
+/// A host-mounted or otherwise unlabelled container may be managed yet not
+/// mount a token directory. The daemon then writes nowhere the sandbox can
+/// read, so it refuses rather than running a refresh loop with no effect.
+fn resolve_target<C: ContainerLifecycleClient + Sync>(
+    client: &C,
+    runtime: &tokio::runtime::Handle,
+    container: &str,
+) -> PodbotResult<DaemonTarget> {
+    let inspected = EngineConnector::inspect_container(runtime, client, container)?;
+    let labels = inspected
+        .config
+        .as_ref()
+        .and_then(|config| config.labels.as_ref());
+    if !is_managed(labels) {
+        return Err(ContainerError::NotManaged {
+            container: String::from(container),
+        }
+        .into());
+    }
+
+    let mounts_token = inspected
+        .mounts
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|mount| mount.destination.as_deref())
+        .any(|destination| destination == crate::github::CONTAINER_TOKEN_DIR);
+    if !mounts_token {
+        return Err(ConfigError::MissingRequired {
+            field: String::from("container.token_mount"),
+        }
+        .into());
+    }
+
+    let canonical_name = inspected
+        .name
+        .as_deref()
+        .map(|name| name.trim_start_matches('/').to_owned())
+        .filter(|name| !name.is_empty());
+    Ok(DaemonTarget {
+        session_key: canonical_name
+            .or(inspected.id)
+            .unwrap_or_else(|| String::from(container)),
+        container: String::from(container),
+    })
+}
+
+/// Resolved standalone-daemon target.
+struct DaemonTarget {
+    /// Store key, matching the container name `run_agent` uses.
+    session_key: String,
+    /// Identifier used to re-check the container's existence.
+    container: String,
+}
+
+/// Return whether the session container still exists.
+fn container_exists<C: ContainerLifecycleClient + Sync>(
+    client: &C,
+    runtime: &tokio::runtime::Handle,
+    container: &str,
+) -> bool {
+    !matches!(
+        EngineConnector::inspect_container(runtime, client, container),
+        Err(PodbotError::Container(ContainerError::NotFound { .. }))
+    )
 }
 
 /// Resolve the store key for the session that owns `container`.
@@ -109,16 +185,16 @@ fn resolve_session_key<C: ContainerLifecycleClient + Sync>(
 fn cleanup_if_session_ended<C: ContainerLifecycleClient + Sync>(
     client: &C,
     runtime: &tokio::runtime::Handle,
-    container: &str,
+    target: &DaemonTarget,
     store: &TokenStore,
 ) -> PodbotResult<()> {
-    match EngineConnector::inspect_container(runtime, client, container) {
+    match EngineConnector::inspect_container(runtime, client, &target.container) {
         Ok(_) => Ok(()),
         Err(PodbotError::Container(ContainerError::NotFound { .. })) => store.cleanup(),
         Err(error) => {
             tracing::warn!(
                 %error,
-                container,
+                container = %target.container,
                 "failed to check the container before token-store cleanup"
             );
             Ok(())

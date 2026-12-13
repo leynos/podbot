@@ -1108,10 +1108,12 @@ as success. Both functions have `*_with_client` variants that accept an injected
 #### `run_token_daemon`
 
 `run_token_daemon(config, container_id, shutdown)` validates the container
-identifier and GitHub credentials, resolves the host token store from
-`$XDG_RUNTIME_DIR`, and runs the shared refresh loop until `shutdown` fires or
-token acquisition fails closed. The store is removed on every exit path. The
-CLI adapter triggers `shutdown` on `SIGINT` (Ctrl-C) and `SIGTERM`.
+identifier and GitHub credentials, inspects the container, and refuses one that
+is unmanaged or does not mount the token directory. It resolves the host token
+store key from the container name (the key `run_agent` uses), runs the shared
+refresh loop until `shutdown` fires, the container disappears, or token
+acquisition fails closed, and removes the store only once the container has
+gone. The CLI adapter triggers `shutdown` on `SIGINT` (Ctrl-C) and `SIGTERM`.
 
 #### Live end-to-end coverage
 

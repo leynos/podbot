@@ -244,6 +244,15 @@ pub(crate) fn agent_exec_request(
         .with_tty(true))
 }
 
+/// Environment entries the agent needs to authenticate Git with the token.
+///
+/// The clone path sets `GIT_ASKPASS` for its own commands. The agent runs in a
+/// separate exec, so it needs the same variable to use the refreshed token for
+/// any Git operation it launches.
+pub(crate) fn agent_environment(plan: &RunPlan) -> Vec<String> {
+    vec![format!("GIT_ASKPASS={}", plan.askpass_path.as_str())]
+}
+
 /// Format the host home directory for credential upload.
 ///
 /// # Errors

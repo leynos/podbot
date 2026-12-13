@@ -49,6 +49,8 @@ pub struct ExecRequest {
     mode: ExecMode,
     /// TTY preference normalized to false outside attached mode.
     tty: bool,
+    /// Optional environment entries in `KEY=value` form.
+    env: Option<Vec<String>>,
 }
 
 /// Deserialization input routed through the validated request constructor.
@@ -64,6 +66,9 @@ struct ExecRequestDef {
     /// TTY preference, defaulting to false and normalized during conversion.
     #[serde(default)]
     tty: bool,
+    /// Optional environment entries in `KEY=value` form.
+    #[serde(default)]
+    env: Option<Vec<String>>,
 }
 
 impl ExecRequest {
@@ -97,6 +102,7 @@ impl ExecRequest {
             command,
             mode: ExecMode::Attached,
             tty: false,
+            env: None,
         };
         request.validate()?;
         Ok(request)
@@ -141,6 +147,19 @@ impl ExecRequest {
         self
     }
 
+    /// Return a copy of the request with container environment entries.
+    #[must_use]
+    pub fn with_env(mut self, env: Vec<String>) -> Self {
+        self.env = Some(env).filter(|entries| !entries.is_empty());
+        self
+    }
+
+    /// Return the configured environment entries.
+    #[must_use]
+    pub fn env(&self) -> Option<&[String]> {
+        self.env.as_deref()
+    }
+
     /// Reject missing execution inputs before engine calls; an empty argv fails.
     fn validate(&self) -> Result<(), PodbotError> {
         if self.container.trim().is_empty() {
@@ -172,7 +191,8 @@ impl TryFrom<ExecRequestDef> for ExecRequest {
     fn try_from(value: ExecRequestDef) -> Result<Self, Self::Error> {
         Ok(Self::new(value.container, value.command)?
             .with_mode(value.mode)
-            .with_tty(value.tty))
+            .with_tty(value.tty)
+            .with_env(value.env.unwrap_or_default()))
     }
 }
 
