@@ -185,35 +185,56 @@ fn expect_token_mount(harness: &mut Harness) {
         });
 }
 
-/// Expect a detached agent exec that stays open until `stopped` is set.
+/// Expect the exec sessions of a clone run: preparation commands complete at
+/// once, while the agent's own exec (`agent-exec`) stays open until `stopped`
+/// is set. Only the agent exec is pending, as in a real session.
 fn expect_exec_until_stopped(
     harness: &mut Harness,
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
-    harness.exec.expect_create_exec().returning(|_, _| {
-        Box::pin(async {
-            Ok(bollard::exec::CreateExecResults {
-                id: String::from("exec-1"),
-            })
-        })
+    let next_id = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    harness.exec.expect_create_exec().returning(move |_, _| {
+        let index = next_id.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let id = if index == 0 {
+            String::from("clone-exec")
+        } else {
+            String::from("agent-exec")
+        };
+        Box::pin(async move { Ok(bollard::exec::CreateExecResults { id }) })
     });
     harness
         .exec
         .expect_start_exec()
         .returning(|_, _| Box::pin(async { Ok(bollard::exec::StartExecResults::Detached) }));
-    harness.exec.expect_inspect_exec().returning(move |_| {
-        let flag = std::sync::Arc::clone(&stopped);
-        Box::pin(async move {
-            while !flag.load(std::sync::atomic::Ordering::SeqCst) {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            Ok(bollard::models::ExecInspectResponse {
-                exit_code: Some(0),
-                running: Some(false),
-                ..bollard::models::ExecInspectResponse::default()
+    harness
+        .exec
+        .expect_inspect_exec()
+        .returning(move |exec_id| {
+            let is_agent = exec_id == "agent-exec";
+            let flag = std::sync::Arc::clone(&stopped);
+            Box::pin(async move {
+                if is_agent {
+                    wait_until_stopped(&flag).await;
+                }
+                Ok(completed_exec())
             })
-        })
-    });
+        });
+}
+
+/// Block until the sandbox stop releases the attached agent exec.
+async fn wait_until_stopped(stopped: &std::sync::atomic::AtomicBool) {
+    while !stopped.load(std::sync::atomic::Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A completed exec inspection result.
+fn completed_exec() -> bollard::models::ExecInspectResponse {
+    bollard::models::ExecInspectResponse {
+        exit_code: Some(0),
+        running: Some(false),
+        ..bollard::models::ExecInspectResponse::default()
+    }
 }
 
 /// Expect the daemon stop that releases the work, then teardown's stop and

@@ -131,10 +131,15 @@ podbot token-daemon <container-id>
 ```
 
 The daemon requires complete GitHub App credentials (`app_id`,
-`installation_id`, and `private_key_path`). It writes refreshed tokens to
-`$XDG_RUNTIME_DIR/podbot/<container-id>/ghapp_token` and removes that directory
-when it exits. Press Ctrl-C or send `SIGTERM` to stop it; token values are
-never logged.
+`installation_id`, and `private_key_path`). It inspects the container and
+refuses one that is unmanaged or whose token mount is not a validated podbot
+store. It writes refreshed tokens to the mounted session directory
+`$XDG_RUNTIME_DIR/podbot/<container-name>/ghapp_token`, where
+`<container-name>` is the container's own name (for a session started by
+`podbot run`, `podbot-<session-id>`), not the engine ID. It stops when the
+container is removed and removes the session directory only once the container
+has gone. Press Ctrl-C or send `SIGTERM` to stop it; token values are never
+logged.
 
 #### `ps`
 
