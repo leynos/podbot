@@ -198,17 +198,30 @@ async fn refresh_loop(
     watcher: Option<ContainerWatcher<'_>>,
 ) -> Result<(), PodbotError> {
     while wait_for_refresh(&token, context.clock, shutdown).await {
-        if watcher.is_some_and(|watch| !watch.is_running()) {
-            tracing::info!("session container ended; stopping token refresh");
+        if container_ended(watcher) {
             return Ok(());
         }
         let Some(refreshed) = acquire_with_retries(context, shutdown).await? else {
             return Ok(());
         };
+        // Re-check before persisting: removal during the acquisition would
+        // otherwise let this write recreate a store teardown just removed.
+        if container_ended(watcher) {
+            return Ok(());
+        }
         persist_token(context, &refreshed)?;
         token = refreshed;
     }
     Ok(())
+}
+
+/// Report whether the watcher says the session container has gone.
+fn container_ended(watcher: Option<ContainerWatcher<'_>>) -> bool {
+    let ended = watcher.is_some_and(|watch| !watch.is_running());
+    if ended {
+        tracing::info!("session container ended; stopping token refresh");
+    }
+    ended
 }
 
 /// Wait for the refresh deadline, returning `false` when shutdown wins.

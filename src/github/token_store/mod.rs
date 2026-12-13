@@ -80,6 +80,38 @@ impl TokenStore {
         })
     }
 
+    /// Adopt an existing session directory as the store.
+    ///
+    /// Used when a container reports the host directory it mounts, so writes
+    /// target the exact directory the sandbox reads even if the container has
+    /// since been renamed.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ConfigError::InvalidValue` when the directory is not a safe
+    /// absolute path ending in a single path segment.
+    pub fn at_session_dir(session_dir: Utf8PathBuf) -> Result<Self, PodbotError> {
+        if !session_dir.is_absolute() {
+            return Err(ConfigError::InvalidValue {
+                field: String::from("token_store.session_dir"),
+                reason: String::from("expected an absolute host directory"),
+            }
+            .into());
+        }
+        let session_id = session_dir.file_name().ok_or_else(|| {
+            PodbotError::from(ConfigError::InvalidValue {
+                field: String::from("token_store.session_dir"),
+                reason: String::from("expected a session directory name"),
+            })
+        })?;
+        validate_session_id(session_id)?;
+
+        Ok(Self {
+            token_path: session_dir.join(TOKEN_FILE_NAME),
+            session_dir,
+        })
+    }
+
     /// Return the absolute path of the token file.
     #[must_use]
     pub fn token_path(&self) -> &Utf8Path {

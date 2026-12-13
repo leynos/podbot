@@ -45,9 +45,9 @@ pub fn run_token_daemon(
     let runtime = super::create_runtime()?;
     let docker = super::connect_engine(config)?;
     let target = resolve_target(&docker, runtime.handle(), validated_id)?;
-    let store = TokenStore::from_env(&mockable::DefaultEnv, &target.session_key)?;
+    let store = TokenStore::at_session_dir(target.session_dir.clone())?;
 
-    let session_key = target.session_key.clone();
+    let container_id = target.container.clone();
     let runtime_handle = runtime.handle().clone();
     let daemon_result = runtime.block_on(async {
         let private_key = load_private_key(private_key_path)?;
@@ -62,7 +62,7 @@ pub fn run_token_daemon(
         };
         let mut signal = shutdown.subscribe();
         spawn_shutdown_signals(shutdown);
-        let is_running = || container_exists(&docker, &runtime_handle, &session_key);
+        let is_running = || container_exists(&docker, &runtime_handle, &container_id);
 
         run_daemon_with_watcher(
             &context,
@@ -76,11 +76,11 @@ pub fn run_token_daemon(
     finish_with_cleanup(daemon_result, cleanup)
 }
 
-/// Resolve the container name and whether the sandbox mounts the store.
+/// Resolve the host store directory and immutable identifier for a container.
 ///
-/// A host-mounted or otherwise unlabelled container may be managed yet not
-/// mount a token directory. The daemon then writes nowhere the sandbox can
-/// read, so it refuses rather than running a refresh loop with no effect.
+/// A managed container that does not mount the token directory writes nowhere
+/// the sandbox can read, so the daemon refuses rather than running a refresh
+/// loop with no effect.
 fn resolve_target<C: ContainerLifecycleClient + Sync>(
     client: &C,
     runtime: &tokio::runtime::Handle,
@@ -98,38 +98,41 @@ fn resolve_target<C: ContainerLifecycleClient + Sync>(
         .into());
     }
 
-    let mounts_token = inspected
+    // The host side of the mount is the authoritative store: a renamed
+    // container keeps its mount, so resolving the directory from the name
+    // would diverge from what the sandbox actually reads.
+    let session_dir = inspected
         .mounts
         .unwrap_or_default()
         .iter()
-        .filter_map(|mount| mount.destination.as_deref())
-        .any(|destination| destination == crate::github::CONTAINER_TOKEN_DIR);
-    if !mounts_token {
-        return Err(ConfigError::MissingRequired {
-            field: String::from("container.token_mount"),
-        }
-        .into());
-    }
+        .find(|mount| mount.destination.as_deref() == Some(crate::github::CONTAINER_TOKEN_DIR))
+        .and_then(|mount| mount.source.as_deref())
+        .filter(|source| !source.trim().is_empty())
+        .map(camino::Utf8PathBuf::from)
+        .ok_or_else(|| {
+            PodbotError::from(ConfigError::MissingRequired {
+                field: String::from("container.token_mount"),
+            })
+        })?;
 
-    let canonical_name = inspected
-        .name
-        .as_deref()
-        .map(|name| name.trim_start_matches('/').to_owned())
-        .filter(|name| !name.is_empty());
+    // Prefer the immutable identifier so later liveness checks survive a
+    // rename; fall back to the caller value when the engine omits it.
+    let container = inspected
+        .id
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| String::from(container));
     Ok(DaemonTarget {
-        session_key: canonical_name
-            .or(inspected.id)
-            .unwrap_or_else(|| String::from(container)),
-        container: String::from(container),
+        session_dir,
+        container,
     })
 }
 
 /// Resolved standalone-daemon target.
 #[derive(Debug)]
 struct DaemonTarget {
-    /// Store key, matching the container name `run_agent` uses.
-    session_key: String,
-    /// Identifier used to re-check the container's existence.
+    /// Host session directory the container mounts read-only.
+    session_dir: camino::Utf8PathBuf,
+    /// Immutable identifier used to re-check the container's existence.
     container: String,
 }
 

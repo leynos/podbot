@@ -182,6 +182,7 @@ fn inspect_response(name: &str, managed: bool) -> bollard::models::ContainerInsp
 
 fn token_mount() -> Vec<bollard::models::MountPoint> {
     vec![bollard::models::MountPoint {
+        source: Some(String::from("/run/user/1000/podbot/session-1")),
         destination: Some(String::from(crate::github::CONTAINER_TOKEN_DIR)),
         ..bollard::models::MountPoint::default()
     }]
@@ -215,7 +216,11 @@ fn session_key_prefers_the_container_name(runtime: tokio::runtime::Runtime) {
     let target = resolve_target(&client, runtime.handle(), "engine-id")
         .expect("managed container should resolve");
 
-    assert_eq!(target.session_key, "podbot-session");
+    assert_eq!(
+        target.session_dir.as_str(),
+        "/run/user/1000/podbot/session-1",
+        "the mount source is the authoritative store"
+    );
     assert_eq!(target.container, "engine-id");
 }
 
@@ -291,7 +296,7 @@ fn cleanup_follows_the_container_state(
         .write_token("token")
         .expect("token should be written");
     let target = DaemonTarget {
-        session_key: String::from("session-1"),
+        session_dir: token_store.session_dir().to_owned(),
         container: String::from("engine-id"),
     };
     let mut client = MockLifecycleClient::new();
@@ -315,5 +320,30 @@ fn cleanup_follows_the_container_state(
         token_store.token_path().exists(),
         store_should_remain,
         "unexpected store state for {case:?}"
+    );
+}
+
+#[rstest]
+fn a_renamed_container_still_resolves_its_mount_source(runtime: tokio::runtime::Runtime) {
+    let mut client = MockLifecycleClient::new();
+    client.expect_inspect_container().returning(|_| {
+        Box::pin(async {
+            let mut response = inspect_response("/renamed-after-start", true);
+            response.id = Some(String::from("immutable-id"));
+            Ok(response)
+        })
+    });
+
+    let target = resolve_target(&client, runtime.handle(), "engine-id")
+        .expect("a managed container with the token mount should resolve");
+
+    assert_eq!(
+        target.session_dir.as_str(),
+        "/run/user/1000/podbot/session-1",
+        "the mount source, not the current name, keys the store"
+    );
+    assert_eq!(
+        target.container, "immutable-id",
+        "liveness checks use the immutable identifier"
     );
 }

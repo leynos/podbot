@@ -34,9 +34,10 @@ pub(crate) use connection::{
     BRANCH_LABEL_KEY, BindMount, ContainerCreator, ContainerLifecycleClient,
     ContainerSecurityOptions, ContainerUploader, CreateContainerRequest, CredentialUploadRequest,
     CredentialUploadResult, GitIdentityResult, HostCommandRunner, HostGitIdentity,
-    InspectContainerFuture, ListContainersFuture, REPOSITORY_LABEL_KEY, StopOutcome,
-    clone_repository_into_workspace, configure_git_identity, is_managed, label_value,
-    managed_label_filter, ownership_labels, read_host_git_identity,
+    InspectContainerFuture, ListContainersFuture, REPOSITORY_LABEL_KEY, RemoveContainerFuture,
+    RepositoryCloneRequest, StartContainerFuture, StopContainerFuture, StopOutcome,
+    SystemCommandRunner, clone_repository_into_workspace, configure_git_identity, is_managed,
+    label_value, managed_label_filter, ownership_labels, read_host_git_identity,
 };
 #[cfg(not(any(feature = "internal", test)))]
 pub(crate) use connection::{
