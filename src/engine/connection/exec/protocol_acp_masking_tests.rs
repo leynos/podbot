@@ -243,7 +243,7 @@ fn assert_no_error_field(lines: &[&str], line_marker: &str) -> Result<(), String
 }
 
 /// `#[traced_test]` installs one process-global subscriber before any callsite
-/// initialises, so concurrent tests cannot race the callsite-interest cache.
+/// initializes, so concurrent tests cannot race the callsite-interest cache.
 /// The scoped `with_default` helper used previously did race and failed
 /// intermittently in full-suite runs.
 #[test]

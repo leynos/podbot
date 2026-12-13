@@ -30,6 +30,17 @@ so upgrade the toolchain before building. The [user's guide](users-guide.md) and
   `failed to inspect configuration path` error. It no longer falls back to
   automatic discovery.
 
+## Opt-in diagnostic logging
+
+The CLI now installs an opt-in `tracing` subscriber. Set `PODBOT_LOG` to
+`error`, `warn`, `info`, `debug`, or `trace` to write structured diagnostics to
+standard error; leave it unset, empty, or `off` for the default quiet
+behaviour. Diagnostics never use standard output, so attached container
+protocol traffic is unaffected. The library never installs a subscriber, so
+embedders keep ownership of their diagnostics pipeline. See the
+[diagnostic logging section](users-guide.md#diagnostic-logging) of the users'
+guide.
+
 ## Discovery overlay output
 
 Generated discovery metadata, configuration keys, environment variable names,

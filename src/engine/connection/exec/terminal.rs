@@ -37,7 +37,7 @@ pub(super) struct SystemTerminalSizeProvider;
 impl TerminalSizeProvider for SystemTerminalSizeProvider {
     fn terminal_size(&self) -> Option<TerminalSize> {
         if !local_stdio_is_terminal() {
-            log_non_terminal_stdio();
+            log_non_terminal_stdio_from_process();
             return None;
         }
 
@@ -48,11 +48,23 @@ impl TerminalSizeProvider for SystemTerminalSizeProvider {
 }
 
 /// Log why terminal size detection is skipped when local stdio is not a TTY.
-fn log_non_terminal_stdio() {
+///
+/// `stdin_is_terminal` and `stdout_is_terminal` are passed in so the values
+/// reported in the event match the decision that was taken: `terminal_size`
+/// uses `&&`, so a single non-terminal stream short-circuits the second check.
+pub(super) fn log_non_terminal_stdio(stdin_is_terminal: bool, stdout_is_terminal: bool) {
     tracing::debug!(
-        stdin_is_terminal = std::io::stdin().is_terminal(),
-        stdout_is_terminal = std::io::stdout().is_terminal(),
+        stdin_is_terminal,
+        stdout_is_terminal,
         "terminal size detection skipped because stdin or stdout is not a terminal"
+    );
+}
+
+/// Report the process's own stream state when detection is skipped.
+fn log_non_terminal_stdio_from_process() {
+    log_non_terminal_stdio(
+        std::io::stdin().is_terminal(),
+        std::io::stdout().is_terminal(),
     );
 }
 
@@ -76,17 +88,28 @@ fn stty_size_output() -> Option<Output> {
     let output = Command::new(STTY_COMMAND)
         .arg("size")
         .output()
-        .map_err(|error| {
-            tracing::debug!(
-                command = STTY_COMMAND,
-                args = "size",
-                error = %error,
-                "failed to execute stty to detect terminal size"
-            );
-            error
-        })
+        .map_err(log_stty_spawn_failure)
         .ok()?;
+    stty_output_or_log_status(output)
+}
 
+/// Emit a debug event describing a `stty` spawn failure.
+///
+/// The command name is reported as `STTY_COMMAND`, matching the actual
+/// invocation, so tests can trigger the failure with an empty command name
+/// without changing what is logged in production.
+fn log_stty_spawn_failure(error: std::io::Error) -> std::io::Error {
+    tracing::debug!(
+        command = STTY_COMMAND,
+        args = "size",
+        error = %error,
+        "failed to execute stty to detect terminal size"
+    );
+    error
+}
+
+/// Return successful output, or log the status failure and return `None`.
+fn stty_output_or_log_status(output: Output) -> Option<Output> {
     if output.status.success() {
         Some(output)
     } else {
@@ -213,9 +236,10 @@ pub(super) async fn wait_for_sigwinch(signal: &mut Option<tokio::signal::unix::S
 mod tests {
     //! Unit tests for terminal size discovery and resize handling.
 
-    use std::sync::{Arc, Mutex};
-
-    use super::{decode_stty_stdout, parse_stty_size, parse_stty_size_logged};
+    use super::{
+        decode_stty_stdout, log_non_terminal_stdio, log_stty_spawn_failure, parse_stty_size,
+        parse_stty_size_logged, stty_output_or_log_status,
+    };
     use rstest::rstest;
 
     #[rstest]
@@ -237,102 +261,149 @@ mod tests {
         assert_eq!(parsed.map(|size| (size.width, size.height)), expected);
     }
 
-    /// Capture `DEBUG`-level `tracing` output emitted by `run_test`.
-    fn capture_debug_logs(run_test: impl FnOnce()) -> Result<String, String> {
-        let buffer = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let writer = SharedLogBuffer {
-            buffer: Arc::clone(&buffer),
+    /// The non-TTY skip reports which stream is not a terminal.
+    #[test]
+    #[tracing_test::traced_test]
+    fn log_non_terminal_stdio_reports_which_stream_is_not_a_terminal() {
+        log_non_terminal_stdio(false, true);
+
+        assert!(
+            logs_contain(
+                "terminal size detection skipped because stdin or stdout is not a terminal"
+            ),
+            "non-TTY skip should be logged"
+        );
+        assert!(
+            logs_contain("stdin_is_terminal=false"),
+            "skip should report the non-terminal stdin"
+        );
+        assert!(
+            logs_contain("stdout_is_terminal=true"),
+            "skip should report the terminal stdout"
+        );
+    }
+
+    /// A spawn failure is logged and the original error is preserved.
+    #[test]
+    #[tracing_test::traced_test]
+    fn log_stty_spawn_failure_reports_the_command_and_error() {
+        let error = std::io::Error::new(std::io::ErrorKind::NotFound, "stty not found");
+        let returned = log_stty_spawn_failure(error);
+
+        assert_eq!(
+            returned.kind(),
+            std::io::ErrorKind::NotFound,
+            "the original error should be preserved"
+        );
+        assert!(
+            logs_contain("failed to execute stty to detect terminal size"),
+            "spawn failure should be logged"
+        );
+        assert!(
+            logs_contain("command=stty"),
+            "spawn failure should name the command"
+        );
+        assert!(
+            logs_contain("stty not found"),
+            "spawn failure should include the error"
+        );
+    }
+
+    /// A non-zero exit logs the status, code and trimmed stderr, and returns
+    /// no output.
+    #[cfg(unix)]
+    #[test]
+    #[tracing_test::traced_test]
+    fn stty_output_or_log_status_reports_non_zero_exit() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{ExitStatus, Output};
+
+        let failing = Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: b"partial".to_vec(),
+            stderr: b"Inappropriate ioctl".to_vec(),
         };
-        let subscriber = tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::DEBUG)
-            .without_time()
-            .with_ansi(false)
-            .with_writer(writer)
-            .finish();
 
-        tracing::subscriber::with_default(subscriber, run_test);
-
-        let bytes = buffer
-            .lock()
-            .map_err(|error| format!("log buffer lock should not be poisoned: {error}"))?
-            .clone();
-        String::from_utf8(bytes).map_err(|error| format!("logs should be UTF-8: {error}"))
+        assert!(
+            stty_output_or_log_status(failing).is_none(),
+            "a non-zero status should not yield output"
+        );
+        assert!(
+            logs_contain("stty size exited with a non-zero status"),
+            "status failure should be logged"
+        );
+        assert!(
+            logs_contain("exit_code=Some(1)"),
+            "status failure should include the exit code"
+        );
+        assert!(
+            logs_contain("Inappropriate ioctl"),
+            "status failure should include trimmed stderr"
+        );
     }
 
-    #[derive(Clone)]
-    struct SharedLogBuffer {
-        buffer: Arc<Mutex<Vec<u8>>>,
-    }
-
-    impl<'writer> tracing_subscriber::fmt::MakeWriter<'writer> for SharedLogBuffer {
-        type Writer = SharedLogWriter;
-
-        fn make_writer(&'writer self) -> Self::Writer {
-            SharedLogWriter {
-                buffer: Arc::clone(&self.buffer),
-            }
-        }
-    }
-
-    struct SharedLogWriter {
-        buffer: Arc<Mutex<Vec<u8>>>,
-    }
-
-    impl std::io::Write for SharedLogWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.buffer
-                .lock()
-                .map_err(|error| std::io::Error::other(format!("log buffer poisoned: {error}")))?
-                .extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
+    /// A successful status returns output without logging.
+    #[cfg(unix)]
     #[test]
+    #[tracing_test::traced_test]
+    fn stty_output_or_log_status_returns_successful_output_silently() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::{ExitStatus, Output};
+
+        let successful = Output {
+            status: ExitStatus::from_raw(0),
+            stdout: b"42 120\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        let output =
+            stty_output_or_log_status(successful).expect("a successful status should yield output");
+
+        assert_eq!(output.stdout, b"42 120\n");
+        assert!(
+            !logs_contain("stty size exited with a non-zero status"),
+            "a successful status should not log a status failure"
+        );
+    }
+
+    /// Invalid UTF-8 is logged and rejected.
+    #[test]
+    #[tracing_test::traced_test]
     fn decode_stty_stdout_logs_invalid_utf8_and_returns_none() {
-        let logs = capture_debug_logs(|| {
-            assert!(
-                decode_stty_stdout(vec![0xff, 0xfe]).is_none(),
-                "invalid UTF-8 should not decode"
-            );
-        })
-        .expect("debug logs should be captured");
+        assert!(
+            decode_stty_stdout(vec![0xff, 0xfe]).is_none(),
+            "invalid UTF-8 should not decode"
+        );
 
         assert!(
-            logs.contains("stty size output is not valid UTF-8"),
-            "decode failure should be logged: {logs}"
+            logs_contain("stty size output is not valid UTF-8"),
+            "decode failure should be logged"
         );
         assert!(
-            logs.contains("stdout_bytes"),
-            "decode failure should include the raw bytes: {logs}"
+            logs_contain("stdout_bytes"),
+            "decode failure should include the raw bytes"
         );
         assert!(
-            logs.contains("invalid utf-8"),
-            "decode failure should include the UTF-8 error: {logs}"
+            logs_contain("invalid utf-8"),
+            "decode failure should include the UTF-8 error"
         );
     }
 
+    /// Unparsable output is logged and rejected.
     #[test]
+    #[tracing_test::traced_test]
     fn parse_stty_size_logged_logs_unparsable_output_and_returns_none() {
-        let logs = capture_debug_logs(|| {
-            assert!(
-                parse_stty_size_logged("not a size").is_none(),
-                "unparsable output should not produce a size"
-            );
-        })
-        .expect("debug logs should be captured");
+        assert!(
+            parse_stty_size_logged("not a size").is_none(),
+            "unparsable output should not produce a size"
+        );
 
         assert!(
-            logs.contains("failed to parse stty size output"),
-            "parse failure should be logged: {logs}"
+            logs_contain("failed to parse stty size output"),
+            "parse failure should be logged"
         );
         assert!(
-            logs.contains("not a size"),
-            "parse failure should include the raw stdout: {logs}"
+            logs_contain("not a size"),
+            "parse failure should include the raw stdout"
         );
     }
 }

@@ -7,6 +7,17 @@ the [users' guide](users-guide.md).
 
 ## 0.2.0
 
+### Opt-in diagnostic logging
+
+The CLI now installs an opt-in `tracing` subscriber. Set `PODBOT_LOG` to
+`error`, `warn`, `info`, `debug`, or `trace` to write structured diagnostics to
+standard error; leave it unset, empty, or `off` for the default quiet
+behaviour. Diagnostics never use standard output, so attached container
+protocol traffic is unaffected. The library never installs a subscriber, so
+embedders keep ownership of their diagnostics pipeline. See the
+[diagnostic logging section](users-guide.md#diagnostic-logging) of the users'
+guide for details.
+
 ### Experimental stubs are `const fn`
 
 The three experimental stub entry points are now `const fn`:

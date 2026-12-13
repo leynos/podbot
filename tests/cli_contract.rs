@@ -72,32 +72,54 @@ fn run_with_log_level(configured: Option<&str>, args: &[&str]) -> std::process::
     command.output().expect("the podbot binary should run")
 }
 
+/// Run `podbot exec` against a daemon socket that cannot be reached.
+///
+/// The command runs after `init_diagnostics`, so a configured subscriber
+/// observes the configuration-discovery debug event emitted while loading
+/// configuration. `DOCKER_HOST` provides an explicit socket so the failure
+/// comes from the unreachable daemon rather than a missing-socket error.
+fn run_exec_with_log_level(configured: Option<&str>) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_podbot"));
+    command
+        .args(["exec", "unreachable-container", "true"])
+        .env_clear()
+        .env("DOCKER_HOST", "unix:///nonexistent/podbot-test.sock");
+    if let Some(level) = configured {
+        command.env("PODBOT_LOG", level);
+    }
+    command.output().expect("the podbot binary should run")
+}
+
 #[test]
 fn diagnostic_logging_is_quiet_by_default() {
-    let output = run_with_log_level(None, &["--help"]);
+    let output = run_exec_with_log_level(None);
 
-    assert!(output.status.success(), "help should succeed: {output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.stderr.is_empty(),
-        "quiet default must not write stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+        !stderr.contains("DEBUG") && !stderr.contains("TRACE"),
+        "quiet default must not emit diagnostics: {stderr}"
     );
 }
 
-/// Requested diagnostics never pollute stdout, which carries CLI output.
+/// Requested diagnostics reach stderr after `init_diagnostics` runs, and never
+/// pollute the stdout that carries CLI output.
 #[test]
-fn diagnostic_logging_keeps_stdout_clean() {
-    let output = run_with_log_level(Some("debug"), &["--help"]);
+fn diagnostic_logging_writes_debug_events_to_stderr_only() {
+    let output = run_exec_with_log_level(Some("debug"));
 
-    assert!(output.status.success(), "help should succeed: {output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("DEBUG"),
+        "debug logging must reach stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains("configuration discovery environment source selected"),
+        "the post-init discovery event should be captured: {stderr}"
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         !stdout.contains("DEBUG"),
         "diagnostics must not use stdout: {stdout}"
-    );
-    assert!(
-        stdout.contains("Usage: podbot"),
-        "the command's own output must remain on stdout: {stdout}"
     );
 }
 
