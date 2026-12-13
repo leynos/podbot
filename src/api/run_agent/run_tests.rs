@@ -11,6 +11,7 @@ use std::time::Duration;
 use super::tests::support::{Harness, MockTokenClient, created_response, server_error};
 use super::*;
 use crate::api::RunRequest;
+use crate::error::ContainerError;
 
 use bollard::exec::{CreateExecResults, StartExecResults};
 use bollard::models::ExecInspectResponse;

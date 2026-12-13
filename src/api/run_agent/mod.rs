@@ -11,6 +11,7 @@
 
 mod daemon;
 mod entry;
+mod lifecycle;
 mod request;
 #[cfg(test)]
 mod run_tests;
@@ -26,7 +27,7 @@ use crate::engine::{
     CredentialUploadRequest, EngineConnector, ExecMode, HostCommandRunner, RepositoryCloneRequest,
     block_on_runtime_handle, clone_repository_into_workspace,
 };
-use crate::error::{ConfigError, ContainerError, PodbotError, Result as PodbotResult};
+use crate::error::{ConfigError, PodbotError, Result as PodbotResult};
 use crate::github::{
     DEFAULT_EXPIRY_BUFFER, DaemonShutdown, DaemonShutdownSignal, GitHubInstallationTokenClient,
     InstallationAccessToken, RefreshContext, TokenStore,
@@ -38,9 +39,6 @@ use daemon::{
 };
 pub use entry::run_agent;
 use request::{RunPlan, agent_environment, agent_exec_request, build_run_plan, host_home_dir};
-
-/// Grace period before the engine kills a container during teardown.
-const TEARDOWN_GRACE_SECONDS: i32 = 10;
 
 /// Injected dependencies for one agent run.
 pub(crate) struct AgentRunner<'a, C, L, E, U, H, T>
@@ -313,49 +311,13 @@ where
     }
 
     /// Confirm the container mounts the token directory the daemon writes.
-    ///
-    /// A store the container never mounted is silently useless, so check the
-    /// live mounts before the agent runs without refresh.
     fn verify_token_mount(&self, plan: &RunPlan, container_id: &str) -> PodbotResult<()> {
-        if plan.token_store.is_none() {
-            return Ok(());
-        }
-        let inspected =
-            EngineConnector::inspect_container(self.runtime, self.lifecycle, container_id)?;
-        let mounted = inspected
-            .mounts
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|mount| mount.destination.as_deref())
-            .any(|destination| destination == crate::github::CONTAINER_TOKEN_DIR);
-        if mounted {
-            return Ok(());
-        }
-        Err(ConfigError::MissingRequired {
-            field: String::from("container.token_mount"),
-        }
-        .into())
+        lifecycle::verify_token_mount(self.runtime, self.lifecycle, plan, container_id)
     }
 
     /// Stop and remove the container, tolerating an already-absent container.
     fn teardown(&self, container_id: &str) -> PodbotResult<()> {
-        let stop_error = EngineConnector::stop_container(
-            self.runtime,
-            self.lifecycle,
-            container_id,
-            TEARDOWN_GRACE_SECONDS,
-        )
-        .err()
-        .filter(|error| !is_not_found(error));
-        let remove_error =
-            EngineConnector::remove_container(self.runtime, self.lifecycle, container_id)
-                .err()
-                .filter(|error| !is_not_found(error));
-
-        match (stop_error, remove_error) {
-            (Some(error), _) | (None, Some(error)) => Err(error),
-            (None, None) => Ok(()),
-        }
+        lifecycle::teardown(self.runtime, self.lifecycle, container_id)
     }
 }
 
@@ -380,14 +342,6 @@ fn installation_id(config: &AppConfig) -> PodbotResult<u64> {
         }
         .into()
     })
-}
-
-/// Return whether an error means the container no longer exists.
-const fn is_not_found(error: &PodbotError) -> bool {
-    matches!(
-        error,
-        PodbotError::Container(ContainerError::NotFound { .. })
-    )
 }
 
 /// Preserve the primary result while reporting a secondary failure.

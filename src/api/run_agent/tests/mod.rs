@@ -12,7 +12,9 @@ use support::*;
 use rstest::rstest;
 
 use super::daemon::{DaemonGuard, react_to_daemon_result, report_daemon_outcome};
+use super::lifecycle::TEARDOWN_GRACE_SECONDS;
 use super::*;
+use crate::error::ContainerError;
 use crate::error::GitHubError;
 
 #[rstest]

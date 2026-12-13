@@ -100,7 +100,7 @@ fn stop_after_daemon_failure<L: ContainerLifecycleClient + Sync>(
         runtime,
         lifecycle,
         container_id,
-        super::TEARDOWN_GRACE_SECONDS,
+        super::lifecycle::TEARDOWN_GRACE_SECONDS,
     );
     let Err(stop_error) = stop else {
         return;

@@ -181,10 +181,6 @@ impl ExecRequest {
     }
 
     /// Set environment variables in `KEY=value` form.
-    ///
-    /// The API exec path forwards `ExecRequest::env` through this setter in
-    /// every build, so it is not feature-gated like the other unstable
-    /// engine helpers.
     #[must_use]
     pub fn with_env(mut self, env: Option<Vec<String>>) -> Self {
         self.env = env.filter(|entries| !entries.is_empty());
