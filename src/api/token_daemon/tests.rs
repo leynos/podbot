@@ -220,62 +220,44 @@ fn unmanaged_containers_are_refused(runtime: tokio::runtime::Runtime) {
     );
 }
 
-#[rstest]
-fn cleanup_runs_when_the_container_is_gone(
-    runtime: tokio::runtime::Runtime,
-    store: (TempDir, TokenStore),
-) {
-    let (_runtime_dir, store) = store;
-    store.write_token("token").expect("token should be written");
-    let mut client = MockLifecycleClient::new();
-    client
-        .expect_inspect_container()
-        .returning(|_| Box::pin(async { Err(server_error(404)) }));
-
-    cleanup_if_session_ended(&client, runtime.handle(), "engine-id", &store)
-        .expect("cleanup should succeed");
-
-    assert!(!store.session_dir().exists(), "store should be removed");
+#[derive(Clone, Copy, Debug)]
+enum CleanupCase {
+    ContainerGone,
+    ContainerPresent,
+    InspectFails,
 }
 
 #[rstest]
-fn cleanup_keeps_the_store_while_the_container_exists(
+#[case::container_gone(CleanupCase::ContainerGone)]
+#[case::container_present(CleanupCase::ContainerPresent)]
+#[case::inspect_fails(CleanupCase::InspectFails)]
+fn cleanup_follows_the_container_state(
     runtime: tokio::runtime::Runtime,
     store: (TempDir, TokenStore),
+    #[case] case: CleanupCase,
 ) {
     let (_runtime_dir, store) = store;
     store.write_token("token").expect("token should be written");
     let mut client = MockLifecycleClient::new();
-    client
-        .expect_inspect_container()
-        .returning(|_| Box::pin(async { Ok(inspect_response("/podbot-session", true)) }));
+    match case {
+        CleanupCase::ContainerGone => client
+            .expect_inspect_container()
+            .returning(|_| Box::pin(async { Err(server_error(404)) })),
+        CleanupCase::ContainerPresent => client
+            .expect_inspect_container()
+            .returning(|_| Box::pin(async { Ok(inspect_response("/podbot-session", true)) })),
+        CleanupCase::InspectFails => client
+            .expect_inspect_container()
+            .returning(|_| Box::pin(async { Err(bollard::errors::Error::RequestTimeoutError) })),
+    }
 
     cleanup_if_session_ended(&client, runtime.handle(), "engine-id", &store)
-        .expect("cleanup should succeed");
+        .expect("cleanup should not fail for this case");
 
-    assert!(
+    let store_should_remain = !matches!(case, CleanupCase::ContainerGone);
+    assert_eq!(
         store.token_path().exists(),
-        "a live session keeps its mounted token"
-    );
-}
-
-#[rstest]
-fn cleanup_is_skipped_when_the_container_cannot_be_checked(
-    runtime: tokio::runtime::Runtime,
-    store: (TempDir, TokenStore),
-) {
-    let (_runtime_dir, store) = store;
-    store.write_token("token").expect("token should be written");
-    let mut client = MockLifecycleClient::new();
-    client
-        .expect_inspect_container()
-        .returning(|_| Box::pin(async { Err(bollard::errors::Error::RequestTimeoutError) }));
-
-    cleanup_if_session_ended(&client, runtime.handle(), "engine-id", &store)
-        .expect("an unknown container state should not fail the daemon");
-
-    assert!(
-        store.token_path().exists(),
-        "the store should be left alone"
+        store_should_remain,
+        "unexpected store state for {case:?}"
     );
 }

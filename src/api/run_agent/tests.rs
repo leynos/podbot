@@ -98,12 +98,63 @@ mock! {
     }
 }
 
+/// Mock ports and a current-thread runtime shared by every scenario.
+struct Harness {
+    creator: MockCreator,
+    lifecycle: MockLifecycle,
+    exec: MockExec,
+    uploader: MockUploader,
+    host_runner: MockHostRunner,
+    env: MockEnv,
+    clock: DefaultClock,
+    runtime: tokio::runtime::Runtime,
+}
+
+impl Harness {
+    fn new() -> Self {
+        Self {
+            creator: MockCreator::new(),
+            lifecycle: MockLifecycle::new(),
+            exec: MockExec::new(),
+            uploader: MockUploader::new(),
+            host_runner: MockHostRunner::new(),
+            env: MockEnv::new(),
+            clock: DefaultClock,
+            runtime: tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("test runtime should build"),
+        }
+    }
+
+    fn runner(
+        &self,
+    ) -> AgentRunner<
+        '_,
+        MockCreator,
+        MockLifecycle,
+        MockExec,
+        MockUploader,
+        MockHostRunner,
+        MockTokenClient,
+    > {
+        AgentRunner {
+            creator: &self.creator,
+            lifecycle: &self.lifecycle,
+            exec: &self.exec,
+            uploader: &self.uploader,
+            host_runner: &self.host_runner,
+            token_client: None,
+            clock: &self.clock,
+            env: &self.env,
+            runtime: self.runtime.handle(),
+        }
+    }
+}
+
 #[fixture]
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("test runtime should build")
+fn harness() -> Harness {
+    Harness::new()
 }
 
 fn run_plan() -> RunPlan {
@@ -141,41 +192,26 @@ fn created_response() -> ContainerCreateResponse {
 }
 
 #[rstest]
-fn start_failure_removes_the_created_container(runtime: tokio::runtime::Runtime) {
-    let mut creator = MockCreator::new();
-    creator
+fn start_failure_removes_the_created_container(mut harness: Harness) {
+    harness
+        .creator
         .expect_create_container()
         .times(1)
         .returning(|_, _| Box::pin(async { Ok(created_response()) }));
-    let mut lifecycle = MockLifecycle::new();
-    lifecycle
+    harness
+        .lifecycle
         .expect_start_container()
         .withf(|container_id| container_id == "ctr")
         .times(1)
         .returning(|_| Box::pin(async { Err(server_error(500)) }));
-    lifecycle
+    harness
+        .lifecycle
         .expect_remove_container()
         .withf(|container_id, force| container_id == "ctr" && *force)
         .times(1)
         .returning(|_, _| Box::pin(async { Ok(()) }));
-    let exec = MockExec::new();
-    let uploader = MockUploader::new();
-    let host_runner = MockHostRunner::new();
-    let env = MockEnv::new();
-    let clock = DefaultClock;
-    let runner = AgentRunner {
-        creator: &creator,
-        lifecycle: &lifecycle,
-        exec: &exec,
-        uploader: &uploader,
-        host_runner: &host_runner,
-        token_client: None::<&MockTokenClient>,
-        clock: &clock,
-        env: &env,
-        runtime: runtime.handle(),
-    };
 
-    let result = runner.create_and_start(&run_plan());
+    let result = harness.runner().create_and_start(&run_plan());
 
     assert!(
         matches!(
@@ -186,97 +222,61 @@ fn start_failure_removes_the_created_container(runtime: tokio::runtime::Runtime)
     );
 }
 
-#[rstest]
-fn teardown_tolerates_an_already_absent_container(runtime: tokio::runtime::Runtime) {
-    let creator = MockCreator::new();
-    let mut lifecycle = MockLifecycle::new();
-    lifecycle
-        .expect_stop_container()
-        .returning(|_, _| Box::pin(async { Err(server_error(404)) }));
-    lifecycle
-        .expect_remove_container()
-        .returning(|_, _| Box::pin(async { Err(server_error(404)) }));
-    let exec = MockExec::new();
-    let uploader = MockUploader::new();
-    let host_runner = MockHostRunner::new();
-    let env = MockEnv::new();
-    let clock = DefaultClock;
-    let runner = AgentRunner {
-        creator: &creator,
-        lifecycle: &lifecycle,
-        exec: &exec,
-        uploader: &uploader,
-        host_runner: &host_runner,
-        token_client: None::<&MockTokenClient>,
-        clock: &clock,
-        env: &env,
-        runtime: runtime.handle(),
-    };
-
-    runner
-        .teardown("ctr")
-        .expect("a missing container should not fail teardown");
+#[derive(Clone, Copy, Debug)]
+enum TeardownCase {
+    ContainerAbsent,
+    StopFails,
 }
 
 #[rstest]
-fn teardown_reports_a_stop_failure(runtime: tokio::runtime::Runtime) {
-    let creator = MockCreator::new();
-    let mut lifecycle = MockLifecycle::new();
-    lifecycle
-        .expect_stop_container()
-        .returning(|_, _| Box::pin(async { Err(server_error(500)) }));
-    lifecycle
-        .expect_remove_container()
-        .returning(|_, _| Box::pin(async { Ok(()) }));
-    let exec = MockExec::new();
-    let uploader = MockUploader::new();
-    let host_runner = MockHostRunner::new();
-    let env = MockEnv::new();
-    let clock = DefaultClock;
-    let runner = AgentRunner {
-        creator: &creator,
-        lifecycle: &lifecycle,
-        exec: &exec,
-        uploader: &uploader,
-        host_runner: &host_runner,
-        token_client: None::<&MockTokenClient>,
-        clock: &clock,
-        env: &env,
-        runtime: runtime.handle(),
-    };
+#[case::container_absent(TeardownCase::ContainerAbsent)]
+#[case::stop_fails(TeardownCase::StopFails)]
+fn teardown_reports_only_real_failures(mut harness: Harness, #[case] case: TeardownCase) {
+    match case {
+        TeardownCase::ContainerAbsent => {
+            harness
+                .lifecycle
+                .expect_stop_container()
+                .returning(|_, _| Box::pin(async { Err(server_error(404)) }));
+            harness
+                .lifecycle
+                .expect_remove_container()
+                .returning(|_, _| Box::pin(async { Err(server_error(404)) }));
+        }
+        TeardownCase::StopFails => {
+            harness
+                .lifecycle
+                .expect_stop_container()
+                .returning(|_, _| Box::pin(async { Err(server_error(500)) }));
+            harness
+                .lifecycle
+                .expect_remove_container()
+                .returning(|_, _| Box::pin(async { Ok(()) }));
+        }
+    }
 
-    let result = runner.teardown("ctr");
+    let result = harness.runner().teardown("ctr");
 
-    assert!(
-        matches!(
-            result,
-            Err(PodbotError::Container(ContainerError::StopFailed { .. }))
-        ),
-        "expected StopFailed, got {result:?}"
-    );
+    match case {
+        TeardownCase::ContainerAbsent => {
+            result.expect("a missing container should not fail teardown");
+        }
+        TeardownCase::StopFails => {
+            assert!(
+                matches!(
+                    result,
+                    Err(PodbotError::Container(ContainerError::StopFailed { .. }))
+                ),
+                "expected StopFailed, got {result:?}"
+            );
+        }
+    }
 }
 
 #[rstest]
-fn credential_copy_is_a_noop_when_both_toggles_are_disabled(runtime: tokio::runtime::Runtime) {
-    let creator = MockCreator::new();
-    let lifecycle = MockLifecycle::new();
-    let exec = MockExec::new();
-    let uploader = MockUploader::new();
-    let host_runner = MockHostRunner::new();
-    // No expectations: resolving HOME or uploading would panic the mock.
-    let env = MockEnv::new();
-    let clock = DefaultClock;
-    let runner = AgentRunner {
-        creator: &creator,
-        lifecycle: &lifecycle,
-        exec: &exec,
-        uploader: &uploader,
-        host_runner: &host_runner,
-        token_client: None::<&MockTokenClient>,
-        clock: &clock,
-        env: &env,
-        runtime: runtime.handle(),
-    };
+fn credential_copy_is_a_noop_when_both_toggles_are_disabled(mut harness: Harness) {
+    // No expectations: resolving HOME or uploading would panic the mocks.
+    harness.lifecycle.expect_start_container().times(0);
     let config = AppConfig {
         creds: crate::config::CredsConfig {
             copy_claude: false,
@@ -285,15 +285,16 @@ fn credential_copy_is_a_noop_when_both_toggles_are_disabled(runtime: tokio::runt
         ..AppConfig::default()
     };
 
-    runner
+    harness
+        .runner()
         .upload_credentials(&config, "ctr")
         .expect("disabled credential copying should succeed without HOME");
 }
 
 #[rstest]
-fn daemon_failure_stops_the_sandbox(runtime: tokio::runtime::Runtime) {
-    let mut lifecycle = MockLifecycle::new();
-    lifecycle
+fn daemon_failure_stops_the_sandbox(mut harness: Harness) {
+    harness
+        .lifecycle
         .expect_stop_container()
         .withf(|container_id, grace| container_id == "ctr" && *grace == TEARDOWN_GRACE_SECONDS)
         .times(1)
@@ -302,15 +303,19 @@ fn daemon_failure_stops_the_sandbox(runtime: tokio::runtime::Runtime) {
         message: String::from("out of retries"),
     });
 
-    react_to_daemon_result(&Err(failure), runtime.handle(), &lifecycle, "ctr");
+    react_to_daemon_result(
+        &Err(failure),
+        harness.runtime.handle(),
+        &harness.lifecycle,
+        "ctr",
+    );
 }
 
 #[rstest]
-fn daemon_success_leaves_the_sandbox_running(runtime: tokio::runtime::Runtime) {
-    let mut lifecycle = MockLifecycle::new();
-    lifecycle.expect_stop_container().times(0);
+fn daemon_success_leaves_the_sandbox_running(mut harness: Harness) {
+    harness.lifecycle.expect_stop_container().times(0);
 
-    react_to_daemon_result(&Ok(()), runtime.handle(), &lifecycle, "ctr");
+    react_to_daemon_result(&Ok(()), harness.runtime.handle(), &harness.lifecycle, "ctr");
 }
 
 #[rstest]
