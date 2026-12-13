@@ -276,20 +276,20 @@ fn unusable_token_mounts_are_refused(
 ) {
     let mut client = MockLifecycleClient::new();
     client.expect_inspect_container().returning(move |_| {
-        let inspection = inspection.clone();
-        Box::pin(async move { Ok(inspection) })
+        let response = inspection.clone();
+        Box::pin(async move { Ok(response) })
     });
 
     let error = resolve_target(&client, runtime.handle(), "engine-id")
         .expect_err("an unusable token mount must be refused");
 
-    let names_the_token_mount = match &error {
-        PodbotError::Config(ConfigError::MissingRequired { field })
-        | PodbotError::Config(ConfigError::InvalidValue { field, .. }) => {
-            field == "container.token_mount"
-        }
-        _ => false,
+    let field = match &error {
+        PodbotError::Config(
+            ConfigError::MissingRequired { field } | ConfigError::InvalidValue { field, .. },
+        ) => Some(field.as_str()),
+        _ => None,
     };
+    let names_the_token_mount = field == Some("container.token_mount");
     assert!(names_the_token_mount, "{context}, got {error:?}");
 }
 
