@@ -74,11 +74,11 @@ impl TokenStore {
         env: &dyn mockable::Env,
         mounted: impl Into<Utf8PathBuf>,
     ) -> Result<Self, PodbotError> {
-        let mounted = mounted.into();
+        let mounted_dir = mounted.into();
         let store_root = runtime_dir(env)?.join("podbot");
-        let valid = mounted.is_absolute()
-            && mounted.parent() == Some(store_root.as_path())
-            && mounted
+        let valid = mounted_dir.is_absolute()
+            && mounted_dir.parent() == Some(store_root.as_path())
+            && mounted_dir
                 .file_name()
                 .is_some_and(|name| validate_session_id(name).is_ok());
         if !valid {
@@ -90,8 +90,8 @@ impl TokenStore {
         }
 
         Ok(Self {
-            token_path: mounted.join(TOKEN_FILE_NAME),
-            session_dir: mounted,
+            token_path: mounted_dir.join(TOKEN_FILE_NAME),
+            session_dir: mounted_dir,
         })
     }
 
