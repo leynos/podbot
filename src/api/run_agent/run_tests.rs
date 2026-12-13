@@ -96,14 +96,14 @@ fn run_drives_the_lifecycle_and_maps_the_outcome(#[case] scenario: Scenario) {
     match scenario {
         Scenario::Success | Scenario::AgentExit(_) => {
             expect_create_and_start(&mut harness);
-            let code = match scenario {
+            let exit_code = match scenario {
                 Scenario::AgentExit(code) => code,
                 _ => 0,
             };
-            expect_agent_exit(&mut harness, code);
+            expect_agent_exit(&mut harness, exit_code);
             expect_teardown(&mut harness);
-            if let Scenario::AgentExit(code) = scenario {
-                expected = CommandOutcome::CommandExit { code };
+            if exit_code != 0 {
+                expected = CommandOutcome::CommandExit { code: exit_code };
             }
         }
         Scenario::StartFailure => {
