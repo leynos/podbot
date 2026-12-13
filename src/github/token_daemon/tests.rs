@@ -372,11 +372,9 @@ fn backoff_doubles_up_to_the_cap() {
 #[rstest]
 fn a_write_during_removal_is_compensated(daemon: DaemonHarness) {
     let DaemonHarness { runtime, store, .. } = daemon;
-    // The watcher reports alive before the write and gone afterwards,
-    // modelling removal landing between the check and the write.
-    let checks = Arc::new(AtomicUsize::new(0));
-    let checks_for_watcher = Arc::clone(&checks);
-    let watcher_check = move || checks_for_watcher.fetch_add(1, Ordering::SeqCst) == 0;
+    // The write happens, and the post-write re-check finds the container
+    // gone: removal landed during the write.
+    let watcher_check = || false;
     let watcher = ContainerWatcher::new(&watcher_check);
     let context = RefreshContext {
         client: &MockTokenClient::new(),
