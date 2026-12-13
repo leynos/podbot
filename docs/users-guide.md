@@ -138,8 +138,11 @@ store. It writes refreshed tokens to the mounted session directory
 `<container-name>` is the container's own name (for a session started by
 `podbot run`, `podbot-<session-id>`), not the engine ID. It stops when the
 container is removed and removes the session directory only once the container
-has gone. Press Ctrl-C or send `SIGTERM` to stop it; token values are never
-logged.
+has gone; stopping the daemon while the container still runs leaves the mounted
+file in place. Press Ctrl-C or send `SIGTERM` to stop it; token values are
+never logged. An inspection error other than "container not found" does not
+count as removal, so a transient engine problem never deletes a live session's
+token.
 
 #### `ps`
 
@@ -342,6 +345,13 @@ For `podbot run`, `--repo` must use GitHub `owner/name` form, such as
 does not guess the default branch. When `workspace.source = "github_clone"`,
 Podbot clones that repository directly into `workspace.base_dir` inside the
 container and treats that path as the workspace root.
+
+A clone run also needs a container engine on the same host as Podbot: the
+GitHub token is written to a host directory that the engine bind-mounts into
+the sandbox, and a remote engine resolves that path in its own filesystem.
+Podbot therefore refuses `github_clone` against a `tcp://`, `http://`, or
+`https://` endpoint rather than starting a sandbox whose token never appears.
+Use a local socket, or `workspace.source = "host_mount"` with a remote engine.
 
 ### Private key file requirements
 

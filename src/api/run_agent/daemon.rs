@@ -86,21 +86,35 @@ pub(super) fn react_to_daemon_result<L: ContainerLifecycleClient + Sync>(
 }
 
 /// Stop the sandbox after the refresh daemon fails closed.
+///
+/// A graceful stop that the engine rejects does not release an attached exec,
+/// so a force-remove follows. Either outcome leaves the caller's exec with a
+/// dead container, which is what unblocks the attached work; the daemon error
+/// is still the failure reported to the caller.
 fn stop_after_daemon_failure<L: ContainerLifecycleClient + Sync>(
     runtime: &tokio::runtime::Handle,
     lifecycle: &L,
     container_id: &str,
 ) {
-    if let Err(error) = EngineConnector::stop_container(
+    let stop = EngineConnector::stop_container(
         runtime,
         lifecycle,
         container_id,
         super::TEARDOWN_GRACE_SECONDS,
-    ) {
+    );
+    let Err(stop_error) = stop else {
+        return;
+    };
+    tracing::warn!(
+        %stop_error,
+        container_id,
+        "failed to stop the sandbox after token refresh failure; forcing removal"
+    );
+    if let Err(remove_error) = EngineConnector::remove_container(runtime, lifecycle, container_id) {
         tracing::warn!(
-            %error,
+            %remove_error,
             container_id,
-            "failed to stop the sandbox after token refresh failure"
+            "failed to remove the sandbox after token refresh failure"
         );
     }
 }

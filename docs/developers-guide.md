@@ -1071,9 +1071,17 @@ CLI or Clap types.
 1. Inputs are validated before any engine or network work. `run.repository`
    must use `owner/name` format, `run.branch` must not contain whitespace, and
    GitHub credentials must be complete when the workspace source requires a
-   token. Validation failures return `ConfigError` variants.
+   token. The agent launcher is also built here, so an unsupported `agent.mode`
+   or a custom agent without an executable fails before a sandbox exists. A
+   clone run whose resolved engine endpoint is remote (`tcp://`, `http://`, or
+   `https://`) is refused: the token store is written on the client host, and a
+   remote engine would resolve the bind-mount source in its own filesystem.
+   Validation failures return `ConfigError` variants.
 2. `build_run_plan` derives the session identifier, container name, ownership
-   labels, workspace path, and token-store location.
+   labels, workspace path, and token-store location. A clone run uses
+   `workspace.base_dir` verbatim as the clone destination. The session
+   identifier combines the process ID, clock nanoseconds, and a process-local
+   counter, so two runs in one process never share a token store.
 3. When a token is required, the first installation token is acquired and
    written to the host token store before the container starts.
 4. The container is created and started. A start failure removes the container
@@ -1089,6 +1097,18 @@ CLI or Clap types.
 8. Teardown always runs: the container is stopped and removed, and the host
    token store is cleaned up. Teardown and cleanup failures are combined with
    the primary result so the first error is preserved.
+
+Every public entry point that owns a Tokio runtime (`exec`, `run_agent`,
+`list_containers`, `stop_container`, `run_token_daemon`) runs its whole body on
+a scoped thread when the caller already has a runtime active, because Tokio
+panics when a runtime is dropped inside an async context.
+
+Host-mounted workspaces (`workspace.source = "host_mount"`) remain available to
+`run_agent`, but path canonicalization, symlink-escape checks, and allowlisted
+mount roots are not yet enforced. Roadmap item 4.2.2 owns that work; the
+read-write mount `run_agent` builds is the same one the `exec` API already
+exposed, and the users' guide warns against host mounts for untrusted paths
+until the checks exist.
 
 The CLI adapter records `podbot.run_agent.validation.total` and
 `podbot.run_agent.validation.duration_seconds` around the `run_agent` API call.
@@ -1116,8 +1136,12 @@ keys the store by that mounted host directory, uses the immutable container ID
 for liveness checks, runs the shared refresh loop until `shutdown` fires, the
 container disappears, or token acquisition fails closed, and removes the store
 only once the container has gone. Every write — including the initial token —
-is preceded by a liveness check. The CLI adapter triggers `shutdown` on
-`SIGINT` (Ctrl-C) and `SIGTERM`.
+is preceded by a liveness check. Liveness is sampled on a scoped thread and
+published as a flag, so a stalled inspection cannot block the refresh loop's
+shutdown or deadline. Only an explicit `NotFound` counts as removal; any other
+inspection failure is reported and treated as "still present". The CLI adapter
+owns signal handling and triggers `shutdown` on `SIGINT` (Ctrl-C) and
+`SIGTERM`; the library installs no signal listeners of its own.
 
 #### Live end-to-end coverage
 

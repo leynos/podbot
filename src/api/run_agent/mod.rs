@@ -180,7 +180,7 @@ where
         self.upload_credentials(config, container_id)?;
         self.configure_git(container_id)?;
         self.clone_workspace(config, plan, container_id)?;
-        self.exec_agent(config, plan)
+        self.exec_agent(config, plan, container_id)
     }
 
     /// Upload selected host credential families into the container.
@@ -232,8 +232,17 @@ where
     }
 
     /// Launch the agent and map its exit code to a command outcome.
-    fn exec_agent(&self, config: &AppConfig, plan: &RunPlan) -> PodbotResult<CommandOutcome> {
-        let request = agent_exec_request(config, &plan.container_name)?;
+    ///
+    /// The exec targets the engine identifier, not the container name:
+    /// preparation steps run by ID, and a rename between preparation and launch
+    /// must not send the agent to a different container.
+    fn exec_agent(
+        &self,
+        config: &AppConfig,
+        plan: &RunPlan,
+        container_id: &str,
+    ) -> PodbotResult<CommandOutcome> {
+        let request = agent_exec_request(config, container_id)?;
         let engine_request = crate::engine::ExecRequest::new(
             request.container(),
             request.command().to_vec(),

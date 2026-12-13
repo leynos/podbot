@@ -48,18 +48,35 @@ pub struct ContainerSummary {
 /// Results are ordered newest first so `podbot ps` shows the most recent
 /// session at the top.
 ///
+/// # Parameters
+/// - `config`: Application configuration supplying the engine endpoint.
+///
+/// # Returns
+/// Managed container summaries, newest first.
+///
 /// # Errors
 ///
 /// Returns runtime creation, engine connection, or
 /// `ContainerError::ListFailed` errors.
 #[cfg(feature = "experimental")]
 pub fn list_containers(config: &AppConfig) -> PodbotResult<Vec<ContainerSummary>> {
-    let runtime = super::create_runtime()?;
-    let docker = super::connect_engine(config)?;
-    list_containers_with_client(&docker, runtime.handle())
+    // Runtime creation, use, and destruction all stay on one thread so a
+    // Tokio caller does not panic when the runtime is dropped.
+    super::run_blocking(|| {
+        let runtime = super::create_runtime()?;
+        let docker = super::connect_engine(config)?;
+        list_containers_with_client(&docker, runtime.handle())
+    })
 }
 
 /// List managed containers using an injected client and runtime handle.
+///
+/// # Parameters
+/// - `client`: Lifecycle port to drive, usually the engine adapter.
+/// - `runtime`: Handle of the runtime the caller already owns.
+///
+/// # Returns
+/// Managed container summaries, newest first.
 ///
 /// # Errors
 ///
@@ -78,6 +95,14 @@ pub fn list_containers_with_client<C: ContainerLifecycleClient + Sync>(
 /// endpoint. Containers without the managed label are refused so a mistyped
 /// identifier cannot stop an unrelated workload.
 ///
+/// # Parameters
+/// - `config`: Application configuration supplying the engine endpoint.
+/// - `container`: Engine identifier or name of the container to stop.
+///
+/// # Returns
+/// `CommandOutcome::Success` once the container is stopped, including when it
+/// was already stopped.
+///
 /// # Errors
 ///
 /// Returns `ConfigError::MissingRequired` for a blank identifier,
@@ -87,12 +112,24 @@ pub fn list_containers_with_client<C: ContainerLifecycleClient + Sync>(
 #[cfg(feature = "experimental")]
 pub fn stop_container(config: &AppConfig, container: &str) -> PodbotResult<CommandOutcome> {
     let validated = validate_container_identifier(container)?;
-    let runtime = super::create_runtime()?;
-    let docker = super::connect_engine(config)?;
-    stop_container_with_client(&docker, runtime.handle(), validated)
+    // Keep runtime creation, use, and destruction together on one thread.
+    super::run_blocking(|| {
+        let runtime = super::create_runtime()?;
+        let docker = super::connect_engine(config)?;
+        stop_container_with_client(&docker, runtime.handle(), validated)
+    })
 }
 
 /// Stop a container using an injected client and runtime handle.
+///
+/// # Parameters
+/// - `client`: Lifecycle port to drive, usually the engine adapter.
+/// - `runtime`: Handle of the runtime the caller already owns.
+/// - `container`: Engine identifier or name of the container to stop.
+///
+/// # Returns
+/// `CommandOutcome::Success` once the container is stopped, including when it
+/// was already stopped.
 ///
 /// # Errors
 ///

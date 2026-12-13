@@ -20,6 +20,13 @@ const HEADINGS: [&str; 8] = [
 
 /// Render a container table, or an empty-state message.
 ///
+/// # Parameters
+/// - `containers`: Managed container summaries, already sorted for display.
+///
+/// # Returns
+/// A table with a heading row and one row per container, or the empty-state
+/// message when `containers` is empty.
+///
 /// # Examples
 ///
 /// ```

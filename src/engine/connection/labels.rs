@@ -23,6 +23,10 @@ pub const REPOSITORY_LABEL_KEY: &str = "io.podbot.repository";
 pub const BRANCH_LABEL_KEY: &str = "io.podbot.branch";
 
 /// Return the managed label as a key/value pair.
+///
+/// # Returns
+/// `(MANAGED_LABEL_KEY, MANAGED_LABEL_VALUE)`, used wherever a single label
+/// pair is applied to a container.
 #[must_use]
 pub fn managed_label() -> (String, String) {
     (
@@ -32,6 +36,9 @@ pub fn managed_label() -> (String, String) {
 }
 
 /// Return the engine label filter selecting managed containers.
+///
+/// # Returns
+/// A single `key=value` filter string for the engine's list endpoint.
 #[must_use]
 pub fn managed_label_filter() -> String {
     format!("{MANAGED_LABEL_KEY}={MANAGED_LABEL_VALUE}")
@@ -40,6 +47,15 @@ pub fn managed_label_filter() -> String {
 /// Build the ownership labels attached to a session container.
 ///
 /// The order is stable so create-payload tests can assert the full label set.
+///
+/// # Parameters
+/// - `session_id`: Orchestration session identifier recorded for ownership.
+/// - `repository`: `owner/name` repository the session works on.
+/// - `branch`: Branch checked out for the session.
+///
+/// # Returns
+/// The managed marker followed by the session, repository, and branch pairs,
+/// in that fixed order.
 #[must_use]
 pub fn ownership_labels(session_id: &str, repository: &str, branch: &str) -> Vec<(String, String)> {
     vec![
@@ -51,6 +67,12 @@ pub fn ownership_labels(session_id: &str, repository: &str, branch: &str) -> Vec
 }
 
 /// Return whether a label map carries the managed marker.
+///
+/// # Parameters
+/// - `labels`: Optional label map from an engine inspect or list response.
+///
+/// # Returns
+/// `true` only when the managed key is present with the expected value.
 #[must_use]
 pub fn is_managed<S: BuildHasher>(labels: Option<&HashMap<String, String, S>>) -> bool {
     labels
@@ -59,6 +81,13 @@ pub fn is_managed<S: BuildHasher>(labels: Option<&HashMap<String, String, S>>) -
 }
 
 /// Read a label value from an optional label map.
+///
+/// # Parameters
+/// - `labels`: Optional label map from an engine inspect or list response.
+/// - `key`: Label key to read.
+///
+/// # Returns
+/// The borrowed value for `key`, or `None` when the map or key is absent.
 #[must_use]
 pub fn label_value<'a, S: BuildHasher>(
     labels: Option<&'a HashMap<String, String, S>>,

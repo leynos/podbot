@@ -56,7 +56,7 @@ impl Ports {
     fn run(
         &self,
         runtime: &tokio::runtime::Runtime,
-        shutdown: DaemonShutdown,
+        shutdown: &DaemonShutdown,
     ) -> PodbotResult<CommandOutcome> {
         let target = DaemonTarget {
             session_dir: self.store.session_dir().to_owned(),
@@ -105,7 +105,7 @@ fn run_session_stops_immediately_when_shutdown_is_already_requested() {
     shutdown.shutdown();
 
     let outcome = ports
-        .run(&runtime, shutdown)
+        .run(&runtime, &shutdown)
         .expect("shutdown should be a clean stop");
 
     assert_eq!(outcome, CommandOutcome::Success);
@@ -126,7 +126,7 @@ fn run_session_removes_the_store_once_its_container_is_gone() {
     shutdown.shutdown();
 
     let outcome = ports
-        .run(&runtime, shutdown)
+        .run(&runtime, &shutdown)
         .expect("shutdown should be a clean stop");
 
     assert_eq!(outcome, CommandOutcome::Success);
@@ -161,7 +161,7 @@ fn run_session_reports_a_terminal_refresh_failure() {
         });
     let ports = Ports::new(lifecycle, token_client);
 
-    let result = ports.run(&runtime, DaemonShutdown::new());
+    let result = ports.run(&runtime, &DaemonShutdown::new());
 
     assert!(
         matches!(

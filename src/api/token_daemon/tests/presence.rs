@@ -5,10 +5,11 @@
 //! deferred. These cases pin that distinction directly.
 
 use rstest::rstest;
-
-use super::super::*;
-use super::{MockLifecycleClient, inspect_response, runtime, server_error, store};
 use tempfile::TempDir;
+
+use super::super::presence::{Presence, inspect_presence};
+use super::super::{CleanupScope, DaemonTarget, TokenStore, cleanup_if_session_ended};
+use super::{MockLifecycleClient, inspect_response, server_error, store};
 
 /// Outcome of the next container inspection.
 #[derive(Clone, Copy, Debug)]
@@ -18,23 +19,47 @@ enum Inspection {
     Error,
 }
 
+impl From<Inspection> for Presence {
+    fn from(inspection: Inspection) -> Self {
+        match inspection {
+            Inspection::Present | Inspection::Error => Self::Present,
+            Inspection::NotFound => Self::Gone,
+        }
+    }
+}
+
+/// A lifecycle double whose inspection always yields `inspection`.
+fn inspection_client(inspection: Inspection) -> MockLifecycleClient {
+    let mut client = MockLifecycleClient::new();
+    client.expect_inspect_container().returning(move |_| {
+        Box::pin(async move {
+            match inspection {
+                Inspection::Present => Ok(inspect_response("/podbot-session", true)),
+                Inspection::NotFound => Err(server_error(404)),
+                Inspection::Error => Err(bollard::errors::Error::RequestTimeoutError),
+            }
+        })
+    });
+    client
+}
+
 /// Only an explicit `NotFound` means the container has gone. Any other
 /// inspection failure is not proof of removal, so the daemon keeps refreshing
 /// rather than tearing down a sandbox that may still be running.
 #[rstest]
-#[case::present(Inspection::Present, true)]
-#[case::not_found(Inspection::NotFound, false)]
-#[case::inspect_error(Inspection::Error, true)]
-fn container_existence_drives_the_refresh_loop(
-    runtime: tokio::runtime::Runtime,
-    #[case] inspection: Inspection,
-    #[case] expected_exists: bool,
-) {
+#[case::present(Inspection::Present)]
+#[case::not_found(Inspection::NotFound)]
+#[case::inspect_error(Inspection::Error)]
+fn inspect_presence_treats_only_not_found_as_removal(#[case] inspection: Inspection) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime should build");
     let client = inspection_client(inspection);
 
     assert_eq!(
-        container_exists(&client, runtime.handle(), "engine-id"),
-        expected_exists
+        inspect_presence(&client, runtime.handle(), "engine-id"),
+        Presence::from(inspection)
     );
 }
 
@@ -55,30 +80,15 @@ impl From<CleanupCase> for Inspection {
     }
 }
 
-/// A lifecycle double whose inspection always yields `inspection`.
-fn inspection_client(inspection: Inspection) -> MockLifecycleClient {
-    let mut client = MockLifecycleClient::new();
-    client.expect_inspect_container().returning(move |_| {
-        Box::pin(async move {
-            match inspection {
-                Inspection::Present => Ok(inspect_response("/podbot-session", true)),
-                Inspection::NotFound => Err(server_error(404)),
-                Inspection::Error => Err(bollard::errors::Error::RequestTimeoutError),
-            }
-        })
-    });
-    client
-}
-
 #[rstest]
 #[case::container_gone(CleanupCase::ContainerGone)]
 #[case::container_present(CleanupCase::ContainerPresent)]
 #[case::inspect_fails(CleanupCase::InspectFails)]
-fn cleanup_follows_the_container_state(
-    runtime: tokio::runtime::Runtime,
-    store: (TempDir, TokenStore),
-    #[case] case: CleanupCase,
-) {
+fn cleanup_follows_the_container_state(#[case] case: CleanupCase, store: (TempDir, TokenStore)) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime should build");
     let (_runtime_dir, token_store) = store;
     token_store
         .write_token("token")
@@ -89,13 +99,57 @@ fn cleanup_follows_the_container_state(
     };
     let client = inspection_client(case.into());
 
-    cleanup_if_session_ended(&client, runtime.handle(), &target, &token_store)
-        .expect("cleanup should not fail for this case");
+    cleanup_if_session_ended(
+        &client,
+        runtime.handle(),
+        &target,
+        &CleanupScope {
+            store: &token_store,
+            last_seen: Presence::Present,
+        },
+    )
+    .expect("cleanup should not fail for this case");
 
     let store_should_remain = !matches!(case, CleanupCase::ContainerGone);
     assert_eq!(
         token_store.token_path().exists(),
         store_should_remain,
         "unexpected store state for {case:?}"
+    );
+}
+
+/// A poller that reported removal is trusted even when the closing inspection
+/// fails, so the store is still cleaned up once the sandbox has gone.
+#[rstest]
+fn a_confirmed_removal_cleans_up_when_the_closing_inspection_fails(store: (TempDir, TokenStore)) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime should build");
+    let (_runtime_dir, token_store) = store;
+    token_store
+        .write_token("token")
+        .expect("token should be written");
+    let target = DaemonTarget {
+        session_dir: token_store.session_dir().to_owned(),
+        container: String::from("engine-id"),
+    };
+    // No inspection is expected: a confirmed removal short-circuits the check.
+    let client = MockLifecycleClient::new();
+
+    cleanup_if_session_ended(
+        &client,
+        runtime.handle(),
+        &target,
+        &CleanupScope {
+            store: &token_store,
+            last_seen: Presence::Gone,
+        },
+    )
+    .expect("cleanup after a confirmed removal should succeed");
+
+    assert!(
+        !token_store.token_path().exists(),
+        "a confirmed removal must remove the store"
     );
 }

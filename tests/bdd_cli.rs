@@ -187,8 +187,12 @@ fn invoke_run_with_all_args(cli_state: &CliState) {
 #[given("the CLI run command is executed with repository owner/name and branch main")]
 #[cfg(feature = "experimental")]
 fn execute_run_with_all_args(cli_state: &CliState) -> Result<(), String> {
+    // Start from an empty environment: the binary reads `PODBOT_*` variables
+    // and the user's config file, and a developer machine with GitHub settings
+    // would otherwise change the outcome this scenario asserts.
     let output = Command::new(env!("CARGO_BIN_EXE_podbot"))
         .args(["run", "--repo", "owner/name", "--branch", "main"])
+        .env_clear()
         .output()
         .map_err(|error| format!("podbot binary should execute: {error}"))?;
 

@@ -319,13 +319,17 @@ pub(super) fn validate_image(image: &str) -> Result<&str, PodbotError> {
 }
 
 /// Require bind-mount paths to be absolute.
+///
+/// The value is preserved exactly. Trimming would silently redirect
+/// `/srv/session ` to `/srv/session`, which is a different directory, so
+/// surrounding whitespace is rejected rather than discarded.
 fn validate_absolute_path(
     path: &Utf8Path,
     field: &'static str,
 ) -> Result<Utf8PathBuf, PodbotError> {
-    let trimmed = path.as_str().trim();
+    let value = path.as_str();
 
-    if trimmed.is_empty() || !trimmed.starts_with('/') {
+    if value.trim().is_empty() || !value.starts_with('/') {
         return Err(ConfigError::InvalidValue {
             field: String::from(field),
             reason: String::from("expected an absolute path"),
@@ -333,5 +337,13 @@ fn validate_absolute_path(
         .into());
     }
 
-    Ok(Utf8PathBuf::from(trimmed))
+    if value != value.trim() || value.contains('\0') {
+        return Err(ConfigError::InvalidValue {
+            field: String::from(field),
+            reason: String::from("expected a path without surrounding whitespace"),
+        }
+        .into());
+    }
+
+    Ok(Utf8PathBuf::from(value))
 }

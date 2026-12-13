@@ -136,6 +136,34 @@ fn daemon_failure_stops_the_sandbox(mut harness: Harness) {
 }
 
 #[rstest]
+fn daemon_failure_forces_removal_when_the_stop_fails(mut harness: Harness) {
+    harness
+        .lifecycle
+        .expect_stop_container()
+        .withf(|container_id, grace| container_id == "ctr" && *grace == TEARDOWN_GRACE_SECONDS)
+        .times(1)
+        .returning(|_, _| Box::pin(async { Err(server_error(500)) }));
+    // A stop the engine rejects does not release an attached exec, so a forced
+    // removal must follow or the caller waits for an agent that never exits.
+    harness
+        .lifecycle
+        .expect_remove_container()
+        .withf(|container_id, force| container_id == "ctr" && *force)
+        .times(1)
+        .returning(|_, _| Box::pin(async { Ok(()) }));
+    let failure = PodbotError::from(GitHubError::DaemonFailed {
+        message: String::from("out of retries"),
+    });
+
+    react_to_daemon_result(
+        &Err(failure),
+        harness.runtime.handle(),
+        &harness.lifecycle,
+        "ctr",
+    );
+}
+
+#[rstest]
 fn daemon_success_leaves_the_sandbox_running(mut harness: Harness) {
     harness.lifecycle.expect_stop_container().times(0);
 

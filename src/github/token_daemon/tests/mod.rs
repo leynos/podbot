@@ -53,9 +53,14 @@ fn daemon() -> DaemonHarness {
 }
 
 fn token() -> InstallationAccessToken {
+    named_token("token-value")
+}
+
+/// A valid token whose secret is `value`, so tests can tell writes apart.
+fn named_token(value: &str) -> InstallationAccessToken {
     let now = SystemTime::now();
     InstallationAccessToken::from_metadata(
-        String::from("token-value"),
+        String::from(value),
         now,
         now + Duration::from_secs(60 * 60),
         DEFAULT_EXPIRY_BUFFER,
@@ -76,6 +81,14 @@ async fn wait_until(mut condition: impl FnMut() -> bool) {
     }
 }
 
+/// Read the token file through the crate's capability-based filesystem, which
+/// the test policy prefers over `std::fs`.
+fn read_token(path: &Utf8Path) -> Option<String> {
+    let (parent, file_name) = (path.parent()?, path.file_name()?);
+    let dir = cap_std::fs_utf8::Dir::open_ambient_dir(parent, cap_std::ambient_authority()).ok()?;
+    dir.read_to_string(file_name).ok()
+}
+
 mod removal;
 
 #[rstest]
@@ -83,7 +96,6 @@ fn daemon_writes_token_and_refreshes_before_expiry(daemon: DaemonHarness) {
     let DaemonHarness { runtime, store, .. } = daemon;
     let shutdown = DaemonShutdown::new();
     let mut signal = shutdown.subscribe();
-    let shutdown_for_refresh = shutdown.clone();
     let refreshes = Arc::new(AtomicUsize::new(0));
     let refreshes_for_mock = Arc::clone(&refreshes);
     let mut client = MockTokenClient::new();
@@ -91,20 +103,19 @@ fn daemon_writes_token_and_refreshes_before_expiry(daemon: DaemonHarness) {
     client
         .expect_acquire_installation_token()
         .times(1)
-        .returning(|_, _| Box::pin(async { Ok(token()) }));
+        .returning(|_, _| Box::pin(async { Ok(named_token("initial")) }));
     client
         .expect_acquire_installation_token()
         .times(1)
         .returning(move |_, _| {
-            let refresh_shutdown = shutdown_for_refresh.clone();
             let refresh_count = Arc::clone(&refreshes_for_mock);
             Box::pin(async move {
                 refresh_count.fetch_add(1, Ordering::SeqCst);
-                refresh_shutdown.shutdown();
-                Ok(token())
+                Ok(named_token("refreshed"))
             })
         });
 
+    let token_path = store.token_path().to_path_buf();
     runtime.block_on(async move {
         let handle = tokio::spawn(async move {
             let clock = DefaultClock;
@@ -117,8 +128,17 @@ fn daemon_writes_token_and_refreshes_before_expiry(daemon: DaemonHarness) {
             run_daemon(&context, &mut signal).await
         });
 
-        tokio::time::advance(Duration::from_secs(55 * 60)).await;
+        // Wait for the first token to be persisted, then move virtual time past
+        // the refresh deadline. Advancing before the daemon registers its timer
+        // would leave the deadline beyond the test's horizon.
+        wait_until(|| read_token(&token_path).is_some_and(|value| value == "initial")).await;
+        tokio::time::advance(Duration::from_secs(56 * 60)).await;
+        // Wait for the refreshed value to land. Requesting shutdown before the
+        // refresh returns would discard it, and the file would still hold the
+        // initial token, so this also proves persistence happens.
         wait_until(|| refreshes.load(Ordering::SeqCst) > 0).await;
+        wait_until(|| read_token(&token_path).is_some_and(|value| value == "refreshed")).await;
+        shutdown.shutdown();
         handle
             .await
             .expect("daemon task should join")

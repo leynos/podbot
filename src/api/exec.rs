@@ -38,7 +38,7 @@ impl From<ExecMode> for crate::engine::ExecMode {
 }
 
 /// Stable request type for executing a command in a running container.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "ExecRequestDef")]
 pub struct ExecRequest {
     /// Non-blank container identifier retained after request validation.
@@ -53,8 +53,33 @@ pub struct ExecRequest {
     env: Option<Vec<String>>,
 }
 
+impl std::fmt::Debug for ExecRequest {
+    /// Render the request with environment values redacted.
+    ///
+    /// Environment entries can carry credentials such as API keys. A derived
+    /// representation would copy them into any debug log or formatted error.
+    /// Serialization is unchanged, so a request round-trips with its real
+    /// environment.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ExecRequest")
+            .field("container", &self.container)
+            .field("command", &self.command)
+            .field("mode", &self.mode)
+            .field("tty", &self.tty)
+            .field(
+                "env",
+                &self
+                    .env
+                    .as_ref()
+                    .map(|entries| format!("<{} entries redacted>", entries.len())),
+            )
+            .finish()
+    }
+}
+
 /// Deserialization input routed through the validated request constructor.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct ExecRequestDef {
     /// Unvalidated container identifier; blank values fail conversion.
     container: String,
@@ -272,9 +297,13 @@ impl ExecContext {
 /// # Ok::<(), podbot::error::PodbotError>(())
 /// ```
 pub fn exec(config: &AppConfig, request: &ExecRequest) -> PodbotResult<CommandOutcome> {
-    let runtime = super::create_runtime()?;
-    let context = ExecContext::connect(config, runtime.handle())?;
-    context.exec(request)
+    // The runtime is created, used, and dropped on one thread so a Tokio
+    // caller does not panic when the runtime is destroyed.
+    super::run_blocking(|| {
+        let runtime = super::create_runtime()?;
+        let context = ExecContext::connect(config, runtime.handle())?;
+        context.exec(request)
+    })
 }
 
 /// Execute a command using a pre-connected engine client and runtime handle.

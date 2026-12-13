@@ -198,5 +198,27 @@ fn create_runtime() -> PodbotResult<tokio::runtime::Runtime> {
     })
 }
 
+/// Run a synchronous entry point that owns a Tokio runtime.
+///
+/// Tokio refuses to drop a runtime while it is inside an async context, so a
+/// library caller invoking these entry points from a Tokio task would panic
+/// rather than receive a typed result. When a runtime is already active, the
+/// whole call - including runtime creation and destruction - is moved to a
+/// scoped thread with no runtime context. Direct synchronous callers keep the
+/// existing path and pay no thread cost.
+pub(super) fn run_blocking<T, F>(work: F) -> PodbotResult<T>
+where
+    F: FnOnce() -> PodbotResult<T> + Send,
+    T: Send,
+{
+    if tokio::runtime::Handle::try_current().is_err() {
+        return work();
+    }
+    std::thread::scope(|scope| match scope.spawn(work).join() {
+        Ok(result) => result,
+        Err(panic) => std::panic::resume_unwind(panic),
+    })
+}
+
 #[cfg(test)]
 mod tests;

@@ -313,9 +313,66 @@ fn run_agent_api(
 
 /// Delegate token-daemon requests to the experimental library API.
 /// For example, the daemon refreshes tokens until the operator interrupts it.
+///
+/// Signal handling belongs to the process entry point, not the library: the
+/// library receives only a shutdown handle, so embedding it does not change
+/// the host process's `SIGINT` or `SIGTERM` dispositions.
 #[cfg(feature = "experimental")]
 fn run_token_daemon_api(config: &AppConfig, container_id: &str) -> PodbotResult<CommandOutcome> {
-    podbot::api::run_token_daemon(config, container_id, podbot::api::DaemonShutdown::new())
+    let shutdown = podbot::api::DaemonShutdown::new();
+    spawn_daemon_signals(shutdown.clone());
+    podbot::api::run_token_daemon(config, container_id, shutdown)
+}
+
+/// Stop the daemon when the operator or the service manager asks it to.
+///
+/// The watchers run on a dedicated thread with their own runtime: the daemon
+/// owns its runtime internally, so there is no ambient runtime to spawn onto
+/// here.
+#[cfg(feature = "experimental")]
+fn spawn_daemon_signals(shutdown: podbot::api::DaemonShutdown) {
+    std::thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            // Without a runtime the daemon still stops on its own deadlines;
+            // only signal-driven shutdown is lost.
+            return;
+        };
+        runtime.block_on(async move {
+            wait_for_shutdown_signal().await;
+            shutdown.shutdown();
+        });
+    });
+}
+
+/// Wait for `SIGTERM`, which is how systemd asks the daemon to exit.
+#[cfg(all(feature = "experimental", unix))]
+async fn wait_for_shutdown_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    match signal(SignalKind::terminate()) {
+        Ok(mut terminate) => {
+            tokio::select! {
+                _ctrl_c = tokio::signal::ctrl_c() => {}
+                // `recv` resolves only when the signal arrives; the value
+                // itself carries no information beyond that.
+                _terminate = terminate.recv() => {}
+            }
+        }
+        // Registration fails only when the runtime has no signal driver, in
+        // which case Ctrl-C is the only remaining operator signal.
+        Err(_) => {
+            let _ctrl_c = tokio::signal::ctrl_c().await;
+        }
+    }
+}
+
+/// Wait for Ctrl-C where the platform exposes no `SIGTERM`.
+#[cfg(all(feature = "experimental", not(unix)))]
+async fn wait_for_shutdown_signal() {
+    let _ctrl_c = tokio::signal::ctrl_c().await;
 }
 
 /// Reject token-daemon requests when experimental APIs are unavailable.

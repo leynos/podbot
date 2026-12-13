@@ -15,6 +15,14 @@ use super::{
 impl EngineConnector {
     /// Start a container using a caller-owned runtime handle.
     ///
+    /// # Parameters
+    /// - `runtime`: Handle of the runtime the caller already owns.
+    /// - `client`: Lifecycle port to drive, usually the engine adapter.
+    /// - `container_id`: Engine identifier or name of the created container.
+    ///
+    /// # Returns
+    /// `Ok(())` once the engine reports the container started.
+    ///
     /// # Errors
     ///
     /// Returns `ContainerError::NotFound` for an unknown container and
@@ -36,6 +44,17 @@ impl EngineConnector {
 
     /// Stop a container using a caller-owned runtime handle.
     ///
+    /// # Parameters
+    /// - `runtime`: Handle of the runtime the caller already owns.
+    /// - `client`: Lifecycle port to drive, usually the engine adapter.
+    /// - `container_id`: Engine identifier or name of the container to stop.
+    /// - `grace_seconds`: Seconds the engine waits for a clean exit before it
+    ///   kills the process.
+    ///
+    /// # Returns
+    /// [`StopOutcome::Stopped`] when the container was running, or
+    /// [`StopOutcome::AlreadyStopped`] when the engine reports `304`.
+    ///
     /// # Errors
     ///
     /// Returns the same errors as [`Self::stop_container_async`].
@@ -52,6 +71,15 @@ impl EngineConnector {
     }
 
     /// Force-remove a container using a caller-owned runtime handle.
+    ///
+    /// # Parameters
+    /// - `runtime`: Handle of the runtime the caller already owns.
+    /// - `client`: Lifecycle port to drive, usually the engine adapter.
+    /// - `container_id`: Engine identifier or name of the container to remove.
+    ///
+    /// # Returns
+    /// `Ok(())` once the engine reports the container removed. Removal is
+    /// always forced, so a running container is removed too.
     ///
     /// # Errors
     ///
@@ -74,6 +102,15 @@ impl EngineConnector {
 
     /// Inspect a container using a caller-owned runtime handle.
     ///
+    /// # Parameters
+    /// - `runtime`: Handle of the runtime the caller already owns.
+    /// - `client`: Lifecycle port to drive, usually the engine adapter.
+    /// - `container_id`: Engine identifier or name of the container to inspect.
+    ///
+    /// # Returns
+    /// The engine's inspect response, carrying the immutable identifier,
+    /// labels, mounts, and state.
+    ///
     /// # Errors
     ///
     /// Returns `ContainerError::NotFound` for an unknown container and
@@ -94,6 +131,13 @@ impl EngineConnector {
     }
 
     /// List managed containers using a caller-owned runtime handle.
+    ///
+    /// # Parameters
+    /// - `runtime`: Handle of the runtime the caller already owns.
+    /// - `client`: Lifecycle port to drive, usually the engine adapter.
+    ///
+    /// # Returns
+    /// Summaries of the containers carrying the podbot managed label.
     ///
     /// # Errors
     ///

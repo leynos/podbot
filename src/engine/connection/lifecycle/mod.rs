@@ -38,6 +38,16 @@ impl EngineConnector {
     /// A `304 Not Modified` response means the container was already stopped
     /// and maps to [`StopOutcome::AlreadyStopped`] rather than an error.
     ///
+    /// # Parameters
+    /// - `client`: Lifecycle port to drive, usually the engine adapter.
+    /// - `container_id`: Engine identifier or name of the container to stop.
+    /// - `grace_seconds`: Seconds the engine waits for a clean exit before it
+    ///   kills the process.
+    ///
+    /// # Returns
+    /// [`StopOutcome::Stopped`] when the container was running, or
+    /// [`StopOutcome::AlreadyStopped`] when the engine reports `304`.
+    ///
     /// # Errors
     ///
     /// Returns `ContainerError::NotFound` for an unknown container and
@@ -61,6 +71,12 @@ impl EngineConnector {
     /// The managed filter is applied here rather than accepted from the
     /// caller: an arbitrary `label=value` filter would otherwise let a caller
     /// list containers podbot does not own.
+    ///
+    /// # Parameters
+    /// - `client`: Lifecycle port to drive, usually the engine adapter.
+    ///
+    /// # Returns
+    /// Summaries of the running containers carrying the podbot managed label.
     ///
     /// # Errors
     ///

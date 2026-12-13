@@ -42,13 +42,23 @@ pub(crate) struct RunPlan {
     pub(crate) installation_id: Option<u64>,
 }
 
-/// Build a session identifier from the process ID and wall-clock nanoseconds.
+/// Build a session identifier from the process ID, wall-clock nanoseconds, and
+/// a process-local sequence number.
 ///
 /// The clock injection keeps the value deterministic in tests and avoids a
-/// direct dependency on the host clock.
+/// direct dependency on the host clock. Two runs that read the same clock
+/// value still get distinct identifiers, and therefore distinct container
+/// names and token stores.
 pub(crate) fn session_id(clock: &dyn Clock) -> String {
     let nanos = clock.utc().timestamp_nanos_opt().unwrap_or_default();
-    format!("{}-{nanos}", std::process::id())
+    let sequence = next_session_sequence();
+    format!("{}-{nanos}-{sequence}", std::process::id())
+}
+
+/// Return the next value of the process-local session counter.
+fn next_session_sequence() -> u64 {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Return the engine container name for a session.
@@ -57,12 +67,14 @@ pub(crate) fn container_name(session_id: &str) -> String {
 }
 
 /// Resolve the in-container workspace path for the configured source.
-fn workspace_path(config: &AppConfig, repository: &RepositoryRef) -> PodbotResult<WorkspacePath> {
+///
+/// `github_clone` uses `workspace.base_dir` verbatim as the clone destination,
+/// matching the documented "clone directly into `workspace.base_dir`" contract;
+/// appending the repository name would nest the checkout one level deeper than
+/// users are told to expect.
+fn workspace_path(config: &AppConfig, _repository: &RepositoryRef) -> PodbotResult<WorkspacePath> {
     match config.workspace.source {
-        WorkspaceSource::GithubClone => {
-            let path = config.workspace.base_dir.join(repository.name());
-            WorkspacePath::parse(path.as_str())
-        }
+        WorkspaceSource::GithubClone => WorkspacePath::parse(config.workspace.base_dir.as_str()),
         WorkspaceSource::HostMount => {
             let path = config
                 .workspace
@@ -131,6 +143,39 @@ fn allowed_environment(config: &AppConfig, env: &dyn Env) -> Vec<String> {
 /// Return whether the run requires GitHub App credentials.
 pub(crate) const fn needs_github_token(config: &AppConfig) -> bool {
     matches!(config.workspace.source, WorkspaceSource::GithubClone)
+}
+
+/// Return whether `endpoint` names a container engine on another host.
+///
+/// A TCP/HTTP endpoint is served by a remote engine, which resolves a bind-mount
+/// source in its own filesystem. The token store is written on the host running
+/// Podbot, so a clone run against a remote engine would mount a path that does
+/// not exist there.
+pub(crate) fn is_remote_engine(endpoint: &str) -> bool {
+    let trimmed = endpoint.trim();
+    trimmed.starts_with("tcp://")
+        || trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+}
+
+/// Reject a clone run whose engine cannot mount the local token store.
+///
+/// # Errors
+///
+/// Returns `ConfigError::InvalidValue` for `workspace.source` when the resolved
+/// engine endpoint is remote.
+pub(crate) fn reject_remote_clone_engine(config: &AppConfig, endpoint: &str) -> PodbotResult<()> {
+    if needs_github_token(config) && is_remote_engine(endpoint) {
+        return Err(ConfigError::InvalidValue {
+            field: String::from("workspace.source"),
+            reason: format!(
+                "github_clone needs an engine that can mount the host token store; \
+                 {endpoint} is remote, so use a local socket or shared storage"
+            ),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 /// Build the full plan for a run request.

@@ -38,18 +38,75 @@ pub type ListContainersFuture<'a> =
 /// The trait keeps orchestration testable without a live daemon.
 pub trait ContainerLifecycleClient {
     /// Start a previously created container.
+    ///
+    /// # Parameters
+    /// - `container_id`: Engine identifier or name of the created container.
+    ///
+    /// # Returns
+    /// A future that resolves to `Ok(())` once the engine has started it.
+    ///
+    /// # Errors
+    /// The future resolves to the engine's error, which callers map through
+    /// [`EngineConnector::start_container`].
     fn start_container(&self, container_id: &str) -> StartContainerFuture<'_>;
 
-    /// Stop a running container, waiting up to `grace_seconds` before killing it.
+    /// Stop a running container, waiting up to `grace_seconds` before killing
+    /// it.
+    ///
+    /// # Parameters
+    /// - `container_id`: Engine identifier or name of the container to stop.
+    /// - `grace_seconds`: Seconds the engine waits for a clean exit before it
+    ///   kills the process.
+    ///
+    /// # Returns
+    /// A future that resolves to `Ok(())` once the container has stopped.
+    ///
+    /// # Errors
+    /// The future resolves to the engine's error, including the `304` response
+    /// that [`EngineConnector::stop_container_async`] maps to
+    /// [`super::StopOutcome::AlreadyStopped`].
     fn stop_container(&self, container_id: &str, grace_seconds: i32) -> StopContainerFuture<'_>;
 
     /// Remove a container, optionally forcing removal of a running container.
+    ///
+    /// # Parameters
+    /// - `container_id`: Engine identifier or name of the container to remove.
+    /// - `force`: When true, remove even a running container; when false, the
+    ///   engine refuses to remove one that is still running.
+    ///
+    /// # Returns
+    /// A future that resolves to `Ok(())` once the container has been removed.
+    ///
+    /// # Errors
+    /// The future resolves to the engine's error, including `NotFound` for a
+    /// container that has already gone.
     fn remove_container(&self, container_id: &str, force: bool) -> RemoveContainerFuture<'_>;
 
     /// Inspect a container for state and labels.
+    ///
+    /// # Parameters
+    /// - `container_id`: Engine identifier or name of the container to inspect.
+    ///
+    /// # Returns
+    /// A future that resolves to the engine's inspect response, carrying the
+    /// immutable identifier, labels, mounts, and state.
+    ///
+    /// # Errors
+    /// The future resolves to the engine's error, where a `404` response means
+    /// the container does not exist.
     fn inspect_container(&self, container_id: &str) -> InspectContainerFuture<'_>;
 
     /// List running containers matching a single `label=value` filter.
+    ///
+    /// # Parameters
+    /// - `label_filter`: One `key=value` filter, such as the managed label, so
+    ///   callers cannot widen the listing to unrelated containers.
+    ///
+    /// # Returns
+    /// A future that resolves to the matching container summaries.
+    ///
+    /// # Errors
+    /// The future resolves to the engine's error when the request fails.
     fn list_containers(&self, label_filter: &str) -> ListContainersFuture<'_>;
 }
 

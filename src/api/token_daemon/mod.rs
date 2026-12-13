@@ -19,14 +19,28 @@ use crate::github::{
     RefreshContext, TokenStore, build_app_client, load_private_key, run_daemon_with_watcher,
 };
 
+mod presence;
+
+use presence::{Poller, Presence};
+
 use super::CommandOutcome;
 
 /// Run the token refresh daemon for a container.
 ///
-/// The identifier may be an engine ID or a container name; both resolve to the
-/// session name that keys
-/// `$XDG_RUNTIME_DIR/podbot/<container_name>/ghapp_token`. The daemon stops
-/// when `shutdown` is triggered or token acquisition fails closed.
+/// # Parameters
+/// - `config`: Engine settings used to connect to the container engine, and the
+///   complete GitHub App credentials (`app_id`, `installation_id`, and
+///   `private_key_path`) used to acquire installation tokens.
+/// - `container_id`: Engine identifier or container name of a managed container.
+///   Both resolve to the session name that keys
+///   `$XDG_RUNTIME_DIR/podbot/<container-name>/ghapp_token`.
+/// - `shutdown`: Handle whose `shutdown()` ends the refresh loop. Signal
+///   handling is the caller's responsibility, so a library embedder decides how
+///   Ctrl-C or `SIGTERM` maps onto it.
+///
+/// # Returns
+/// `CommandOutcome::Success` once the loop has stopped cleanly and any
+/// container-scoped cleanup has finished.
 ///
 /// # Errors
 ///
@@ -42,29 +56,35 @@ pub fn run_token_daemon(
     let validated_id = validate_container_id(container_id)?;
     config.github.validate()?;
     let (app_id, installation_id, private_key_path) = github_credentials(config)?;
-    let runtime = super::create_runtime()?;
-    let docker = super::connect_engine(config)?;
-    let target = resolve_target(&docker, runtime.handle(), validated_id)?;
-    let store = TokenStore::at_mounted_dir(&mockable::DefaultEnv, &target.session_dir)?;
+    // The daemon's runtime lives for the whole refresh loop and is dropped
+    // here, so a Tokio caller must not own that destruction.
+    let container = String::from(validated_id);
+    super::run_blocking(move || {
+        let runtime = super::create_runtime()?;
+        let docker = super::connect_engine(config)?;
+        let target = resolve_target(&docker, runtime.handle(), &container)?;
+        let store = TokenStore::at_mounted_dir(&mockable::DefaultEnv, &target.session_dir)?;
 
-    // `build_app_client` spawns a Tower buffer task, so the client must be
-    // built while a runtime context is active.
-    let client = {
-        let _entered = runtime.enter();
-        build_app_client(app_id, load_private_key(private_key_path)?).map(OctocrabAppClient::new)?
-    };
-    let clock = DefaultClock;
-    let session = DaemonSession {
-        lifecycle: &docker,
-        runtime: &runtime,
-        target: &target,
-        store: &store,
-        token_client: &client,
-        installation_id,
-        clock: &clock,
-    };
+        // `build_app_client` spawns a Tower buffer task, so the client must be
+        // built while a runtime context is active.
+        let client = {
+            let _entered = runtime.enter();
+            build_app_client(app_id, load_private_key(private_key_path)?)
+                .map(OctocrabAppClient::new)?
+        };
+        let clock = DefaultClock;
+        let session = DaemonSession {
+            lifecycle: &docker,
+            runtime: &runtime,
+            target: &target,
+            store: &store,
+            token_client: &client,
+            installation_id,
+            clock: &clock,
+        };
 
-    run_session(&session, shutdown)
+        run_session(&session, &shutdown)
+    })
 }
 
 /// Injected dependencies for one standalone daemon run.
@@ -92,9 +112,13 @@ struct DaemonSession<'a, L, T> {
 ///
 /// The store is removed only once its container has also gone, so a daemon
 /// that stops while the sandbox keeps running leaves the mounted file intact.
+///
+/// Liveness is polled on a scoped thread rather than inline: a synchronous
+/// inspection would block the refresh loop's own shutdown and deadline
+/// branches, so a stalled engine call could hold the daemon hostage.
 fn run_session<L, T>(
     session: &DaemonSession<'_, L, T>,
-    shutdown: DaemonShutdown,
+    shutdown: &DaemonShutdown,
 ) -> PodbotResult<CommandOutcome>
 where
     L: ContainerLifecycleClient + Sync,
@@ -107,25 +131,32 @@ where
         store: session.store,
         clock: session.clock,
     };
+    let poller = Poller::new();
     let mut signal = shutdown.subscribe();
-    let daemon_result = session.runtime.block_on(async {
-        spawn_shutdown_signals(shutdown);
-        let is_running =
-            || container_exists(session.lifecycle, session.runtime.handle(), engine_id);
-
-        run_daemon_with_watcher(
-            &context,
-            &mut signal,
-            Some(ContainerWatcher::new(&is_running)),
-        )
-        .await
+    let session_result = std::thread::scope(|scope| {
+        poller.spawn(scope, session.lifecycle, engine_id);
+        let daemon_result = session.runtime.block_on(async {
+            let is_running = || poller.presence.get() == Presence::Present;
+            run_daemon_with_watcher(
+                &context,
+                &mut signal,
+                Some(ContainerWatcher::new(&is_running)),
+            )
+            .await
+        });
+        poller.stop();
+        (daemon_result, poller.presence.get())
     });
 
+    let (daemon_result, last_seen) = session_result;
     let cleanup = cleanup_if_session_ended(
         session.lifecycle,
         session.runtime.handle(),
         session.target,
-        session.store,
+        &CleanupScope {
+            store: session.store,
+            last_seen,
+        },
     );
     finish_with_cleanup(daemon_result, cleanup)
 }
@@ -206,53 +237,49 @@ struct DaemonTarget {
     container: String,
 }
 
-/// Return whether the session container still exists.
-///
-/// Only an explicit `NotFound` counts as removal. Any other inspection failure
-/// is not proof that the sandbox has gone, so the watcher keeps refreshing,
-/// but the error is reported rather than being silently read as presence.
-fn container_exists<C: ContainerLifecycleClient + Sync>(
-    client: &C,
-    runtime: &tokio::runtime::Handle,
-    container: &str,
-) -> bool {
-    match EngineConnector::inspect_container(runtime, client, container) {
-        Ok(_) => true,
-        Err(PodbotError::Container(ContainerError::NotFound { .. })) => false,
-        Err(error) => {
-            tracing::warn!(
-                %error,
-                container,
-                "failed to inspect the session container; treating it as still running"
-            );
-            true
-        }
-    }
-}
-
 /// Remove the store only once its container has gone.
 ///
 /// While the container exists, the running session owns the mounted token
 /// file. Once the container has been removed the store is debris, and the
 /// daemon that discovers this is the right place to clean it up.
+///
+/// `scope.last_seen` is the poller's final observation. An explicit removal
+/// there is trusted even if this closing inspection then fails, so a watcher
+/// that saw the container go still cleans up. When neither source proves
+/// removal the store is retained, because deleting it under a live sandbox
+/// would break refresh.
 fn cleanup_if_session_ended<C: ContainerLifecycleClient + Sync>(
     client: &C,
     runtime: &tokio::runtime::Handle,
     target: &DaemonTarget,
-    store: &TokenStore,
+    scope: &CleanupScope<'_>,
 ) -> PodbotResult<()> {
+    if scope.last_seen == Presence::Gone {
+        return scope.store.cleanup();
+    }
     match EngineConnector::inspect_container(runtime, client, &target.container) {
         Ok(_) => Ok(()),
-        Err(PodbotError::Container(ContainerError::NotFound { .. })) => store.cleanup(),
+        Err(PodbotError::Container(ContainerError::NotFound { .. })) => scope.store.cleanup(),
         Err(error) => {
             tracing::warn!(
                 %error,
                 container = %target.container,
-                "failed to check the container before token-store cleanup"
+                "failed to check the container before token-store cleanup; keeping the store"
             );
             Ok(())
         }
     }
+}
+
+/// The store under decision plus the poller's final observation.
+///
+/// Grouping them keeps [`cleanup_if_session_ended`] within the project's
+/// argument limit without implying the two travel independently.
+struct CleanupScope<'a> {
+    /// Host store that may need removing.
+    store: &'a TokenStore,
+    /// Last presence the poller observed.
+    last_seen: Presence,
 }
 
 /// Reject blank container identifiers before any engine or GitHub work.
@@ -294,42 +321,6 @@ pub(super) fn github_credentials(
 
     Ok((app_id, installation_id, private_key_path))
 }
-
-/// Stop the daemon when the operator or the service manager asks it to.
-///
-/// Each signal gets its own watcher, so whichever arrives first requests
-/// shutdown and the other simply never fires before the runtime is dropped.
-fn spawn_shutdown_signals(shutdown: DaemonShutdown) {
-    let ctrl_c = shutdown.clone();
-    tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            ctrl_c.shutdown();
-        }
-    });
-    spawn_sigterm(shutdown);
-}
-
-/// Stop the daemon on `SIGTERM`, which is how systemd asks it to exit.
-#[cfg(unix)]
-fn spawn_sigterm(shutdown: DaemonShutdown) {
-    use tokio::signal::unix::{SignalKind, signal};
-
-    tokio::spawn(async move {
-        let Ok(mut terminate) = signal(SignalKind::terminate()) else {
-            // Registration fails only when the runtime has no signal driver;
-            // the Ctrl-C watcher still covers interactive use.
-            return;
-        };
-        // `recv` resolves only when the signal arrives; the value itself
-        // carries no information beyond that.
-        let _signal = terminate.recv().await;
-        shutdown.shutdown();
-    });
-}
-
-/// Stop the daemon on `SIGTERM` where the platform exposes one.
-#[cfg(not(unix))]
-const fn spawn_sigterm(_shutdown: DaemonShutdown) {}
 
 /// Preserve the daemon error while still reporting cleanup failures.
 fn finish_with_cleanup(
