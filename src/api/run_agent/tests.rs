@@ -29,7 +29,9 @@ mock! {
             config: bollard::models::ContainerCreateBody,
         ) -> crate::engine::CreateContainerFuture<'_>;
     }
+}
 
+mock! {
     Lifecycle {}
     impl ContainerLifecycleClient for Lifecycle {
         fn start_container(&self, container_id: &str) -> crate::engine::StartContainerFuture<'_>;
@@ -52,7 +54,9 @@ mock! {
             label_filter: &str,
         ) -> crate::engine::ListContainersFuture<'_>;
     }
+}
 
+mock! {
     Exec {}
     impl ContainerExecClient for Exec {
         fn create_exec(
@@ -72,7 +76,9 @@ mock! {
             options: bollard::exec::ResizeExecOptions,
         ) -> crate::engine::ResizeExecFuture<'_>;
     }
+}
 
+mock! {
     Uploader {}
     impl ContainerUploader for Uploader {
         fn upload_to_container(
@@ -82,12 +88,16 @@ mock! {
             archive_bytes: Vec<u8>,
         ) -> crate::engine::UploadToContainerFuture<'_>;
     }
+}
 
+mock! {
     HostRunner {}
     impl HostCommandRunner for HostRunner {
         fn run_command(&self, program: &str, args: &[&str]) -> io::Result<Output>;
     }
+}
 
+mock! {
     TokenClient {}
     impl GitHubInstallationTokenClient for TokenClient {
         fn acquire_installation_token(

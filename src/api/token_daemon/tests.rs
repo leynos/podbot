@@ -249,7 +249,7 @@ fn cleanup_follows_the_container_state(
         CleanupCase::InspectFails => client
             .expect_inspect_container()
             .returning(|_| Box::pin(async { Err(bollard::errors::Error::RequestTimeoutError) })),
-    }
+    };
 
     cleanup_if_session_ended(&client, runtime.handle(), "engine-id", &store)
         .expect("cleanup should not fail for this case");
