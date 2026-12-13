@@ -47,7 +47,7 @@ pub fn run_token_daemon(
     let target = resolve_target(&docker, runtime.handle(), validated_id)?;
     let store = TokenStore::at_session_dir(target.session_dir.clone())?;
 
-    let container_id = target.container.clone();
+    let engine_id = target.container.clone();
     let runtime_handle = runtime.handle().clone();
     let daemon_result = runtime.block_on(async {
         let private_key = load_private_key(private_key_path)?;
@@ -62,7 +62,7 @@ pub fn run_token_daemon(
         };
         let mut signal = shutdown.subscribe();
         spawn_shutdown_signals(shutdown);
-        let is_running = || container_exists(&docker, &runtime_handle, &container_id);
+        let is_running = || container_exists(&docker, &runtime_handle, &engine_id);
 
         run_daemon_with_watcher(
             &context,
@@ -117,13 +117,13 @@ fn resolve_target<C: ContainerLifecycleClient + Sync>(
 
     // Prefer the immutable identifier so later liveness checks survive a
     // rename; fall back to the caller value when the engine omits it.
-    let container = inspected
+    let engine_id = inspected
         .id
         .filter(|id| !id.is_empty())
         .unwrap_or_else(|| String::from(container));
     Ok(DaemonTarget {
         session_dir,
-        container,
+        container: engine_id,
     })
 }
 
