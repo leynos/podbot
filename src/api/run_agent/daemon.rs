@@ -92,7 +92,13 @@ pub(super) fn react_to_daemon_result<L: ContainerLifecycleClient + Sync>(
 /// request is not a slow stop; it is an engine the daemon must not wait on
 /// indefinitely. Each call is dropped when the bound elapses, which also drops
 /// the underlying request.
+#[cfg(not(test))]
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A short bound under test so a timing-out recovery case does not sleep for a
+/// real minute.
+#[cfg(test)]
+const RECOVERY_TIMEOUT: Duration = Duration::from_millis(20);
 
 /// Stop the sandbox after the refresh daemon fails closed.
 ///
@@ -143,7 +149,7 @@ async fn bounded_removal<L: ContainerLifecycleClient>(
 /// The daemon thread has no runtime of its own once the refresh loop has
 /// returned, so a small current-thread runtime drives the call. A timeout is a
 /// typed failure; the caller logs it and keeps unwinding.
-fn bounded_recovery<F, T>(future: F) -> PodbotResult<T>
+pub(super) fn bounded_recovery<F, T>(future: F) -> PodbotResult<T>
 where
     F: std::future::Future<Output = PodbotResult<T>>,
 {

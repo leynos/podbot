@@ -212,3 +212,46 @@ fn run_agent_accepts_distinct_run_requests(#[case] repository: &str, #[case] bra
     assert_eq!(request.repository(), repository);
     assert_eq!(request.branch(), branch);
 }
+
+/// Outside a runtime the closure runs on the calling thread.
+#[test]
+fn run_blocking_runs_directly_without_a_runtime() {
+    let outcome: Result<u8, _> = super::run_blocking(|| Ok(7_u8));
+
+    assert_eq!(outcome.expect("the closure should run"), 7);
+}
+
+/// Inside a runtime the closure still runs and its value comes back, even
+/// though it executes on a scoped thread because the runtime cannot be
+/// destroyed from within itself.
+#[test]
+fn run_blocking_runs_on_a_scoped_thread_inside_a_runtime() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime should build");
+    let caller = std::thread::current().id();
+
+    let outcome: Result<u8, _> = runtime.block_on(async {
+        super::run_blocking(|| Ok(u8::from(std::thread::current().id() != caller)))
+    });
+
+    assert_eq!(
+        outcome.expect("the closure should run"),
+        1,
+        "the closure must run on a different thread inside a runtime"
+    );
+}
+
+/// A panic in the closure is propagated rather than swallowed.
+#[test]
+fn run_blocking_propagates_a_panic_inside_a_runtime() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime should build");
+
+    let result = std::panic::catch_unwind(|| {
+        runtime.block_on(async {
+            let outcome: Result<u8, crate::error::PodbotError> =
+                super::run_blocking(|| panic!("boom"));
+            let _ = outcome;
+        })
+    });
+
+    assert!(result.is_err(), "the panic must propagate to the caller");
+}

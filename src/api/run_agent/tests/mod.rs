@@ -11,7 +11,7 @@ use support::*;
 
 use rstest::rstest;
 
-use super::daemon::{DaemonGuard, react_to_daemon_result, report_daemon_outcome};
+use super::daemon::{DaemonGuard, bounded_recovery, react_to_daemon_result, report_daemon_outcome};
 use super::lifecycle::TEARDOWN_GRACE_SECONDS;
 use super::*;
 use crate::error::ContainerError;
@@ -205,5 +205,44 @@ fn dropping_the_guard_signals_shutdown() {
     assert!(
         signal.is_shutdown(),
         "dropping the guard should stop the daemon"
+    );
+}
+
+/// A recovery call that completes returns its value.
+#[rstest]
+fn bounded_recovery_returns_the_future_value() {
+    let value = bounded_recovery(async { Ok(5_u8) }).expect("the future should resolve");
+
+    assert_eq!(value, 5);
+}
+
+/// A recovery call that fails returns the future's error unchanged.
+#[rstest]
+fn bounded_recovery_propagates_the_future_error() {
+    let result: PodbotResult<()> = bounded_recovery(async {
+        Err(PodbotError::Container(ContainerError::RemoveFailed {
+            container_id: String::from("ctr"),
+            message: String::from("engine down"),
+        }))
+    });
+
+    assert!(
+        matches!(
+            result,
+            Err(PodbotError::Container(ContainerError::RemoveFailed { .. }))
+        ),
+        "the future error must propagate, got {result:?}"
+    );
+}
+
+/// A recovery call that never settles is abandoned at the timeout instead of
+/// blocking the daemon thread forever.
+#[rstest]
+fn bounded_recovery_times_out_a_pending_future() {
+    let result: PodbotResult<()> = bounded_recovery(std::future::pending());
+
+    assert!(
+        result.is_err(),
+        "a pending recovery call must time out rather than hang"
     );
 }
