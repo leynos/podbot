@@ -327,4 +327,6 @@ pub(crate) fn host_home_dir(env: &dyn Env) -> PodbotResult<Utf8PathBuf> {
 }
 
 #[cfg(test)]
+mod preflight_tests;
+#[cfg(test)]
 mod tests;

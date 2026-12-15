@@ -110,12 +110,18 @@ impl EngineConnector {
         client: &C,
         container_id: &str,
     ) -> Result<(), PodbotError> {
-        run_engine_call(
-            client.remove_container(container_id, true),
-            container_id,
-            remove_failed,
-        )
-        .await
+        // Map the failure here rather than through `run_engine_call`, so the
+        // removal path states its own 404 handling explicitly.
+        let removal = client.remove_container(container_id, true);
+        removal.await.map_err(|error| {
+            if status_code(&error) == Some(NOT_FOUND_STATUS_CODE) {
+                return not_found(container_id);
+            }
+            PodbotError::from(remove_failed(FailureContext {
+                container_id,
+                message: error.to_string(),
+            }))
+        })
     }
 
     /// List running podbot-managed containers.

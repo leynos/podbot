@@ -8,15 +8,15 @@ use tempfile::TempDir;
 
 use super::{
     DEFAULT_ASKPASS_PATH, agent_command, agent_environment, agent_exec_request,
-    allowed_environment, build_run_plan, container_name, host_home_dir, is_remote_engine,
-    needs_github_token, reject_remote_clone_engine, session_id,
+    allowed_environment, build_run_plan, container_name, host_home_dir, needs_github_token,
+    session_id,
 };
 use crate::api::RunRequest;
 use crate::config::{AgentKind, AgentMode, AppConfig, WorkspaceSource};
 use crate::engine::MANAGED_LABEL_KEY;
 use crate::error::{ConfigError, PodbotError};
 
-fn fixed_clock() -> MockClock {
+pub(super) fn fixed_clock() -> MockClock {
     let mut clock = MockClock::new();
     clock
         .expect_utc()
@@ -32,7 +32,7 @@ fn runtime_dir(temp: &TempDir) -> String {
     )
 }
 
-fn clone_config(image: &str) -> AppConfig {
+pub(super) fn clone_config(image: &str) -> AppConfig {
     AppConfig {
         image: Some(String::from(image)),
         workspace: crate::config::WorkspaceConfig {
@@ -43,7 +43,7 @@ fn clone_config(image: &str) -> AppConfig {
     }
 }
 
-fn host_mount_config(host_path: &Utf8Path) -> AppConfig {
+pub(super) fn host_mount_config(host_path: &Utf8Path) -> AppConfig {
     AppConfig {
         image: Some(String::from("podbot-sandbox:latest")),
         workspace: crate::config::WorkspaceConfig {
@@ -56,7 +56,7 @@ fn host_mount_config(host_path: &Utf8Path) -> AppConfig {
     }
 }
 
-fn env_with(values: Vec<(&'static str, String)>) -> MockEnv {
+pub(super) fn env_with(values: Vec<(&'static str, String)>) -> MockEnv {
     let mut env = MockEnv::new();
     env.expect_string().returning(move |key| {
         values
@@ -338,67 +338,5 @@ fn an_allowlisted_askpass_is_not_replaced() {
     assert!(
         agent_environment(&plan, &[String::from("GIT_ASKPASS")]).is_empty(),
         "an operator-supplied GIT_ASKPASS must win over the bundled helper"
-    );
-}
-
-/// A clone run cannot mount a host directory on a remote engine, so the
-/// preflight must refuse one rather than start a sandbox whose token store
-/// never appears.
-#[rstest]
-#[case::unix_socket("unix:///run/user/1000/podman/podman.sock", false)]
-#[case::tcp("tcp://docker.example.com:2375", true)]
-#[case::http("http://docker.example.com:2375", true)]
-#[case::https("https://docker.example.com:2376", true)]
-#[case::bare_path("/var/run/docker.sock", false)]
-fn remote_engines_are_recognised(#[case] endpoint: &str, #[case] expected: bool) {
-    assert_eq!(is_remote_engine(endpoint), expected);
-}
-
-#[rstest]
-fn a_clone_run_on_a_remote_engine_is_refused() {
-    let config = clone_config("podbot-sandbox:latest");
-
-    let result = reject_remote_clone_engine(&config, "tcp://docker.example.com:2375");
-
-    assert!(
-        matches!(
-            result,
-            Err(PodbotError::Config(ConfigError::InvalidValue { ref field, .. }))
-                if field == "workspace.source"
-        ),
-        "a remote clone engine must be refused, got {result:?}"
-    );
-}
-
-#[rstest]
-fn a_host_mount_run_on_a_remote_engine_is_allowed() {
-    let config = host_mount_config(Utf8Path::new("/srv/work"));
-
-    reject_remote_clone_engine(&config, "tcp://docker.example.com:2375")
-        .expect("host mounts do not need the host token store");
-}
-
-#[rstest]
-fn a_clone_run_on_a_local_engine_is_allowed() {
-    let config = clone_config("podbot-sandbox:latest");
-
-    reject_remote_clone_engine(&config, "unix:///run/user/1000/podman/podman.sock")
-        .expect("a local engine can mount the token store");
-}
-
-#[rstest]
-fn an_invalid_agent_mode_is_rejected_before_any_engine_work() {
-    let mut config = AppConfig::default();
-    config.agent.mode = AgentMode::Acp;
-
-    let result = agent_command(&config);
-
-    assert!(
-        matches!(
-            result,
-            Err(PodbotError::Config(ConfigError::InvalidValue { ref field, .. }))
-                if field == "agent.mode"
-        ),
-        "an unsupported mode must fail preflight, got {result:?}"
     );
 }
