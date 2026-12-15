@@ -7,7 +7,10 @@
 use bollard::models::{ContainerInspectResponse, ContainerSummary};
 
 use super::super::exec::block_on_runtime_handle as block_on_runtime;
-use super::{ContainerLifecycleClient, EngineConnector, PodbotError, StopOutcome};
+use super::{
+    ContainerLifecycleClient, EngineConnector, PodbotError, StopOutcome, run_engine_call,
+    start_failed,
+};
 
 impl EngineConnector {
     /// Start a container using a caller-owned runtime handle.
@@ -29,7 +32,14 @@ impl EngineConnector {
         client: &C,
         container_id: &str,
     ) -> Result<(), PodbotError> {
-        block_on_runtime(runtime, Self::start_container_async(client, container_id))
+        block_on_runtime(
+            runtime,
+            run_engine_call(
+                client.start_container(container_id),
+                container_id,
+                start_failed,
+            ),
+        )
     }
 
     /// Stop a container using a caller-owned runtime handle.

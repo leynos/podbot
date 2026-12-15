@@ -66,31 +66,6 @@ impl EngineConnector {
         }
     }
 
-    /// Start a previously created container using an injected client.
-    ///
-    /// # Parameters
-    /// - `client`: Lifecycle port to drive, usually the engine adapter.
-    /// - `container_id`: Engine identifier or name of the created container.
-    ///
-    /// # Returns
-    /// `Ok(())` once the engine reports the container started.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ContainerError::NotFound` for an unknown container and
-    /// `ContainerError::StartFailed` for other engine failures.
-    pub async fn start_container_async<C: ContainerLifecycleClient>(
-        client: &C,
-        container_id: &str,
-    ) -> Result<(), PodbotError> {
-        run_engine_call(
-            client.start_container(container_id),
-            container_id,
-            start_failed,
-        )
-        .await
-    }
-
     /// Inspect a container using an injected lifecycle client.
     ///
     /// # Parameters
