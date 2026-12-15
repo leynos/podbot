@@ -247,10 +247,11 @@ fn run_blocking_propagates_a_panic_inside_a_runtime() {
 
     let result = std::panic::catch_unwind(|| {
         runtime.block_on(async {
-            let outcome: Result<u8, crate::error::PodbotError> =
-                super::run_blocking(|| panic!("boom"));
-            let _ = outcome;
-        })
+            // The closure panics before it can return a value; the bridge must
+            // resume that panic rather than return an `Err`. `drop` consumes
+            // the unreachable `Result` so the must-use type is still handled.
+            drop(super::run_blocking::<u8, _>(|| panic!("boom")));
+        });
     });
 
     assert!(result.is_err(), "the panic must propagate to the caller");
