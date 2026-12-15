@@ -129,12 +129,7 @@ fn daemon_failure_stops_the_sandbox(mut harness: Harness) {
         message: String::from("out of retries"),
     });
 
-    react_to_daemon_result(
-        &Err(failure),
-        harness.runtime.handle(),
-        &harness.lifecycle,
-        "ctr",
-    );
+    react_to_daemon_result(&Err(failure), &harness.lifecycle, "ctr");
 }
 
 #[rstest]
@@ -157,19 +152,14 @@ fn daemon_failure_forces_removal_when_the_stop_fails(mut harness: Harness) {
         message: String::from("out of retries"),
     });
 
-    react_to_daemon_result(
-        &Err(failure),
-        harness.runtime.handle(),
-        &harness.lifecycle,
-        "ctr",
-    );
+    react_to_daemon_result(&Err(failure), &harness.lifecycle, "ctr");
 }
 
 #[rstest]
 fn daemon_success_leaves_the_sandbox_running(mut harness: Harness) {
     harness.lifecycle.expect_stop_container().times(0);
 
-    react_to_daemon_result(&Ok(()), harness.runtime.handle(), &harness.lifecycle, "ctr");
+    react_to_daemon_result(&Ok(()), &harness.lifecycle, "ctr");
 }
 
 #[rstest]

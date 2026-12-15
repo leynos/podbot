@@ -151,7 +151,7 @@ where
     let (daemon_result, last_seen) = session_result;
     let cleanup = cleanup_if_session_ended(
         session.lifecycle,
-        session.runtime.handle(),
+        session.runtime,
         session.target,
         &CleanupScope {
             store: session.store,
@@ -245,30 +245,63 @@ struct DaemonTarget {
 ///
 /// `scope.last_seen` is the poller's final observation. An explicit removal
 /// there is trusted even if this closing inspection then fails, so a watcher
-/// that saw the container go still cleans up. When neither source proves
-/// removal the store is retained, because deleting it under a live sandbox
-/// would break refresh.
+/// that saw the container go still cleans up. When removal is unconfirmed the
+/// store is retained and the inspection error is returned: reporting success
+/// would tell the caller the session ended cleanly while leaving a token file
+/// behind with nothing tracking it.
 fn cleanup_if_session_ended<C: ContainerLifecycleClient + Sync>(
     client: &C,
-    runtime: &tokio::runtime::Handle,
+    runtime: &tokio::runtime::Runtime,
     target: &DaemonTarget,
     scope: &CleanupScope<'_>,
 ) -> PodbotResult<()> {
     if scope.last_seen == Presence::Gone {
         return scope.store.cleanup();
     }
-    match EngineConnector::inspect_container(runtime, client, &target.container) {
+    match bounded_cleanup_inspection(runtime, client, &target.container) {
         Ok(_) => Ok(()),
         Err(PodbotError::Container(ContainerError::NotFound { .. })) => scope.store.cleanup(),
         Err(error) => {
             tracing::warn!(
                 %error,
                 container = %target.container,
-                "failed to check the container before token-store cleanup; keeping the store"
+                "failed to confirm container removal; keeping the token store"
             );
-            Ok(())
+            Err(error)
         }
     }
+}
+
+/// Inspect the container under [`presence::INSPECTION_TIMEOUT`].
+///
+/// The closing check runs after the refresh loop has stopped, so a stalled
+/// engine would otherwise keep the daemon's caller waiting. A timeout is an
+/// unconfirmed removal, which the caller surfaces.
+fn bounded_cleanup_inspection<C: ContainerLifecycleClient>(
+    runtime: &tokio::runtime::Runtime,
+    client: &C,
+    container: &str,
+) -> PodbotResult<bollard::models::ContainerInspectResponse> {
+    // The timeout future must be built inside the runtime so `tokio::time`
+    // has a reactor to register with.
+    runtime
+        .block_on(async {
+            tokio::time::timeout(
+                presence::INSPECTION_TIMEOUT,
+                EngineConnector::inspect_container_async(client, container),
+            )
+            .await
+        })
+        .unwrap_or_else(|_| {
+            Err(ConfigError::InvalidValue {
+                field: String::from("container.inspect"),
+                reason: format!(
+                    "the engine did not answer within {:?}",
+                    presence::INSPECTION_TIMEOUT
+                ),
+            }
+            .into())
+        })
 }
 
 /// The store under decision plus the poller's final observation.

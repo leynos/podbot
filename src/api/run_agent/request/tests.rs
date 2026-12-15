@@ -293,12 +293,51 @@ fn agent_environment_exports_the_askpass_helper() {
     let plan = build_run_plan(&config, &request, &clock, &env)
         .expect("run plan should be built with complete credentials");
 
-    let environment = agent_environment(&plan);
+    let environment = agent_environment(&plan, &[]);
 
     assert_eq!(
         environment,
         vec![format!("GIT_ASKPASS={DEFAULT_ASKPASS_PATH}")],
         "the agent must inherit the askpass helper"
+    );
+}
+
+#[rstest]
+fn a_host_mount_run_keeps_the_operator_git_credentials() {
+    let temp = tempfile::tempdir().expect("temp dir should be created");
+    let host_path = Utf8Path::from_path(temp.path()).expect("temp path should be UTF-8");
+    let config = host_mount_config(host_path);
+    let request = RunRequest::new("owner/name", "main").expect("run request should be valid");
+    let plan = build_run_plan(&config, &request, &fixed_clock(), &env_with(Vec::new()))
+        .expect("host-mount plan should be built");
+
+    assert!(
+        agent_environment(&plan, &[]).is_empty(),
+        "a host-mount run has no token store, so the bundled helper must not apply"
+    );
+}
+
+#[rstest]
+fn an_allowlisted_askpass_is_not_replaced() {
+    let config = AppConfig {
+        image: Some(String::from("podbot-sandbox:latest")),
+        github: crate::config::GitHubConfig {
+            app_id: Some(1),
+            installation_id: Some(2),
+            private_key_path: Some(camino::Utf8PathBuf::from("/keys/app.pem")),
+        },
+        ..AppConfig::default()
+    };
+    let request = RunRequest::new("owner/name", "main").expect("run request should be valid");
+    let mut env = MockEnv::new();
+    env.expect_string()
+        .returning(|key| (key == "XDG_RUNTIME_DIR").then(|| String::from("/run/user/1000")));
+    let plan = build_run_plan(&config, &request, &fixed_clock(), &env)
+        .expect("run plan should be built with complete credentials");
+
+    assert!(
+        agent_environment(&plan, &[String::from("GIT_ASKPASS")]).is_empty(),
+        "an operator-supplied GIT_ASKPASS must win over the bundled helper"
     );
 }
 

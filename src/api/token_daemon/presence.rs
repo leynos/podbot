@@ -19,6 +19,13 @@ use crate::error::{ContainerError, PodbotError};
 /// How long the poller rests between inspections.
 const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Upper bound for one inspection.
+///
+/// The poller's own runtime is joined when the refresh loop finishes, so an
+/// inspection that never returns would hold the daemon open. A timed-out
+/// inspection is an unknown state, which is treated as still present.
+pub(super) const INSPECTION_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Last observed container presence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Presence {
@@ -47,8 +54,15 @@ impl PresenceFlag {
         }
     }
 
+    /// Record an observation, keeping a removal once it has been seen.
+    ///
+    /// A container identifier never comes back after the engine reports it
+    /// missing, so a later engine error must not overwrite `Gone` with
+    /// `Present` and hide the removal from cleanup.
     fn set(&self, presence: Presence) {
-        self.0.store(presence as u8, Ordering::Relaxed);
+        if presence == Presence::Gone {
+            self.0.store(Presence::Gone as u8, Ordering::Relaxed);
+        }
     }
 }
 
@@ -91,7 +105,7 @@ impl Poller {
             };
             while !self.stop.load(Ordering::Relaxed) {
                 self.presence
-                    .set(inspect_presence(client, runtime.handle(), container));
+                    .set(inspect_within_bound(&runtime, client, container));
                 std::thread::sleep(POLL_INTERVAL);
             }
         });
@@ -109,19 +123,27 @@ impl Default for Poller {
     }
 }
 
-/// Inspect the container, mapping only `NotFound` to [`Presence::Gone`].
+/// Inspect the container under [`INSPECTION_TIMEOUT`].
 ///
-/// A transient engine failure must not tear down a sandbox that may still be
-/// running, so it is reported and treated as "still present".
-pub(super) fn inspect_presence<L: ContainerLifecycleClient + Sync>(
+/// The call is dropped when the bound elapses, which also drops the underlying
+/// request, so a stalled engine cannot pin the poller thread.
+pub(super) fn inspect_within_bound<L: ContainerLifecycleClient>(
+    runtime: &tokio::runtime::Runtime,
     client: &L,
-    runtime: &tokio::runtime::Handle,
     container: &str,
 ) -> Presence {
-    match EngineConnector::inspect_container(runtime, client, container) {
-        Ok(_) => Presence::Present,
-        Err(PodbotError::Container(ContainerError::NotFound { .. })) => Presence::Gone,
-        Err(error) => {
+    // The timeout future must be built inside the runtime: `tokio::time` and
+    // `tokio::select!` need the reactor, which only exists inside `block_on`.
+    match runtime.block_on(async {
+        tokio::time::timeout(
+            INSPECTION_TIMEOUT,
+            EngineConnector::inspect_container_async(client, container),
+        )
+        .await
+    }) {
+        Ok(Ok(_)) => Presence::Present,
+        Ok(Err(PodbotError::Container(ContainerError::NotFound { .. }))) => Presence::Gone,
+        Ok(Err(error)) => {
             tracing::warn!(
                 %error,
                 container,
@@ -129,5 +151,36 @@ pub(super) fn inspect_presence<L: ContainerLifecycleClient + Sync>(
             );
             Presence::Present
         }
+        Err(_elapsed) => {
+            tracing::warn!(
+                container,
+                "container inspection timed out; assuming it is present"
+            );
+            Presence::Present
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for the sticky presence flag.
+
+    use super::*;
+
+    #[test]
+    fn a_removal_is_never_overwritten_by_a_later_failure() {
+        let flag = PresenceFlag::new();
+        assert_eq!(flag.get(), Presence::Present, "the flag starts present");
+
+        flag.set(Presence::Gone);
+        // A transient inspection error after the removal must not resurrect
+        // the container: cleanup would then keep a store nothing can use.
+        flag.set(Presence::Present);
+
+        assert_eq!(
+            flag.get(),
+            Presence::Gone,
+            "a recorded removal must not revert"
+        );
     }
 }

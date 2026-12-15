@@ -66,6 +66,83 @@ impl EngineConnector {
         }
     }
 
+    /// Start a previously created container using an injected client.
+    ///
+    /// # Parameters
+    /// - `client`: Lifecycle port to drive, usually the engine adapter.
+    /// - `container_id`: Engine identifier or name of the created container.
+    ///
+    /// # Returns
+    /// `Ok(())` once the engine reports the container started.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ContainerError::NotFound` for an unknown container and
+    /// `ContainerError::StartFailed` for other engine failures.
+    pub async fn start_container_async<C: ContainerLifecycleClient>(
+        client: &C,
+        container_id: &str,
+    ) -> Result<(), PodbotError> {
+        run_engine_call(
+            client.start_container(container_id),
+            container_id,
+            start_failed,
+        )
+        .await
+    }
+
+    /// Inspect a container using an injected lifecycle client.
+    ///
+    /// # Parameters
+    /// - `client`: Lifecycle port to drive, usually the engine adapter.
+    /// - `container_id`: Engine identifier or name of the container to inspect.
+    ///
+    /// # Returns
+    /// The engine's inspect response, carrying the immutable identifier,
+    /// labels, mounts, and state.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ContainerError::NotFound` for an unknown container and
+    /// `ContainerError::InspectFailed` for other engine failures.
+    pub async fn inspect_container_async<C: ContainerLifecycleClient>(
+        client: &C,
+        container_id: &str,
+    ) -> Result<bollard::models::ContainerInspectResponse, PodbotError> {
+        run_engine_call(
+            client.inspect_container(container_id),
+            container_id,
+            inspect_failed,
+        )
+        .await
+    }
+
+    /// Force-remove a container using an injected lifecycle client.
+    ///
+    /// # Parameters
+    /// - `client`: Lifecycle port to drive, usually the engine adapter.
+    /// - `container_id`: Engine identifier or name of the container to remove.
+    ///
+    /// # Returns
+    /// `Ok(())` once the engine reports the container removed. Removal is
+    /// always forced, so a running container is removed too.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ContainerError::NotFound` for an unknown container and
+    /// `ContainerError::RemoveFailed` for other engine failures.
+    pub async fn remove_container_async<C: ContainerLifecycleClient>(
+        client: &C,
+        container_id: &str,
+    ) -> Result<(), PodbotError> {
+        run_engine_call(
+            client.remove_container(container_id, true),
+            container_id,
+            remove_failed,
+        )
+        .await
+    }
+
     /// List running podbot-managed containers.
     ///
     /// The managed filter is applied here rather than accepted from the

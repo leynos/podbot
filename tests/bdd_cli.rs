@@ -187,12 +187,22 @@ fn invoke_run_with_all_args(cli_state: &CliState) {
 #[given("the CLI run command is executed with repository owner/name and branch main")]
 #[cfg(feature = "experimental")]
 fn execute_run_with_all_args(cli_state: &CliState) -> Result<(), String> {
-    // Start from an empty environment: the binary reads `PODBOT_*` variables
-    // and the user's config file, and a developer machine with GitHub settings
-    // would otherwise change the outcome this scenario asserts.
+    // Clearing variables is not enough on its own: the binary discovers its
+    // configuration through platform home and config-directory fallbacks, so a
+    // host file with GitHub settings would change the asserted outcome. Point
+    // every discovery input at an empty directory so no host file can load.
+    let empty = tempfile::tempdir()
+        .map_err(|error| format!("an empty config directory should be created: {error}"))?;
+    let empty_path = empty.path().to_string_lossy().into_owned();
     let output = Command::new(env!("CARGO_BIN_EXE_podbot"))
         .args(["run", "--repo", "owner/name", "--branch", "main"])
         .env_clear()
+        .env("HOME", &empty_path)
+        .env("USERPROFILE", &empty_path)
+        .env("XDG_CONFIG_HOME", &empty_path)
+        .env("XDG_CONFIG_DIRS", &empty_path)
+        .env("APPDATA", &empty_path)
+        .env("LOCALAPPDATA", &empty_path)
         .output()
         .map_err(|error| format!("podbot binary should execute: {error}"))?;
 

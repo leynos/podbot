@@ -247,7 +247,7 @@ where
             self.exec_mode,
         )?
         .with_tty(request.tty())
-        .with_env(Some(agent_environment(plan)));
+        .with_env(Some(agent_environment(plan, &config.agent.env_allowlist)));
         let result = EngineConnector::exec(self.runtime, self.exec, &engine_request)?;
         let code = result.exit_code();
         if code == 0 {
@@ -298,7 +298,7 @@ where
             let guard = DaemonGuard::new(shutdown);
             let daemon = scope.spawn(move || {
                 let result = run_daemon_catching_panic(&context, signal, initial);
-                react_to_daemon_result(&result, self.runtime, self.lifecycle, container_id);
+                react_to_daemon_result(&result, self.lifecycle, container_id);
                 result
             });
             let work_result = work();

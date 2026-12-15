@@ -7,10 +7,7 @@
 use bollard::models::{ContainerInspectResponse, ContainerSummary};
 
 use super::super::exec::block_on_runtime_handle as block_on_runtime;
-use super::{
-    ContainerLifecycleClient, EngineConnector, PodbotError, StopOutcome, inspect_failed,
-    remove_failed, run_engine_call, start_failed,
-};
+use super::{ContainerLifecycleClient, EngineConnector, PodbotError, StopOutcome};
 
 impl EngineConnector {
     /// Start a container using a caller-owned runtime handle.
@@ -32,14 +29,7 @@ impl EngineConnector {
         client: &C,
         container_id: &str,
     ) -> Result<(), PodbotError> {
-        block_on_runtime(
-            runtime,
-            run_engine_call(
-                client.start_container(container_id),
-                container_id,
-                start_failed,
-            ),
-        )
+        block_on_runtime(runtime, Self::start_container_async(client, container_id))
     }
 
     /// Stop a container using a caller-owned runtime handle.
@@ -90,14 +80,7 @@ impl EngineConnector {
         client: &C,
         container_id: &str,
     ) -> Result<(), PodbotError> {
-        block_on_runtime(
-            runtime,
-            run_engine_call(
-                client.remove_container(container_id, true),
-                container_id,
-                remove_failed,
-            ),
-        )
+        block_on_runtime(runtime, Self::remove_container_async(client, container_id))
     }
 
     /// Inspect a container using a caller-owned runtime handle.
@@ -120,14 +103,7 @@ impl EngineConnector {
         client: &C,
         container_id: &str,
     ) -> Result<ContainerInspectResponse, PodbotError> {
-        block_on_runtime(
-            runtime,
-            run_engine_call(
-                client.inspect_container(container_id),
-                container_id,
-                inspect_failed,
-            ),
-        )
+        block_on_runtime(runtime, Self::inspect_container_async(client, container_id))
     }
 
     /// List managed containers using a caller-owned runtime handle.

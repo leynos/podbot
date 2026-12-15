@@ -346,6 +346,12 @@ does not guess the default branch. When `workspace.source = "github_clone"`,
 Podbot clones that repository directly into `workspace.base_dir` inside the
 container and treats that path as the workspace root.
 
+For `github_clone` runs, Podbot gives the agent `GIT_ASKPASS` pointing at the
+bundled helper so its Git commands use the refreshed installation token. That
+default is not applied when the run has no token store (`host_mount`), or when
+`GIT_ASKPASS` is already named in `agent.env_allowlist`; in those cases the
+operator's own Git credential setup is left untouched.
+
 A clone run also needs a container engine on the same host as Podbot: the
 GitHub token is written to a host directory that the engine bind-mounts into
 the sandbox, and a remote engine resolves that path in its own filesystem.

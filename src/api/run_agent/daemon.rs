@@ -5,6 +5,8 @@
 //! outlive its credential, and the daemon's error becomes the reported
 //! failure.
 
+use std::time::Duration;
+
 use crate::api::CommandOutcome;
 use crate::engine::{ContainerLifecycleClient, EngineConnector};
 use crate::error::{ConfigError, PodbotError, Result as PodbotResult};
@@ -76,14 +78,21 @@ pub(super) fn installation_id_from_plan(plan: &RunPlan) -> PodbotResult<u64> {
 /// single level deep inside the closure.
 pub(super) fn react_to_daemon_result<L: ContainerLifecycleClient + Sync>(
     result: &PodbotResult<()>,
-    runtime: &tokio::runtime::Handle,
     lifecycle: &L,
     container_id: &str,
 ) {
     if result.is_err() {
-        stop_after_daemon_failure(runtime, lifecycle, container_id);
+        stop_after_daemon_failure(lifecycle, container_id);
     }
 }
+
+/// Upper bound for each recovery call after a daemon failure.
+///
+/// The graceful stop already waits out the engine's grace period, so a stalled
+/// request is not a slow stop; it is an engine the daemon must not wait on
+/// indefinitely. Each call is dropped when the bound elapses, which also drops
+/// the underlying request.
+const RECOVERY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Stop the sandbox after the refresh daemon fails closed.
 ///
@@ -91,17 +100,19 @@ pub(super) fn react_to_daemon_result<L: ContainerLifecycleClient + Sync>(
 /// so a force-remove follows. Either outcome leaves the caller's exec with a
 /// dead container, which is what unblocks the attached work; the daemon error
 /// is still the failure reported to the caller.
+///
+/// Both calls are bounded. A recovery request that never returns must not hold
+/// the daemon thread, and dropping the future releases it. The calls run on a
+/// private runtime, so no caller-owned handle is involved.
 fn stop_after_daemon_failure<L: ContainerLifecycleClient + Sync>(
-    runtime: &tokio::runtime::Handle,
     lifecycle: &L,
     container_id: &str,
 ) {
-    let stop = EngineConnector::stop_container(
-        runtime,
+    let stop = bounded_recovery(EngineConnector::stop_container_async(
         lifecycle,
         container_id,
         super::lifecycle::TEARDOWN_GRACE_SECONDS,
-    );
+    ));
     let Err(stop_error) = stop else {
         return;
     };
@@ -110,13 +121,50 @@ fn stop_after_daemon_failure<L: ContainerLifecycleClient + Sync>(
         container_id,
         "failed to stop the sandbox after token refresh failure; forcing removal"
     );
-    if let Err(remove_error) = EngineConnector::remove_container(runtime, lifecycle, container_id) {
+    if let Err(remove_error) = bounded_recovery(bounded_removal(lifecycle, container_id)) {
         tracing::warn!(
             %remove_error,
             container_id,
             "failed to remove the sandbox after token refresh failure"
         );
     }
+}
+
+/// Force-remove the container, bounded by [`RECOVERY_TIMEOUT`].
+async fn bounded_removal<L: ContainerLifecycleClient>(
+    lifecycle: &L,
+    container_id: &str,
+) -> PodbotResult<()> {
+    EngineConnector::remove_container_async(lifecycle, container_id).await
+}
+
+/// Run one recovery call under [`RECOVERY_TIMEOUT`] on a private runtime.
+///
+/// The daemon thread has no runtime of its own once the refresh loop has
+/// returned, so a small current-thread runtime drives the call. A timeout is a
+/// typed failure; the caller logs it and keeps unwinding.
+fn bounded_recovery<F, T>(future: F) -> PodbotResult<T>
+where
+    F: std::future::Future<Output = PodbotResult<T>>,
+{
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| ConfigError::InvalidValue {
+            field: String::from("daemon.recovery_runtime"),
+            reason: error.to_string(),
+        })?;
+    // Build the timeout inside the runtime so `tokio::time` has a reactor to
+    // register its timer with.
+    runtime
+        .block_on(async { tokio::time::timeout(RECOVERY_TIMEOUT, future).await })
+        .unwrap_or_else(|_| {
+            Err(ConfigError::InvalidValue {
+                field: String::from("daemon.recovery_timeout"),
+                reason: format!("the engine did not answer within {RECOVERY_TIMEOUT:?}"),
+            }
+            .into())
+        })
 }
 
 /// Report the daemon's failure ahead of any work error it caused.

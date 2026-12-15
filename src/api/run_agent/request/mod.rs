@@ -294,7 +294,18 @@ pub(crate) fn agent_exec_request(
 /// The clone path sets `GIT_ASKPASS` for its own commands. The agent runs in a
 /// separate exec, so it needs the same variable to use the refreshed token for
 /// any Git operation it launches.
-pub(crate) fn agent_environment(plan: &RunPlan) -> Vec<String> {
+///
+/// Two cases keep the default helper out of the way:
+/// - A host-mount run has no token store, so the bundled helper has no token to
+///   read. The agent keeps whatever Git credential setup the operator provided.
+/// - An allowlisted `GIT_ASKPASS` is an explicit operator choice and must not be
+///   replaced.
+pub(crate) fn agent_environment(plan: &RunPlan, allowlist: &[String]) -> Vec<String> {
+    let has_token_store = plan.token_store.is_some();
+    let operator_supplied = allowlist.iter().any(|name| name == "GIT_ASKPASS");
+    if !has_token_store || operator_supplied {
+        return Vec::new();
+    }
     vec![format!("GIT_ASKPASS={}", plan.askpass_path.as_str())]
 }
 

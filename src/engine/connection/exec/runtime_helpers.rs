@@ -7,6 +7,14 @@ use crate::error::{ContainerError, PodbotError};
 /// Run a fallible exec future synchronously without nesting a Tokio runtime.
 /// For example, a current-thread caller uses a scoped thread with its own
 /// runtime.
+///
+/// The handle's flavour decides the path. A multi-thread handle is driven from
+/// wherever the call happens. A current-thread handle is not: `Handle::block_on`
+/// on one does not run its I/O or timer drivers, so a future that touches
+/// either would wait forever. Such a future is instead polled on a fresh
+/// runtime owned by a scoped thread, which supplies its own drivers. Polling a
+/// freshly built future elsewhere is safe because sockets and timers register
+/// with the runtime that first polls them.
 pub(crate) fn block_on_runtime<F, T>(
     runtime: &tokio::runtime::Handle,
     future: F,
@@ -15,25 +23,37 @@ where
     F: std::future::Future<Output = Result<T, PodbotError>> + Send,
     T: Send,
 {
-    if let Ok(current_runtime) = tokio::runtime::Handle::try_current() {
-        if current_runtime.runtime_flavor() == RuntimeFlavor::MultiThread {
-            return tokio::task::block_in_place(|| runtime.block_on(future));
-        }
-
-        std::thread::scope(|scope| {
-            let blocking_task = scope.spawn(|| -> Result<T, PodbotError> {
-                let blocking_runtime = create_blocking_exec_runtime()?;
-                blocking_runtime.block_on(future)
-            });
-
-            match blocking_task.join() {
-                Ok(output) => output,
-                Err(panic) => std::panic::resume_unwind(panic),
-            }
-        })
-    } else {
-        runtime.block_on(future)
+    if runtime.runtime_flavor() == RuntimeFlavor::MultiThread {
+        return match tokio::runtime::Handle::try_current() {
+            Ok(_) => tokio::task::block_in_place(|| runtime.block_on(future)),
+            Err(_) => runtime.block_on(future),
+        };
     }
+
+    block_on_fresh_runtime(future)
+}
+
+/// Poll `future` to completion on a runtime this call owns.
+///
+/// The work happens on a scoped thread so a caller already inside a runtime
+/// does not nest one, and so the borrowed future never outlives the runtime
+/// that drives it.
+fn block_on_fresh_runtime<F, T>(future: F) -> Result<T, PodbotError>
+where
+    F: std::future::Future<Output = Result<T, PodbotError>> + Send,
+    T: Send,
+{
+    std::thread::scope(|scope| {
+        let blocking_task = scope.spawn(|| -> Result<T, PodbotError> {
+            let blocking_runtime = create_blocking_exec_runtime()?;
+            blocking_runtime.block_on(future)
+        });
+
+        match blocking_task.join() {
+            Ok(output) => output,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
 }
 
 /// Build the thread-local runtime used to bridge synchronous exec calls.
@@ -162,15 +182,21 @@ mod tests {
         assert_eq!(resolved_value, 99);
     }
 
+    /// A current-thread handle inside a runtime must not stall on a future
+    /// that needs a timer driver, which `Handle::block_on` would not run.
     #[tokio::test(flavor = "current_thread")]
-    async fn block_on_runtime_resolves_future_inside_current_thread_tokio_context() {
+    async fn block_on_runtime_drives_timers_for_a_current_thread_handle() {
         let handle = tokio::runtime::Handle::current();
 
-        let result: Result<u32, crate::error::PodbotError> =
-            block_on_runtime(&handle, async { Ok(42_u32) });
+        let result: Result<u32, crate::error::PodbotError> = block_on_runtime(&handle, async {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            Ok(42_u32)
+        });
 
-        let resolved_value =
-            result.expect("future should resolve to Ok(42) inside current-thread Tokio");
-        assert_eq!(resolved_value, 42);
+        assert_eq!(
+            result.expect("a timer-driven future should complete"),
+            42,
+            "the bridge must supply its own timer driver"
+        );
     }
 }

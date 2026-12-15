@@ -7,7 +7,7 @@
 use rstest::rstest;
 use tempfile::TempDir;
 
-use super::super::presence::{Presence, inspect_presence};
+use super::super::presence::{Presence, inspect_within_bound};
 use super::super::{CleanupScope, DaemonTarget, TokenStore, cleanup_if_session_ended};
 use super::{MockLifecycleClient, inspect_response, server_error, store};
 
@@ -50,7 +50,7 @@ fn inspection_client(inspection: Inspection) -> MockLifecycleClient {
 #[case::present(Inspection::Present)]
 #[case::not_found(Inspection::NotFound)]
 #[case::inspect_error(Inspection::Error)]
-fn inspect_presence_treats_only_not_found_as_removal(#[case] inspection: Inspection) {
+fn inspection_treats_only_not_found_as_removal(#[case] inspection: Inspection) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -58,7 +58,7 @@ fn inspect_presence_treats_only_not_found_as_removal(#[case] inspection: Inspect
     let client = inspection_client(inspection);
 
     assert_eq!(
-        inspect_presence(&client, runtime.handle(), "engine-id"),
+        inspect_within_bound(&runtime, &client, "engine-id"),
         Presence::from(inspection)
     );
 }
@@ -99,16 +99,26 @@ fn cleanup_follows_the_container_state(#[case] case: CleanupCase, store: (TempDi
     };
     let client = inspection_client(case.into());
 
-    cleanup_if_session_ended(
+    let result = cleanup_if_session_ended(
         &client,
-        runtime.handle(),
+        &runtime,
         &target,
         &CleanupScope {
             store: &token_store,
             last_seen: Presence::Present,
         },
-    )
-    .expect("cleanup should not fail for this case");
+    );
+    match case {
+        // An unconfirmed removal must surface: success would hide a store that
+        // nothing is tracking any more.
+        CleanupCase::InspectFails => assert!(
+            result.is_err(),
+            "an unconfirmed removal must report the inspection error"
+        ),
+        CleanupCase::ContainerGone | CleanupCase::ContainerPresent => {
+            result.expect("cleanup should not fail for this case");
+        }
+    }
 
     let store_should_remain = !matches!(case, CleanupCase::ContainerGone);
     assert_eq!(
@@ -139,7 +149,7 @@ fn a_confirmed_removal_cleans_up_when_the_closing_inspection_fails(store: (TempD
 
     cleanup_if_session_ended(
         &client,
-        runtime.handle(),
+        &runtime,
         &target,
         &CleanupScope {
             store: &token_store,

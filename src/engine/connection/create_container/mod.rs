@@ -5,6 +5,7 @@
 //! containers. Requests may also carry ownership labels, bind mounts, and a
 //! working directory so orchestration can describe the full sandbox.
 
+mod bind_mount;
 mod body;
 mod request;
 
@@ -20,7 +21,8 @@ use super::EngineConnector;
 use crate::config::SandboxConfig;
 pub use crate::config::SelinuxLabelMode;
 use crate::error::{ContainerError, PodbotError};
-pub use request::{BindMount, CreateContainerRequest};
+pub use bind_mount::BindMount;
+pub use request::CreateContainerRequest;
 
 /// Boxed future type returned by [`ContainerCreator`] implementors.
 pub type CreateContainerFuture<'a> = Pin<

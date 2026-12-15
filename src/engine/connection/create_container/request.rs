@@ -10,95 +10,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use crate::config::AppConfig;
 use crate::error::{ConfigError, PodbotError};
 
-use super::ContainerSecurityOptions;
-
-/// A bind mount from a host path into a container.
-///
-/// Both paths must be absolute. Read-only mounts are used for secrets that the
-/// container should observe but never modify.
-///
-/// # Examples
-///
-/// ```
-/// use podbot::engine::BindMount;
-///
-/// let mount = BindMount::read_only("/run/user/1000/podbot/session", "/run/secrets/podbot")?;
-/// assert!(mount.is_read_only());
-/// # Ok::<(), podbot::error::PodbotError>(())
-/// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BindMount {
-    source: Utf8PathBuf,
-    target: Utf8PathBuf,
-    read_only: bool,
-}
-
-impl BindMount {
-    /// Create a bind mount from absolute host and container paths.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ConfigError::InvalidValue` when either path is empty or
-    /// relative.
-    pub fn new(
-        source: impl Into<Utf8PathBuf>,
-        target: impl Into<Utf8PathBuf>,
-        read_only: bool,
-    ) -> Result<Self, PodbotError> {
-        let validated_source = validate_absolute_path(&source.into(), "mount.source")?;
-        let validated_target = validate_absolute_path(&target.into(), "mount.target")?;
-
-        Ok(Self {
-            source: validated_source,
-            target: validated_target,
-            read_only,
-        })
-    }
-
-    /// Create a read-only bind mount.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ConfigError::InvalidValue` when either path is empty or
-    /// relative.
-    pub fn read_only(
-        source: impl Into<Utf8PathBuf>,
-        target: impl Into<Utf8PathBuf>,
-    ) -> Result<Self, PodbotError> {
-        Self::new(source, target, true)
-    }
-
-    /// Create a read-write bind mount.
-    ///
-    /// # Errors
-    ///
-    /// Returns `ConfigError::InvalidValue` when either path is empty or
-    /// relative.
-    pub fn read_write(
-        source: impl Into<Utf8PathBuf>,
-        target: impl Into<Utf8PathBuf>,
-    ) -> Result<Self, PodbotError> {
-        Self::new(source, target, false)
-    }
-
-    /// Return the absolute host source path.
-    #[must_use]
-    pub const fn source(&self) -> &Utf8PathBuf {
-        &self.source
-    }
-
-    /// Return the absolute container target path.
-    #[must_use]
-    pub const fn target(&self) -> &Utf8PathBuf {
-        &self.target
-    }
-
-    /// Return whether the mount is read-only.
-    #[must_use]
-    pub const fn is_read_only(&self) -> bool {
-        self.read_only
-    }
-}
+use super::{BindMount, ContainerSecurityOptions};
 
 /// Container-creation request parameters.
 #[derive(Clone, PartialEq, Eq)]
@@ -156,6 +68,14 @@ impl std::fmt::Debug for CreateContainerRequest {
 impl CreateContainerRequest {
     /// Create a request with image and security settings.
     ///
+    /// # Parameters
+    /// - `image`: Image reference recorded at creation time.
+    /// - `security`: Security profile applied to the container.
+    ///
+    /// # Returns
+    /// A request with no name, command, environment, labels, mounts, or
+    /// working directory; those are set by the builders below.
+    ///
     /// # Errors
     ///
     /// Returns `ConfigError::MissingRequired` when `image` is empty or
@@ -207,6 +127,13 @@ impl CreateContainerRequest {
     }
 
     /// Attach an optional container name.
+    ///
+    /// # Parameters
+    /// - `name`: Engine-visible name, or `None` to leave the container
+    ///   unnamed. A blank value is discarded.
+    ///
+    /// # Returns
+    /// The request with the name applied.
     #[must_use]
     pub fn with_name(mut self, name: Option<String>) -> Self {
         self.name = name.filter(|value| !value.trim().is_empty());
@@ -214,6 +141,12 @@ impl CreateContainerRequest {
     }
 
     /// Attach an optional command vector.
+    ///
+    /// # Parameters
+    /// - `cmd`: Command argv, or `None` to use the image's default command.
+    ///
+    /// # Returns
+    /// The request with the command applied.
     #[must_use]
     pub fn with_cmd(mut self, cmd: Option<Vec<String>>) -> Self {
         self.cmd = cmd;
@@ -221,6 +154,13 @@ impl CreateContainerRequest {
     }
 
     /// Attach optional environment entries.
+    ///
+    /// # Parameters
+    /// - `env`: `KEY=value` entries, or `None` for no environment overrides.
+    ///
+    /// # Returns
+    /// The request with the environment applied. The entries are redacted
+    /// from `Debug` output.
     #[must_use]
     pub fn with_env(mut self, env: Option<Vec<String>>) -> Self {
         self.env = env;
@@ -228,6 +168,12 @@ impl CreateContainerRequest {
     }
 
     /// Attach ordered container labels.
+    ///
+    /// # Parameters
+    /// - `labels`: Label pairs in display order.
+    ///
+    /// # Returns
+    /// The request with the labels applied.
     #[must_use]
     pub fn with_labels(mut self, labels: Vec<(String, String)>) -> Self {
         self.labels = labels;
@@ -235,6 +181,13 @@ impl CreateContainerRequest {
     }
 
     /// Attach bind mounts.
+    ///
+    /// # Parameters
+    /// - `mounts`: Validated mounts; each carries its own host source and
+    ///   container target.
+    ///
+    /// # Returns
+    /// The request with the mounts applied.
     #[must_use]
     pub fn with_mounts(mut self, mounts: Vec<BindMount>) -> Self {
         self.mounts = mounts;
@@ -242,6 +195,13 @@ impl CreateContainerRequest {
     }
 
     /// Attach an absolute working directory.
+    ///
+    /// # Parameters
+    /// - `working_dir`: Absolute in-container path, or `None` for the image's
+    ///   default. A blank value is discarded.
+    ///
+    /// # Returns
+    /// The request with the working directory applied.
     ///
     /// # Errors
     ///
@@ -257,48 +217,72 @@ impl CreateContainerRequest {
     }
 
     /// Return the configured image.
+    ///
+    /// # Returns
+    /// The image reference recorded at creation.
     #[must_use]
     pub fn image(&self) -> &str {
         &self.image
     }
 
     /// Return the optional configured name.
+    ///
+    /// # Returns
+    /// The container name, or `None` when unnamed.
     #[must_use]
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
 
     /// Return the optional configured command.
+    ///
+    /// # Returns
+    /// The command argv, or `None` for the image default.
     #[must_use]
     pub fn cmd(&self) -> Option<&[String]> {
         self.cmd.as_deref()
     }
 
     /// Return the optional configured environment list.
+    ///
+    /// # Returns
+    /// The `KEY=value` entries, or `None` when unset.
     #[must_use]
     pub fn env(&self) -> Option<&[String]> {
         self.env.as_deref()
     }
 
     /// Return the configured labels in insertion order.
+    ///
+    /// # Returns
+    /// The label pairs in insertion order.
     #[must_use]
     pub fn labels(&self) -> &[(String, String)] {
         &self.labels
     }
 
     /// Return the configured bind mounts.
+    ///
+    /// # Returns
+    /// The mount list, each with its host source and container target.
     #[must_use]
     pub fn mounts(&self) -> &[BindMount] {
         &self.mounts
     }
 
     /// Return the optional working directory.
+    ///
+    /// # Returns
+    /// The in-container working directory, or `None` when unset.
     #[must_use]
     pub fn working_dir(&self) -> Option<&str> {
         self.working_dir.as_deref()
     }
 
     /// Return the configured security options.
+    ///
+    /// # Returns
+    /// The security profile applied to the container.
     #[must_use]
     pub const fn security(&self) -> &ContainerSecurityOptions {
         &self.security
@@ -318,10 +302,9 @@ pub(super) fn validate_image(image: &str) -> Result<&str, PodbotError> {
     Ok(trimmed)
 }
 
-/// Require bind-mount paths to be absolute.
+/// Require an absolute container path, preserving its contents exactly.
 ///
-/// The value is preserved exactly. Trimming would silently redirect
-/// `/srv/session ` to `/srv/session`, which is a different directory, so
+/// Trimming would silently redirect `/srv/session ` to `/srv/session`, so
 /// surrounding whitespace is rejected rather than discarded.
 fn validate_absolute_path(
     path: &Utf8Path,
