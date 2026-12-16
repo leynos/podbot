@@ -325,6 +325,7 @@ impl EngineConnector {
             .map_err(|error| map_create_exec_error(request.container_id(), error))?;
 
         let exec_id = create_result.id;
+        let cancel = options.cancel_token();
         let start_result = client
             .start_exec(&exec_id, Some(build_start_exec_options(request)))
             .await
@@ -340,7 +341,7 @@ impl EngineConnector {
                     input,
                     size_provider,
                     options.host_stdin_disabled(),
-                    options.cancel_token(),
+                    cancel.clone(),
                 )
                 .await?;
             }
@@ -369,6 +370,16 @@ impl EngineConnector {
                 ));
             }
             (ExecMode::Detached, bollard::exec::StartExecResults::Detached) => {}
+        }
+
+        // A cancelled attached session must not go on to poll exit inspection:
+        // if the sandbox is still up the exec never exits, and the caller waits
+        // on an inspection that cannot complete. Report the cancellation.
+        if cancel.is_some_and(|token| token.is_cancelled()) {
+            return Err(exec_failed(
+                request.container_id(),
+                "exec session was cancelled before exit inspection",
+            ));
         }
 
         let exit_code = wait_for_exit_code_async(client, request.container_id(), &exec_id).await?;

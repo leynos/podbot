@@ -42,24 +42,69 @@ pub(super) fn verify_token_mount<L: ContainerLifecycleClient + Sync>(
     .into())
 }
 
+/// Upper bound for each teardown call.
+///
+/// The graceful stop already waits out the engine's grace period, so a call
+/// that outlives this bound is not a slow stop but an engine the caller must
+/// not wait on. A timed-out call is dropped, releasing the request.
+const TEARDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Stop and remove the container, tolerating an already-absent container.
+///
+/// Both calls run on a private runtime under [`TEARDOWN_TIMEOUT`], so a stalled
+/// engine cannot hold the caller after a daemon failure.
 pub(super) fn teardown<L: ContainerLifecycleClient + Sync>(
-    runtime: &tokio::runtime::Handle,
+    _runtime: &tokio::runtime::Handle,
     lifecycle: &L,
     container_id: &str,
 ) -> PodbotResult<()> {
-    let stop_error =
-        EngineConnector::stop_container(runtime, lifecycle, container_id, TEARDOWN_GRACE_SECONDS)
-            .err()
-            .filter(|error| !is_not_found(error));
-    let remove_error = EngineConnector::remove_container(runtime, lifecycle, container_id)
-        .err()
-        .filter(|error| !is_not_found(error));
+    let stop_error = bounded_teardown(EngineConnector::stop_container_async(
+        lifecycle,
+        container_id,
+        TEARDOWN_GRACE_SECONDS,
+    ))
+    .err()
+    .filter(|error| !is_not_found(error));
+    let remove_error = bounded_teardown(EngineConnector::remove_container_async(
+        lifecycle,
+        container_id,
+    ))
+    .err()
+    .filter(|error| !is_not_found(error));
 
     match (stop_error, remove_error) {
         (Some(error), _) | (None, Some(error)) => Err(error),
         (None, None) => Ok(()),
     }
+}
+
+/// Run one teardown call under [`TEARDOWN_TIMEOUT`] on a private runtime.
+///
+/// The daemon and recovery paths already own runtimes; teardown may be called
+/// after them, so it drives its own current-thread runtime and drops a call
+/// that overruns the bound.
+fn bounded_teardown<F, T>(future: F) -> PodbotResult<T>
+where
+    F: std::future::Future<Output = PodbotResult<T>>,
+{
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| ConfigError::InvalidValue {
+            field: String::from("container.teardown_runtime"),
+            reason: error.to_string(),
+        })?;
+    runtime.block_on(async {
+        tokio::time::timeout(TEARDOWN_TIMEOUT, future)
+            .await
+            .unwrap_or_else(|_| {
+                Err(ConfigError::InvalidValue {
+                    field: String::from("container.teardown_timeout"),
+                    reason: format!("the engine did not answer within {TEARDOWN_TIMEOUT:?}"),
+                }
+                .into())
+            })
+    })
 }
 
 /// Return whether an error means the container no longer exists.
