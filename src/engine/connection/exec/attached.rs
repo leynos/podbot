@@ -15,7 +15,7 @@ use super::attached_resize::{ResizeTarget, initialize_resize_handling_async};
 use super::cancel::CancelToken;
 use super::helpers::spawn_stdin_forwarding_task;
 use super::host_io::default_host_stdin;
-use super::output_chunk::write_exec_output_chunk;
+use super::output_chunk::{ChunkWrite, HostStreams, write_exec_output_chunk};
 #[cfg(unix)]
 use super::terminal::wait_for_sigwinch;
 use super::terminal::{TerminalSizeProvider, resize_exec_to_current_terminal_async};
@@ -281,6 +281,9 @@ async fn run_output_loop_with_resize_async<C: ContainerExecClient, P: TerminalSi
     sigwinch: &mut Option<tokio::signal::unix::Signal>,
 ) -> Result<(), PodbotError> {
     let cancel = session.cancel;
+    // A separate handle for the write race; the signal future takes ownership
+    // of the original.
+    let cancel_token = cancel.clone();
     let request = session.request;
     let exec_id = session.exec_id;
     // Resolve to `Some` only when a token exists and fires, so the branch can
@@ -296,8 +299,22 @@ async fn run_output_loop_with_resize_async<C: ContainerExecClient, P: TerminalSi
     loop {
         tokio::select! {
             maybe_chunk = output.next() => {
-                if !write_exec_output_chunk(request.container_id(), maybe_chunk, stdout, stderr).await? {
-                    return Ok(());
+                // The write itself races cancellation, so a host stdout that
+                // stops draining cannot hold the session open after the caller
+                // has asked it to stop.
+                match write_exec_output_chunk(
+                    request.container_id(),
+                    maybe_chunk,
+                    HostStreams {
+                        stdout,
+                        stderr,
+                    },
+                    cancel_token.as_ref(),
+                )
+                .await?
+                {
+                    ChunkWrite::Written => {}
+                    ChunkWrite::EndOfStream | ChunkWrite::Cancelled => return Ok(()),
                 }
             }
             () = wait_for_sigwinch(sigwinch), if sigwinch.is_some() => {
@@ -331,8 +348,9 @@ async fn run_output_loop_async(
     stderr: &mut tokio::io::Stderr,
 ) -> Result<(), PodbotError> {
     let request = session.request;
+    let cancel_token = session.cancel;
     let cancel_signal = async move {
-        match session.cancel {
+        match cancel_token.clone() {
             Some(token) => token.cancelled().await,
             None => std::future::pending::<()>().await,
         }
@@ -342,8 +360,21 @@ async fn run_output_loop_async(
     loop {
         tokio::select! {
             maybe_chunk = output.next() => {
-                if !write_exec_output_chunk(request.container_id(), maybe_chunk, stdout, stderr).await? {
-                    return Ok(());
+                // The write races cancellation here too, so a blocked host
+                // stream cannot outlive the caller's request to stop.
+                match write_exec_output_chunk(
+                    request.container_id(),
+                    maybe_chunk,
+                    HostStreams {
+                        stdout,
+                        stderr,
+                    },
+                    cancel_token.as_ref(),
+                )
+                .await?
+                {
+                    ChunkWrite::Written => {}
+                    ChunkWrite::EndOfStream | ChunkWrite::Cancelled => return Ok(()),
                 }
             }
             () = &mut cancel_signal => return Ok(()),
