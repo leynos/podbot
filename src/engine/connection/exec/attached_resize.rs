@@ -5,9 +5,10 @@
 
 use super::cancel::CancelToken;
 use super::exit_inspection::race_cancel;
+#[cfg(unix)]
+use super::terminal::maybe_sigwinch_listener;
 use super::terminal::{
-    TerminalSizeProvider, log_resize_skipped_without_tty, maybe_sigwinch_listener,
-    resize_exec_to_current_terminal_async,
+    TerminalSizeProvider, log_resize_skipped_without_tty, resize_exec_to_current_terminal_async,
 };
 use super::{ContainerExecClient, ExecRequest};
 use crate::error::PodbotError;

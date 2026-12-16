@@ -58,17 +58,18 @@ pub(super) fn teardown<L: ContainerLifecycleClient + Sync>(
     lifecycle: &L,
     container_id: &str,
 ) -> PodbotResult<()> {
-    let stop_error = bounded_teardown(EngineConnector::stop_container_async(
-        lifecycle,
+    let stop_error = bounded_teardown(
         container_id,
-        TEARDOWN_GRACE_SECONDS,
-    ))
+        stop_timed_out,
+        EngineConnector::stop_container_async(lifecycle, container_id, TEARDOWN_GRACE_SECONDS),
+    )
     .err()
     .filter(|error| !is_not_found(error));
-    let remove_error = bounded_teardown(EngineConnector::remove_container_async(
-        lifecycle,
+    let remove_error = bounded_teardown(
         container_id,
-    ))
+        remove_timed_out,
+        EngineConnector::remove_container_async(lifecycle, container_id),
+    )
     .err()
     .filter(|error| !is_not_found(error));
 
@@ -83,7 +84,11 @@ pub(super) fn teardown<L: ContainerLifecycleClient + Sync>(
 /// The daemon and recovery paths already own runtimes; teardown may be called
 /// after them, so it drives its own current-thread runtime and drops a call
 /// that overruns the bound.
-fn bounded_teardown<F, T>(future: F) -> PodbotResult<T>
+fn bounded_teardown<F, T>(
+    container_id: &str,
+    on_timeout: fn(String, String) -> PodbotError,
+    future: F,
+) -> PodbotResult<T>
 where
     F: std::future::Future<Output = PodbotResult<T>>,
 {
@@ -94,16 +99,27 @@ where
             field: String::from("container.teardown_runtime"),
             reason: error.to_string(),
         })?;
+    let message = format!("the engine did not answer within {TEARDOWN_TIMEOUT:?}");
     runtime.block_on(async {
         tokio::time::timeout(TEARDOWN_TIMEOUT, future)
             .await
-            .unwrap_or_else(|_| {
-                Err(ConfigError::InvalidValue {
-                    field: String::from("container.teardown_timeout"),
-                    reason: format!("the engine did not answer within {TEARDOWN_TIMEOUT:?}"),
-                }
-                .into())
-            })
+            .unwrap_or_else(|_| Err(on_timeout(String::from(container_id), message)))
+    })
+}
+
+/// Build the typed failure for a stop that outran its bound.
+const fn stop_timed_out(container_id: String, message: String) -> PodbotError {
+    PodbotError::Container(ContainerError::StopFailed {
+        container_id,
+        message,
+    })
+}
+
+/// Build the typed failure for a removal that outran its bound.
+const fn remove_timed_out(container_id: String, message: String) -> PodbotError {
+    PodbotError::Container(ContainerError::RemoveFailed {
+        container_id,
+        message,
     })
 }
 

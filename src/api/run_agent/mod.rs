@@ -270,7 +270,7 @@ where
             self.exec_mode,
         )?
         .with_tty(request.tty())
-        .with_env(Some(agent_environment(plan, &config.agent.env_allowlist)));
+        .with_env(Some(agent_environment(plan)));
         let result = match target.cancel {
             Some(token) => EngineConnector::exec_with_cancel(
                 self.runtime,

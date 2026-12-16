@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::api::CommandOutcome;
 use crate::engine::{ContainerLifecycleClient, EngineConnector};
-use crate::error::{ConfigError, PodbotError, Result as PodbotResult};
+use crate::error::{ConfigError, ContainerError, PodbotError, Result as PodbotResult};
 use crate::github::{
     DaemonShutdown, DaemonShutdownSignal, InstallationAccessToken, RefreshContext,
     run_daemon_with_token,
@@ -165,9 +165,12 @@ where
     runtime
         .block_on(async { tokio::time::timeout(RECOVERY_TIMEOUT, future).await })
         .unwrap_or_else(|_| {
-            Err(ConfigError::InvalidValue {
-                field: String::from("daemon.recovery_timeout"),
-                reason: format!("the engine did not answer within {RECOVERY_TIMEOUT:?}"),
+            // The bound is a fixed constant, not a configuration value, so a
+            // timeout is an engine failure the caller can match on rather than
+            // a complaint about the configuration.
+            Err(ContainerError::StopFailed {
+                container_id: String::from("recovery"),
+                message: format!("the engine did not answer within {RECOVERY_TIMEOUT:?}"),
             }
             .into())
         })

@@ -298,11 +298,21 @@ pub(crate) fn agent_exec_request(
 /// Two cases keep the default helper out of the way:
 /// - A host-mount run has no token store, so the bundled helper has no token to
 ///   read. The agent keeps whatever Git credential setup the operator provided.
-/// - An allowlisted `GIT_ASKPASS` is an explicit operator choice and must not be
-///   replaced.
-pub(crate) fn agent_environment(plan: &RunPlan, allowlist: &[String]) -> Vec<String> {
+/// - An allowlisted `GIT_ASKPASS` that actually supplied a value is an explicit
+///   operator choice and must not be replaced. An allowlisted name the host did
+///   not set copies nothing, so the bundled helper is still the only thing that
+///   can authenticate the agent's Git operations.
+pub(crate) fn agent_environment(plan: &RunPlan) -> Vec<String> {
     let has_token_store = plan.token_store.is_some();
-    let operator_supplied = allowlist.iter().any(|name| name == "GIT_ASKPASS");
+    // Inspect what the container creation request actually captured, not the
+    // configured names: an allowlisted variable the host never set supplies no
+    // value, so suppressing the helper would leave the agent with neither.
+    let operator_supplied = plan
+        .create_request
+        .env()
+        .unwrap_or_default()
+        .iter()
+        .any(|entry| entry.starts_with("GIT_ASKPASS="));
     if !has_token_store || operator_supplied {
         return Vec::new();
     }

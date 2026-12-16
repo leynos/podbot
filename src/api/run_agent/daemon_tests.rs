@@ -227,8 +227,10 @@ fn a_daemon_failure_stops_the_sandbox_and_propagates() {
 /// attached exec, and the daemon error still reaches the caller.
 ///
 /// This is the path the "stop fails" branch exists for: the first stop is
-/// rejected, `stop_after_daemon_failure` then removes the container, and the
-/// removal — not the stop — is what unblocks `work()`.
+/// rejected, `stop_after_daemon_failure` then removes the container, and that
+/// recovery removal completes the recovery. Cancellation on the daemon-failure
+/// path is what releases the attached work; the removal is the recovery step
+/// the test pins in order.
 #[rstest]
 fn a_failed_stop_is_recovered_by_removal_and_propagates() {
     let runtime_dir = tempfile::tempdir().expect("temp dir should be created");
@@ -247,20 +249,44 @@ fn a_failed_stop_is_recovered_by_removal_and_propagates() {
         std::sync::Arc::clone(&agent_started),
     );
 
-    // The daemon's graceful stop is rejected; only the forced removal releases
-    // the exec. Teardown then sees an already-gone container.
-    let remove_releases = std::sync::Arc::clone(&stopped);
+    // The daemon's graceful stop is rejected; the forced recovery removal is
+    // what releases the exec. A sequence pins the order, so a run that skipped
+    // recovery and went straight to teardown fails instead of passing on an
+    // unconstrained mock.
+    let mut sequence = mockall::Sequence::new();
+
     harness
         .lifecycle
         .expect_stop_container()
-        .returning(move |_, _| Box::pin(async { Err(server_error(500)) }));
+        .times(1)
+        .in_sequence(&mut sequence)
+        .returning(|_, _| Box::pin(async { Err(server_error(500)) }));
+
+    let remove_releases = std::sync::Arc::clone(&stopped);
     harness
         .lifecycle
         .expect_remove_container()
+        .times(1)
+        .in_sequence(&mut sequence)
         .returning(move |_, _| {
             remove_releases.store(true, std::sync::atomic::Ordering::SeqCst);
             Box::pin(async { Ok(()) })
         });
+
+    // Teardown sees an already-gone container: its stop reports `NotFound` and
+    // its own removal still runs, both after recovery.
+    harness
+        .lifecycle
+        .expect_stop_container()
+        .times(1)
+        .in_sequence(&mut sequence)
+        .returning(|_, _| Box::pin(async { Err(server_error(404)) }));
+    harness
+        .lifecycle
+        .expect_remove_container()
+        .times(1)
+        .in_sequence(&mut sequence)
+        .returning(|_, _| Box::pin(async { Err(server_error(404)) }));
 
     let client = failing_refresh_client(agent_started);
     let runtime_handle = harness.runtime.handle().clone();

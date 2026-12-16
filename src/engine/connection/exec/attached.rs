@@ -349,8 +349,11 @@ async fn run_output_loop_async(
 ) -> Result<(), PodbotError> {
     let request = session.request;
     let cancel_token = session.cancel;
+    // Clone before the `move` block so `cancel_token` stays available for the
+    // chunk-write race; `async move` would otherwise take ownership of it.
+    let signal_token = cancel_token.clone();
     let cancel_signal = async move {
-        match cancel_token.clone() {
+        match signal_token {
             Some(token) => token.cancelled().await,
             None => std::future::pending::<()>().await,
         }

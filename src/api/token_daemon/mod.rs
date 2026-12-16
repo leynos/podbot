@@ -293,9 +293,11 @@ fn bounded_cleanup_inspection<C: ContainerLifecycleClient>(
             .await
         })
         .unwrap_or_else(|_| {
-            Err(ConfigError::InvalidValue {
-                field: String::from("container.inspect"),
-                reason: format!(
+            // The bound is a fixed constant, so this is an engine failure the
+            // caller can match on, not a configuration complaint.
+            Err(ContainerError::InspectFailed {
+                container_id: String::from(container),
+                message: format!(
                     "the engine did not answer within {:?}",
                     presence::INSPECTION_TIMEOUT
                 ),

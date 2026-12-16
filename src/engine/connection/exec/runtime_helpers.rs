@@ -59,7 +59,15 @@ where
     std::thread::scope(|scope| {
         let blocking_task = scope.spawn(|| -> Result<T, PodbotError> {
             let blocking_runtime = create_blocking_exec_runtime()?;
-            blocking_runtime.block_on(future)
+            let output = blocking_runtime.block_on(future);
+            // A cancelled attached session abandons host stdout/stderr writes
+            // that Tokio runs on the blocking pool. Ordinary drop waits for
+            // that pool to drain, so a full host pipe would keep this call
+            // waiting after the session has already returned. Shut down in the
+            // background instead; the abandoned write then finishes or is
+            // discarded without holding the caller.
+            blocking_runtime.shutdown_background();
+            output
         });
 
         match blocking_task.join() {

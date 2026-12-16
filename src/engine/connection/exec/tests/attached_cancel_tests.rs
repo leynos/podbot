@@ -20,18 +20,24 @@ use super::*;
 #[rstest]
 fn a_pending_initial_resize_is_released_by_cancellation(runtime: RuntimeFixture) {
     let rt = runtime.expect("runtime fixture should initialize");
+    // Signalled from inside the mock, so cancellation cannot win the race
+    // before the session has actually reached the resize. A timer alone would
+    // let a delayed poll cancel first, skip the resize, and fail `.times(1)`
+    // even though cancellation behaved correctly.
+    let resize_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+    let reached = std::sync::Arc::clone(&resize_reached);
     let mut client = MockExecClient::new();
-    client
-        .expect_resize_exec()
-        .times(1)
-        .returning(|_, _| Box::pin(std::future::pending()));
+    client.expect_resize_exec().times(1).returning(move |_, _| {
+        reached.notify_one();
+        Box::pin(std::future::pending())
+    });
     let request =
         make_attached_exec_request("sandbox-123", true).expect("attached request should build");
     let size_provider = make_terminal_size_provider(120, 42);
     let cancel = crate::engine::CancelToken::new();
     let trigger = cancel.clone();
     rt.spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        resize_reached.notified().await;
         trigger.cancel();
     });
     let output: Pin<

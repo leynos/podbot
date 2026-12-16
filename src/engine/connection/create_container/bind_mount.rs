@@ -37,7 +37,8 @@ impl BindMount {
     ///   resolves when it creates the mount. It is the host source, never the
     ///   container target.
     /// - `target`: Absolute path inside the container where `source` appears.
-    /// - `read_only`: Whether the container may write to the mount.
+    /// - `read_only`: Whether the container is prohibited from writing through
+    ///   the mount.
     ///
     /// # Returns
     /// A validated mount with both paths preserved exactly.

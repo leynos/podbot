@@ -293,7 +293,7 @@ fn agent_environment_exports_the_askpass_helper() {
     let plan = build_run_plan(&config, &request, &clock, &env)
         .expect("run plan should be built with complete credentials");
 
-    let environment = agent_environment(&plan, &[]);
+    let environment = agent_environment(&plan);
 
     assert_eq!(
         environment,
@@ -312,14 +312,16 @@ fn a_host_mount_run_keeps_the_operator_git_credentials() {
         .expect("host-mount plan should be built");
 
     assert!(
-        agent_environment(&plan, &[]).is_empty(),
+        agent_environment(&plan).is_empty(),
         "a host-mount run has no token store, so the bundled helper must not apply"
     );
 }
 
-#[rstest]
-fn an_allowlisted_askpass_is_not_replaced() {
-    let config = AppConfig {
+/// Plan a clone run whose host sets `GIT_ASKPASS` to `value` (or leaves it
+/// unset), so the agent-environment decision can be checked against what the
+/// host actually supplied.
+fn clone_plan_with_host_askpass(value: Option<&'static str>) -> super::RunPlan {
+    let mut config = AppConfig {
         image: Some(String::from("podbot-sandbox:latest")),
         github: crate::config::GitHubConfig {
             app_id: Some(1),
@@ -328,15 +330,35 @@ fn an_allowlisted_askpass_is_not_replaced() {
         },
         ..AppConfig::default()
     };
+    config.agent.env_allowlist = vec![String::from("GIT_ASKPASS")];
     let request = RunRequest::new("owner/name", "main").expect("run request should be valid");
     let mut env = MockEnv::new();
-    env.expect_string()
-        .returning(|key| (key == "XDG_RUNTIME_DIR").then(|| String::from("/run/user/1000")));
-    let plan = build_run_plan(&config, &request, &fixed_clock(), &env)
-        .expect("run plan should be built with complete credentials");
+    env.expect_string().returning(move |key| match key {
+        "XDG_RUNTIME_DIR" => Some(String::from("/run/user/1000")),
+        "GIT_ASKPASS" => value.map(String::from),
+        _ => None,
+    });
+    build_run_plan(&config, &request, &fixed_clock(), &env)
+        .expect("run plan should be built with complete credentials")
+}
 
-    assert!(
-        agent_environment(&plan, &[String::from("GIT_ASKPASS")]).is_empty(),
-        "an operator-supplied GIT_ASKPASS must win over the bundled helper"
+/// A real operator value wins over the bundled helper; an allowlisted name the
+/// host never set copies nothing, so the agent still needs the helper.
+#[rstest]
+#[case::operator_value(Some("/usr/bin/operator-askpass"), false)]
+#[case::unset_on_host(None, true)]
+fn an_allowlisted_askpass_keeps_the_helper_only_when_host_set_it(
+    #[case] host_value: Option<&'static str>,
+    #[case] helper_expected: bool,
+) {
+    // The plan itself records what the host supplied, so the decision reads
+    // the captured value rather than the configured name.
+    let plan = clone_plan_with_host_askpass(host_value);
+    let applied = agent_environment(&plan);
+
+    assert_eq!(
+        !applied.is_empty(),
+        helper_expected,
+        "unexpected helper decision for host value {host_value:?}"
     );
 }
