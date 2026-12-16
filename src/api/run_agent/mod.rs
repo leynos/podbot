@@ -10,6 +10,8 @@
 //! stopped and removed on every path.
 
 mod daemon;
+#[cfg(test)]
+mod daemon_tests;
 mod entry;
 mod lifecycle;
 mod request;
