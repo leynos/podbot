@@ -12,6 +12,7 @@ mod acp_test_support;
 mod attached;
 mod attached_resize;
 pub(crate) mod cancel;
+mod exit_inspection;
 mod helpers;
 mod host_io;
 mod protocol;
@@ -372,41 +373,13 @@ impl EngineConnector {
             (ExecMode::Detached, bollard::exec::StartExecResults::Detached) => {}
         }
 
-        let exit_code = inspect_exit_code_until_cancelled(
+        let exit_code = exit_inspection::inspect_exit_code_until_cancelled(
             cancel.as_ref(),
             request.container_id(),
             wait_for_exit_code_async(client, request.container_id(), &exec_id),
         )
         .await?;
         Ok(ExecResult { exec_id, exit_code })
-    }
-}
-
-/// Await exit inspection, returning a cancellation error if `cancel` fires first.
-///
-/// The output stream can close before the token is cancelled (for example when
-/// a forced removal closes it while the sandbox otherwise stays up). In that
-/// window `wait_for_exit_code_async` polls inspect and never observes the
-/// token, so race the whole inspection against cancellation — this also covers
-/// a cancellation that arrives after inspection has started.
-async fn inspect_exit_code_until_cancelled<F>(
-    cancel: Option<&cancel::CancelToken>,
-    container_id: &str,
-    inspection: F,
-) -> Result<i64, PodbotError>
-where
-    F: std::future::Future<Output = Result<i64, PodbotError>>,
-{
-    let Some(token) = cancel else {
-        return inspection.await;
-    };
-    tokio::select! {
-        biased;
-        () = token.cancelled() => Err(exec_failed(
-            container_id,
-            "exec session was cancelled before exit inspection completed",
-        )),
-        exit_code = inspection => exit_code,
     }
 }
 

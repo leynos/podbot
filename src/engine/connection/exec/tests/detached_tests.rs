@@ -67,7 +67,11 @@ fn inspect_exit_code_until_cancelled_interrupts_a_pending_inspection(runtime: Ru
         .block_on(async {
             tokio::time::timeout(
                 std::time::Duration::from_secs(2),
-                inspect_exit_code_until_cancelled(Some(&cancel), "ctr", never),
+                super::super::exit_inspection::inspect_exit_code_until_cancelled(
+                    Some(&cancel),
+                    "ctr",
+                    never,
+                ),
             )
             .await
         })
