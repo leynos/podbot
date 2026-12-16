@@ -94,13 +94,22 @@ fn idle_ports(present: bool) -> Ports {
     Ports::new(lifecycle, token_client)
 }
 
+/// With shutdown already requested, `run_session` stops at once. Whether the
+/// store survives depends on whether the container is still there: a running
+/// container keeps its mounted token file, a gone one leaves the store as
+/// debris.
 #[rstest]
-fn run_session_stops_immediately_when_shutdown_is_already_requested() {
+#[case::container_present(true, true)]
+#[case::container_gone(false, false)]
+fn run_session_stops_and_cleanup_follows_the_container(
+    #[case] present: bool,
+    #[case] store_survives: bool,
+) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime should build");
-    let ports = idle_ports(true);
+    let ports = idle_ports(present);
     let shutdown = DaemonShutdown::new();
     shutdown.shutdown();
 
@@ -109,30 +118,10 @@ fn run_session_stops_immediately_when_shutdown_is_already_requested() {
         .expect("shutdown should be a clean stop");
 
     assert_eq!(outcome, CommandOutcome::Success);
-    assert!(
+    assert_eq!(
         ports.store.token_path().exists(),
-        "a running container keeps its mounted token file"
-    );
-}
-
-#[rstest]
-fn run_session_removes_the_store_once_its_container_is_gone() {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime should build");
-    let ports = idle_ports(false);
-    let shutdown = DaemonShutdown::new();
-    shutdown.shutdown();
-
-    let outcome = ports
-        .run(&runtime, &shutdown)
-        .expect("shutdown should be a clean stop");
-
-    assert_eq!(outcome, CommandOutcome::Success);
-    assert!(
-        !ports.store.token_path().exists(),
-        "the store is debris once its container has gone"
+        store_survives,
+        "unexpected store state for present = {present}"
     );
 }
 
