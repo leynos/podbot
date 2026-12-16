@@ -48,3 +48,36 @@ fn exec_with_cancel_reports_cancellation_before_inspection(runtime: RuntimeFixtu
         "a cancelled exec must fail closed, got {result:?}"
     );
 }
+
+/// Cancellation during a pending exit inspection returns the cancellation
+/// error instead of waiting for an inspection that may never complete.
+#[rstest]
+fn inspect_exit_code_until_cancelled_interrupts_a_pending_inspection(runtime: RuntimeFixture) {
+    let rt = runtime.expect("runtime fixture should initialize");
+    let cancel = crate::engine::CancelToken::new();
+    let trigger = cancel.clone();
+    rt.spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        trigger.cancel();
+    });
+    // A future that never resolves proves the race short-circuits on cancel.
+    let never = async { std::future::pending::<Result<i64, PodbotError>>().await };
+
+    let result: Result<i64, PodbotError> = rt
+        .block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                inspect_exit_code_until_cancelled(Some(&cancel), "ctr", never),
+            )
+            .await
+        })
+        .expect("cancellation must release the inspection");
+
+    assert!(
+        matches!(
+            result,
+            Err(PodbotError::Container(ContainerError::ExecFailed { .. }))
+        ),
+        "cancellation must fail the inspection, got {result:?}"
+    );
+}
