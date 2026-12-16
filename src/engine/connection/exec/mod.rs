@@ -10,9 +10,12 @@ mod acp_runtime;
 #[cfg(test)]
 mod acp_test_support;
 mod attached;
+mod attached_resize;
+pub(crate) mod cancel;
 mod helpers;
 mod host_io;
 mod protocol;
+mod result;
 mod runtime_helpers;
 mod session;
 mod terminal;
@@ -28,6 +31,7 @@ use self::helpers::{
     map_start_exec_error, validate_command, validate_required_field,
 };
 use self::protocol::run_protocol_session_async_with_options;
+pub use self::result::ExecResult;
 #[cfg(any(feature = "internal", feature = "experimental", test))]
 pub(crate) use self::runtime_helpers::block_on_runtime as block_on_runtime_handle;
 use self::runtime_helpers::{block_on_runtime, exec_failed};
@@ -227,30 +231,6 @@ impl ExecRequest {
     }
 }
 
-/// Outcome of a container command execution.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExecResult {
-    /// Daemon-assigned identifier of the exec session that completed.
-    exec_id: String,
-    /// Process exit status obtained after daemon inspect reports completion.
-    exit_code: i64,
-}
-
-impl ExecResult {
-    /// Return daemon-assigned exec identifier.
-    #[cfg(any(feature = "internal", test))]
-    #[must_use]
-    pub fn exec_id(&self) -> &str {
-        &self.exec_id
-    }
-
-    /// Return command exit code captured from exec inspect.
-    #[must_use]
-    pub const fn exit_code(&self) -> i64 {
-        self.exit_code
-    }
-}
-
 impl EngineConnector {
     /// Execute a command in a running container (async version).
     ///
@@ -360,6 +340,7 @@ impl EngineConnector {
                     input,
                     size_provider,
                     options.host_stdin_disabled(),
+                    options.cancel_token(),
                 )
                 .await?;
             }
@@ -368,7 +349,7 @@ impl EngineConnector {
                     request,
                     output,
                     input,
-                    protocol_session_options(options),
+                    protocol_session_options(&options),
                 )
                 .await?;
             }

@@ -11,13 +11,13 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
+use super::attached_resize::initialize_resize_handling_async;
+use super::cancel::CancelToken;
 use super::helpers::spawn_stdin_forwarding_task;
 use super::host_io::default_host_stdin;
-use super::terminal::{
-    TerminalSizeProvider, log_resize_skipped_without_tty, resize_exec_to_current_terminal_async,
-};
 #[cfg(unix)]
-use super::terminal::{maybe_sigwinch_listener, wait_for_sigwinch};
+use super::terminal::wait_for_sigwinch;
+use super::terminal::{TerminalSizeProvider, resize_exec_to_current_terminal_async};
 use super::{ContainerExecClient, EXEC_INSPECT_POLL_INTERVAL_MS, ExecRequest, exec_failed};
 use crate::error::PodbotError;
 
@@ -46,6 +46,7 @@ pub(super) async fn run_attached_session_async<C: ContainerExecClient, P: Termin
     input: Pin<Box<dyn AsyncWrite + Send>>,
     size_provider: &P,
     host_stdin_disabled: bool,
+    cancel: Option<CancelToken>,
 ) -> Result<(), PodbotError> {
     let mut stdout = tokio::io::stdout();
     let mut stderr = tokio::io::stderr();
@@ -64,6 +65,7 @@ pub(super) async fn run_attached_session_async<C: ContainerExecClient, P: Termin
         size_provider,
         &mut stdout,
         &mut stderr,
+        cancel,
     )
     .await
 }
@@ -86,6 +88,7 @@ async fn run_attached_session_with_io_async<C, P, HostStdin>(
     size_provider: &P,
     stdout: &mut tokio::io::Stdout,
     stderr: &mut tokio::io::Stderr,
+    cancel: Option<CancelToken>,
 ) -> Result<(), PodbotError>
 where
     C: ContainerExecClient,
@@ -102,6 +105,7 @@ where
         size_provider,
         stdout,
         stderr,
+        cancel,
     )
     .await;
     stop_stdin_forwarding_task(stdin_task);
@@ -170,6 +174,7 @@ async fn run_output_session_with_resize_init_async<
     size_provider: &P,
     stdout: &mut tokio::io::Stdout,
     stderr: &mut tokio::io::Stderr,
+    cancel: Option<CancelToken>,
 ) -> Result<(), PodbotError> {
     #[cfg(unix)]
     {
@@ -184,6 +189,7 @@ async fn run_output_session_with_resize_init_async<
             stdout,
             stderr,
             &mut sigwinch,
+            cancel,
         )
         .await;
     }
@@ -191,7 +197,7 @@ async fn run_output_session_with_resize_init_async<
     #[cfg(not(unix))]
     {
         initialize_resize_handling_async(client, request, exec_id, size_provider).await?;
-        run_output_loop_async(request, output, stdout, stderr).await
+        run_output_loop_async(request, output, stdout, stderr, cancel).await
     }
 }
 
@@ -293,54 +299,6 @@ where
     input.shutdown().await
 }
 
-/// Prepare the resize signal listener before applying the initial terminal
-/// size.
-/// For example, a Unix TTY session returns its listener after initial resizing.
-#[cfg(unix)]
-async fn initialize_resize_handling_async<C: ContainerExecClient, P: TerminalSizeProvider>(
-    client: &C,
-    request: &ExecRequest,
-    exec_id: &str,
-    size_provider: &P,
-) -> Result<Option<tokio::signal::unix::Signal>, PodbotError> {
-    let sigwinch = maybe_sigwinch_listener(request)?;
-    maybe_resize_exec_async(client, request, exec_id, size_provider).await?;
-    Ok(sigwinch)
-}
-
-#[cfg(not(unix))]
-async fn initialize_resize_handling_async<C: ContainerExecClient, P: TerminalSizeProvider>(
-    client: &C,
-    request: &ExecRequest,
-    exec_id: &str,
-    size_provider: &P,
-) -> Result<(), PodbotError> {
-    maybe_resize_exec_async(client, request, exec_id, size_provider).await
-}
-
-/// Apply the current host size only when the request allocates a TTY.
-/// For example, a non-TTY request succeeds without calling the resize client.
-async fn maybe_resize_exec_async<C: ContainerExecClient, P: TerminalSizeProvider>(
-    client: &C,
-    request: &ExecRequest,
-    exec_id: &str,
-    size_provider: &P,
-) -> Result<(), PodbotError> {
-    if request.tty() {
-        resize_exec_to_current_terminal_async(
-            client,
-            request.container_id(),
-            exec_id,
-            size_provider,
-        )
-        .await?;
-    } else {
-        log_resize_skipped_without_tty(request);
-    }
-
-    Ok(())
-}
-
 /// Drain output while responding to terminal-resize notifications.
 /// For example, daemon EOF completes the loop even when a resize listener
 /// exists.
@@ -358,7 +316,18 @@ async fn run_output_loop_with_resize_async<C: ContainerExecClient, P: TerminalSi
     stdout: &mut tokio::io::Stdout,
     stderr: &mut tokio::io::Stderr,
     sigwinch: &mut Option<tokio::signal::unix::Signal>,
+    cancel: Option<CancelToken>,
 ) -> Result<(), PodbotError> {
+    // Resolve to `Some` only when a token exists and fires, so the branch can
+    // stay disabled otherwise.
+    let cancel_signal = async move {
+        match cancel {
+            Some(token) => token.cancelled().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::pin!(cancel_signal);
+
     loop {
         tokio::select! {
             maybe_chunk = output.next() => {
@@ -368,6 +337,11 @@ async fn run_output_loop_with_resize_async<C: ContainerExecClient, P: TerminalSi
             }
             () = wait_for_sigwinch(sigwinch), if sigwinch.is_some() => {
                 resize_exec_to_current_terminal_async(client, request.container_id(), exec_id, size_provider).await?;
+            }
+            () = &mut cancel_signal => {
+                // The caller asked the session to stop; return without waiting
+                // for the daemon stream, which may never close on its own.
+                return Ok(());
             }
         }
     }
@@ -379,11 +353,24 @@ async fn run_output_loop_async(
     output: &mut Pin<Box<dyn Stream<Item = Result<LogOutput, BollardError>> + Send>>,
     stdout: &mut tokio::io::Stdout,
     stderr: &mut tokio::io::Stderr,
+    cancel: Option<CancelToken>,
 ) -> Result<(), PodbotError> {
+    let cancel_signal = async move {
+        match cancel {
+            Some(token) => token.cancelled().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::pin!(cancel_signal);
+
     loop {
-        let maybe_chunk = output.next().await;
-        if !write_exec_output_chunk(request.container_id(), maybe_chunk, stdout, stderr).await? {
-            return Ok(());
+        tokio::select! {
+            maybe_chunk = output.next() => {
+                if !write_exec_output_chunk(request.container_id(), maybe_chunk, stdout, stderr).await? {
+                    return Ok(());
+                }
+            }
+            () = &mut cancel_signal => return Ok(()),
         }
     }
 }

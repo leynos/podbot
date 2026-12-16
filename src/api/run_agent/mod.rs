@@ -31,13 +31,13 @@ use crate::engine::{
 };
 use crate::error::{ConfigError, PodbotError, Result as PodbotResult};
 use crate::github::{
-    DEFAULT_EXPIRY_BUFFER, DaemonShutdown, DaemonShutdownSignal, GitHubInstallationTokenClient,
-    InstallationAccessToken, RefreshContext, TokenStore,
+    DEFAULT_EXPIRY_BUFFER, DaemonShutdown, GitHubInstallationTokenClient, InstallationAccessToken,
+    RefreshContext, TokenStore,
 };
 
 use daemon::{
-    DaemonGuard, DaemonRun, daemon_loop, daemon_thread_panicked, installation_id_from_plan,
-    react_to_daemon_result, report_daemon_outcome,
+    DaemonGuard, DaemonRun, DaemonThread, daemon_thread_panicked, installation_id_from_plan,
+    report_daemon_outcome, run_daemon_thread,
 };
 pub use entry::run_agent;
 use request::{RunPlan, agent_environment, agent_exec_request, build_run_plan, host_home_dir};
@@ -72,6 +72,17 @@ where
     pub(crate) runtime: &'a tokio::runtime::Handle,
     /// Exec mode for the agent session; attached in production.
     pub(crate) exec_mode: ExecMode,
+}
+
+/// The container an in-container step targets, plus any cancellation to honour.
+///
+/// Grouping them keeps the preparation and launch helpers within the
+/// argument-count limit and makes the cancellation contract explicit.
+struct Target<'a> {
+    /// Engine container identifier the step acts on.
+    container_id: &'a str,
+    /// Cancellation that stops the attached agent exec when it fires.
+    cancel: Option<&'a crate::engine::CancelToken>,
 }
 
 impl<C, L, E, U, H, T> AgentRunner<'_, C, L, E, U, H, T>
@@ -117,7 +128,16 @@ where
             let teardown = self.teardown(&container_id);
             return combine(Err(error), teardown);
         }
-        let work = || self.run_inside(config, plan, &container_id);
+        let work = |cancel: Option<&crate::engine::CancelToken>| {
+            self.run_inside(
+                config,
+                plan,
+                Target {
+                    container_id: &container_id,
+                    cancel,
+                },
+            )
+        };
         let run = DaemonRun {
             plan,
             container_id: &container_id,
@@ -175,12 +195,12 @@ where
         &self,
         config: &AppConfig,
         plan: &RunPlan,
-        container_id: &str,
+        target: Target<'_>,
     ) -> PodbotResult<CommandOutcome> {
-        self.upload_credentials(config, container_id)?;
-        self.configure_git(container_id)?;
-        self.clone_workspace(config, plan, container_id)?;
-        self.exec_agent(config, plan, container_id)
+        self.upload_credentials(config, target.container_id)?;
+        self.configure_git(target.container_id)?;
+        self.clone_workspace(config, plan, target.container_id)?;
+        self.exec_agent(config, plan, target)
     }
 
     /// Upload selected host credential families into the container.
@@ -240,9 +260,9 @@ where
         &self,
         config: &AppConfig,
         plan: &RunPlan,
-        container_id: &str,
+        target: Target<'_>,
     ) -> PodbotResult<CommandOutcome> {
-        let request = agent_exec_request(config, container_id)?;
+        let request = agent_exec_request(config, target.container_id)?;
         let engine_request = crate::engine::ExecRequest::new(
             request.container(),
             request.command().to_vec(),
@@ -250,7 +270,15 @@ where
         )?
         .with_tty(request.tty())
         .with_env(Some(agent_environment(plan, &config.agent.env_allowlist)));
-        let result = EngineConnector::exec(self.runtime, self.exec, &engine_request)?;
+        let result = match target.cancel {
+            Some(token) => EngineConnector::exec_with_cancel(
+                self.runtime,
+                self.exec,
+                &engine_request,
+                token.clone(),
+            )?,
+            None => EngineConnector::exec(self.runtime, self.exec, &engine_request)?,
+        };
         let code = result.exit_code();
         if code == 0 {
             Ok(CommandOutcome::Success)
@@ -272,7 +300,7 @@ where
     /// the sandbox was torn down.
     fn run_with_daemon<F>(&self, run: DaemonRun<'_>, work: F) -> PodbotResult<CommandOutcome>
     where
-        F: FnOnce() -> PodbotResult<CommandOutcome>,
+        F: FnOnce(Option<&crate::engine::CancelToken>) -> PodbotResult<CommandOutcome>,
     {
         let DaemonRun {
             plan,
@@ -282,7 +310,7 @@ where
         let (Some(initial), Some(store), Some(client)) =
             (initial_token, plan.token_store.as_ref(), self.token_client)
         else {
-            return work();
+            return work(None);
         };
         let installation_id = installation_id_from_plan(plan)?;
         let context = RefreshContext {
@@ -294,16 +322,25 @@ where
         let shutdown = DaemonShutdown::new();
         let signal = shutdown.subscribe();
 
+        // The attached exec stops when this token fires, so a daemon failure can
+        // end the session even if the sandbox cannot be stopped or removed.
+        let cancel = crate::engine::CancelToken::new();
+        let cancel_for_daemon = cancel.clone();
         std::thread::scope(|scope| {
             // The guard owns the shutdown handle so a panic in `work` still
             // signals the daemon before the scope joins its thread.
             let guard = DaemonGuard::new(shutdown);
             let daemon = scope.spawn(move || {
-                let result = run_daemon_catching_panic(&context, signal, initial);
-                react_to_daemon_result(&result, self.lifecycle, container_id);
-                result
+                run_daemon_thread(DaemonThread {
+                    context: &context,
+                    signal,
+                    initial,
+                    lifecycle: self.lifecycle,
+                    container_id,
+                    cancel: &cancel_for_daemon,
+                })
             });
-            let work_result = work();
+            let work_result = work(Some(&cancel));
             guard.signal();
             let daemon_result = daemon
                 .join()
@@ -321,20 +358,6 @@ where
     fn teardown(&self, container_id: &str) -> PodbotResult<()> {
         lifecycle::teardown(self.runtime, self.lifecycle, container_id)
     }
-}
-
-/// Resolve the installation identifier required by the daemon.
-/// Run the daemon loop, converting a panic into a recoverable failure so the
-/// sandbox still stops rather than waiting for the agent to exit.
-fn run_daemon_catching_panic(
-    context: &RefreshContext<'_>,
-    signal: DaemonShutdownSignal,
-    initial: InstallationAccessToken,
-) -> PodbotResult<()> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        daemon_loop(context, signal, initial)
-    }))
-    .unwrap_or_else(|_| Err(daemon_thread_panicked()))
 }
 
 fn installation_id(config: &AppConfig) -> PodbotResult<u64> {

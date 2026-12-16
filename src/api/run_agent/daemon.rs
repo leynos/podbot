@@ -202,3 +202,48 @@ pub(super) fn daemon_thread_panicked() -> PodbotError {
     }
     .into()
 }
+
+/// Inputs for running the refresh daemon on its own thread.
+///
+/// On a terminal failure the sandbox is stopped and the attached exec is
+/// cancelled, so the caller is released even when recovery cannot remove the
+/// container.
+pub(super) struct DaemonThread<'a, L> {
+    /// Token client, installation id, store, and clock for the refresh loop.
+    pub(super) context: &'a RefreshContext<'a>,
+    /// Shutdown signal the daemon watches.
+    pub(super) signal: DaemonShutdownSignal,
+    /// Token acquired before the container started.
+    pub(super) initial: InstallationAccessToken,
+    /// Lifecycle port used to stop the sandbox on failure.
+    pub(super) lifecycle: &'a L,
+    /// Engine container identifier to stop.
+    pub(super) container_id: &'a str,
+    /// Attached-exec cancellation released on daemon failure.
+    pub(super) cancel: &'a crate::engine::CancelToken,
+}
+
+/// Run the refresh daemon and react to its result on the daemon thread.
+pub(super) fn run_daemon_thread<L: ContainerLifecycleClient + Sync>(
+    thread: DaemonThread<'_, L>,
+) -> PodbotResult<()> {
+    let result = run_daemon_catching_panic(thread.context, thread.signal, thread.initial);
+    react_to_daemon_result(&result, thread.lifecycle, thread.container_id);
+    if result.is_err() {
+        thread.cancel.cancel();
+    }
+    result
+}
+
+/// Run the daemon loop, converting a panic into a recoverable failure so the
+/// sandbox still stops rather than waiting for the agent to exit.
+pub(super) fn run_daemon_catching_panic(
+    context: &RefreshContext<'_>,
+    signal: DaemonShutdownSignal,
+    initial: InstallationAccessToken,
+) -> PodbotResult<()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        daemon_loop(context, signal, initial)
+    }))
+    .unwrap_or_else(|_| Err(daemon_thread_panicked()))
+}

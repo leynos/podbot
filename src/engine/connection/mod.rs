@@ -43,6 +43,8 @@ pub use create_container::{
 };
 #[cfg(feature = "experimental")]
 pub(crate) use exec::block_on_runtime_handle;
+#[cfg(any(feature = "internal", feature = "experimental", test))]
+pub use exec::cancel::CancelToken;
 #[cfg(any(feature = "internal", test))]
 pub use exec::{
     ContainerExecClient, CreateExecFuture, ExecMode, ExecRequest, ExecResult, InspectExecFuture,
