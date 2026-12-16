@@ -21,6 +21,21 @@ use super::terminal::{TerminalSizeProvider, resize_exec_to_current_terminal_asyn
 use super::{ContainerExecClient, EXEC_INSPECT_POLL_INTERVAL_MS, ExecRequest, exec_failed};
 use crate::error::PodbotError;
 
+/// The identity and cancellation of one attached exec session.
+///
+/// Grouping the target request, the daemon exec id, and the optional
+/// cancellation token lets the session helpers pass them as one value, keeping
+/// their argument counts within the code-health threshold.
+#[derive(Clone)]
+struct Session<'a> {
+    /// The exec request whose container and tty policy drive the session.
+    request: &'a ExecRequest,
+    /// Daemon-assigned identifier of the running exec.
+    exec_id: &'a str,
+    /// Optional cancellation that stops the session when it fires.
+    cancel: Option<CancelToken>,
+}
+
 /// Run an attached exec session by wiring stdio and streaming daemon output.
 ///
 /// The function forwards local stdin to the exec input stream, mirrors exec
@@ -55,17 +70,20 @@ pub(super) async fn run_attached_session_async<C: ContainerExecClient, P: Termin
     } else {
         default_host_stdin()
     };
-    run_attached_session_with_io_async(
-        client,
+    let session = Session {
         request,
         exec_id,
+        cancel,
+    };
+    run_attached_session_with_io_async(
+        client,
+        session,
         &mut output,
         host_stdin,
         input,
         size_provider,
         &mut stdout,
         &mut stderr,
-        cancel,
     )
     .await
 }
@@ -80,15 +98,13 @@ pub(super) async fn run_attached_session_async<C: ContainerExecClient, P: Termin
 )]
 async fn run_attached_session_with_io_async<C, P, HostStdin>(
     client: &C,
-    request: &ExecRequest,
-    exec_id: &str,
+    session: Session<'_>,
     output: &mut Pin<Box<dyn Stream<Item = Result<LogOutput, BollardError>> + Send>>,
     host_stdin: HostStdin,
     input: Pin<Box<dyn AsyncWrite + Send>>,
     size_provider: &P,
     stdout: &mut tokio::io::Stdout,
     stderr: &mut tokio::io::Stderr,
-    cancel: Option<CancelToken>,
 ) -> Result<(), PodbotError>
 where
     C: ContainerExecClient,
@@ -99,13 +115,11 @@ where
         spawn_stdin_forwarding_task(host_stdin, input, forward_host_stdin_to_exec_async);
     let session_result = run_output_session_with_resize_init_async(
         client,
-        request,
-        exec_id,
+        session,
         output,
         size_provider,
         stdout,
         stderr,
-        cancel,
     )
     .await;
     stop_stdin_forwarding_task(stdin_task);
@@ -168,36 +182,38 @@ async fn run_output_session_with_resize_init_async<
     P: TerminalSizeProvider,
 >(
     client: &C,
-    request: &ExecRequest,
-    exec_id: &str,
+    session: Session<'_>,
     output: &mut Pin<Box<dyn Stream<Item = Result<LogOutput, BollardError>> + Send>>,
     size_provider: &P,
     stdout: &mut tokio::io::Stdout,
     stderr: &mut tokio::io::Stderr,
-    cancel: Option<CancelToken>,
 ) -> Result<(), PodbotError> {
     #[cfg(unix)]
     {
-        let mut sigwinch =
-            initialize_resize_handling_async(client, request, exec_id, size_provider).await?;
+        let mut sigwinch = initialize_resize_handling_async(
+            client,
+            session.request,
+            session.exec_id,
+            size_provider,
+        )
+        .await?;
         return run_output_loop_with_resize_async(
             client,
-            request,
-            exec_id,
+            session,
             size_provider,
             output,
             stdout,
             stderr,
             &mut sigwinch,
-            cancel,
         )
         .await;
     }
 
     #[cfg(not(unix))]
     {
-        initialize_resize_handling_async(client, request, exec_id, size_provider).await?;
-        run_output_loop_async(request, output, stdout, stderr, cancel).await
+        initialize_resize_handling_async(client, session.request, session.exec_id, size_provider)
+            .await?;
+        run_output_loop_async(session, output, stdout, stderr).await
     }
 }
 
@@ -309,15 +325,16 @@ where
 )]
 async fn run_output_loop_with_resize_async<C: ContainerExecClient, P: TerminalSizeProvider>(
     client: &C,
-    request: &ExecRequest,
-    exec_id: &str,
+    session: Session<'_>,
     size_provider: &P,
     output: &mut Pin<Box<dyn Stream<Item = Result<LogOutput, BollardError>> + Send>>,
     stdout: &mut tokio::io::Stdout,
     stderr: &mut tokio::io::Stderr,
     sigwinch: &mut Option<tokio::signal::unix::Signal>,
-    cancel: Option<CancelToken>,
 ) -> Result<(), PodbotError> {
+    let cancel = session.cancel;
+    let request = session.request;
+    let exec_id = session.exec_id;
     // Resolve to `Some` only when a token exists and fires, so the branch can
     // stay disabled otherwise.
     let cancel_signal = async move {
@@ -349,14 +366,14 @@ async fn run_output_loop_with_resize_async<C: ContainerExecClient, P: TerminalSi
 
 #[cfg(not(unix))]
 async fn run_output_loop_async(
-    request: &ExecRequest,
+    session: Session<'_>,
     output: &mut Pin<Box<dyn Stream<Item = Result<LogOutput, BollardError>> + Send>>,
     stdout: &mut tokio::io::Stdout,
     stderr: &mut tokio::io::Stderr,
-    cancel: Option<CancelToken>,
 ) -> Result<(), PodbotError> {
+    let request = session.request;
     let cancel_signal = async move {
-        match cancel {
+        match session.cancel {
             Some(token) => token.cancelled().await,
             None => std::future::pending::<()>().await,
         }
