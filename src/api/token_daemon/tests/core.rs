@@ -175,3 +175,48 @@ fn run_session_reports_a_terminal_refresh_failure() {
         "a running container still owns its token file after a daemon failure"
     );
 }
+
+/// A lifecycle double whose inspection never settles, so the poller holds an
+/// inspection open across the run.
+fn pending_inspection_lifecycle() -> MockLifecycleClient {
+    let mut lifecycle = MockLifecycleClient::new();
+    lifecycle
+        .expect_inspect_container()
+        .returning(|_| Box::pin(std::future::pending()));
+    lifecycle
+}
+
+/// `run_session` returns after shutdown even while a poller inspection is
+/// pending. The poller is joined when the scope closes, so the inspection's
+/// timeout is what lets that join complete; without it the daemon would never
+/// exit. This is the session-level counterpart to the helper test.
+///
+/// The inspection timeout is 20 ms under test, so a regression to "no timeout"
+/// shows up as a hang that CI's job deadline catches, and a regression to the
+/// production 30 s bound shows up in the elapsed-time assertion below.
+#[rstest]
+fn run_session_returns_after_shutdown_with_a_pending_inspection() {
+    let ports = Ports::new(pending_inspection_lifecycle(), MockTokenClient::new());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime should build");
+    let shutdown = DaemonShutdown::new();
+    shutdown.shutdown();
+
+    let started = std::time::Instant::now();
+    // The pending cleanup inspection times out as an unconfirmed removal, so
+    // the result is an error — but it *returns* rather than hanging, which is
+    // the property under test.
+    let result = ports.run(&runtime, &shutdown);
+
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "a pending inspection must be bounded by the test timeout, took {:?}",
+        started.elapsed()
+    );
+    assert!(
+        result.is_err(),
+        "a pending cleanup inspection leaves removal unconfirmed"
+    );
+}
