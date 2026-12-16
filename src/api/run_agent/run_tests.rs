@@ -371,3 +371,63 @@ fn a_daemon_failure_stops_the_sandbox_and_propagates() {
         "the session token store must be cleaned up after a daemon failure"
     );
 }
+
+/// A failed graceful stop is recovered by a forced removal, which releases the
+/// attached exec, and the daemon error still reaches the caller.
+///
+/// This is the path the "stop fails" branch exists for: the first stop is
+/// rejected, `stop_after_daemon_failure` then removes the container, and the
+/// removal — not the stop — is what unblocks `work()`.
+#[rstest]
+fn a_failed_stop_is_recovered_by_removal_and_propagates() {
+    let runtime_dir = tempfile::tempdir().expect("temp dir should be created");
+    let runtime_path =
+        camino::Utf8Path::from_path(runtime_dir.path()).expect("temp path should be UTF-8");
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let agent_started = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut harness = Harness::new();
+    harness.use_runtime_dir(runtime_path);
+    harness.use_multi_thread_runtime();
+    expect_create_and_start(&mut harness);
+    expect_token_mount(&mut harness);
+    expect_exec_until_stopped(
+        &mut harness,
+        std::sync::Arc::clone(&stopped),
+        std::sync::Arc::clone(&agent_started),
+    );
+
+    // The daemon's graceful stop is rejected; only the forced removal releases
+    // the exec. Teardown then sees an already-gone container.
+    let remove_releases = std::sync::Arc::clone(&stopped);
+    harness
+        .lifecycle
+        .expect_stop_container()
+        .returning(move |_, _| Box::pin(async { Err(server_error(500)) }));
+    harness
+        .lifecycle
+        .expect_remove_container()
+        .returning(move |_, _| {
+            remove_releases.store(true, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        });
+
+    let client = failing_refresh_client(agent_started);
+    let runtime_handle = harness.runtime.handle().clone();
+    let runner = AgentRunner {
+        token_client: Some(&client),
+        runtime: &runtime_handle,
+        ..harness.runner()
+    };
+
+    let result = runner.run(&clone_run_config(), &run_request());
+
+    assert!(
+        matches!(
+            result,
+            Err(PodbotError::GitHub(
+                crate::error::GitHubError::DaemonFailed { .. }
+            ))
+        ),
+        "the daemon failure must propagate after a failed stop, got {result:?}"
+    );
+}

@@ -8,13 +8,23 @@ use crate::error::{ContainerError, PodbotError};
 /// For example, a current-thread caller uses a scoped thread with its own
 /// runtime.
 ///
-/// The handle's flavour decides the path. A multi-thread handle is driven from
-/// wherever the call happens. A current-thread handle is not: `Handle::block_on`
-/// on one does not run its I/O or timer drivers, so a future that touches
-/// either would wait forever. Such a future is instead polled on a fresh
-/// runtime owned by a scoped thread, which supplies its own drivers. Polling a
-/// freshly built future elsewhere is safe because sockets and timers register
-/// with the runtime that first polls them.
+/// The path is chosen from both the supplied handle's flavour and the
+/// caller's context:
+///
+/// - Outside any runtime, `runtime.block_on` drives the supplied handle
+///   directly, whatever its flavour.
+/// - Inside a multi-thread runtime with a multi-thread handle, the call uses
+///   `block_in_place` and blocks on the supplied handle.
+/// - Every other case (a current-thread handle, or a current-thread caller)
+///   polls the future on a fresh runtime owned by a scoped thread. A
+///   current-thread handle cannot be driven from a foreign thread, and
+///   `block_in_place` panics inside a current-thread runtime.
+///
+/// The fresh-runtime path is safe only for a self-contained future: one that
+/// does not await a task another thread has already spawned onto the supplied
+/// runtime, because polling it elsewhere does not drive that runtime. Callers
+/// with such a future must invoke the blocking wrapper from the thread that
+/// owns the runtime instead.
 pub(crate) fn block_on_runtime<F, T>(
     runtime: &tokio::runtime::Handle,
     future: F,
@@ -23,11 +33,14 @@ where
     F: std::future::Future<Output = Result<T, PodbotError>> + Send,
     T: Send,
 {
-    if runtime.runtime_flavor() == RuntimeFlavor::MultiThread {
-        return match tokio::runtime::Handle::try_current() {
-            Ok(_) => tokio::task::block_in_place(|| runtime.block_on(future)),
-            Err(_) => runtime.block_on(future),
-        };
+    let Ok(caller) = tokio::runtime::Handle::try_current() else {
+        return runtime.block_on(future);
+    };
+
+    if caller.runtime_flavor() == RuntimeFlavor::MultiThread
+        && runtime.runtime_flavor() == RuntimeFlavor::MultiThread
+    {
+        return tokio::task::block_in_place(|| runtime.block_on(future));
     }
 
     block_on_fresh_runtime(future)

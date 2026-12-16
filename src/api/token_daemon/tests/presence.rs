@@ -163,3 +163,70 @@ fn a_confirmed_removal_cleans_up_when_the_closing_inspection_fails(store: (TempD
         "a confirmed removal must remove the store"
     );
 }
+
+/// A lifecycle double whose inspection never settles, so the timeout path
+/// runs.
+fn pending_inspection_client() -> MockLifecycleClient {
+    let mut client = MockLifecycleClient::new();
+    client
+        .expect_inspect_container()
+        .returning(|_| Box::pin(std::future::pending()));
+    client
+}
+
+/// A poller inspection that never returns is abandoned at the timeout, so the
+/// refresh loop is not held open by a stalled engine.
+#[rstest]
+fn a_pending_inspection_times_out_as_present() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime should build");
+    let client = pending_inspection_client();
+
+    let outcome = inspect_within_bound(&runtime, &client, "engine-id");
+
+    assert_eq!(
+        outcome,
+        Presence::Present,
+        "a timed-out inspection is an unknown state, treated as still present"
+    );
+}
+
+/// A cleanup inspection that never returns times out as an unconfirmed
+/// removal: the store is kept and the caller sees the failure.
+#[rstest]
+fn a_pending_cleanup_inspection_keeps_the_store(store: (TempDir, TokenStore)) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime should build");
+    let (_runtime_dir, token_store) = store;
+    token_store
+        .write_token("token")
+        .expect("token should be written");
+    let target = DaemonTarget {
+        session_dir: token_store.session_dir().to_owned(),
+        container: String::from("engine-id"),
+    };
+    let client = pending_inspection_client();
+
+    let result = cleanup_if_session_ended(
+        &client,
+        &runtime,
+        &target,
+        &CleanupScope {
+            store: &token_store,
+            last_seen: Presence::Present,
+        },
+    );
+
+    assert!(
+        result.is_err(),
+        "an unconfirmed removal must surface rather than report success"
+    );
+    assert!(
+        token_store.token_path().exists(),
+        "a timed-out inspection must leave the store in place"
+    );
+}

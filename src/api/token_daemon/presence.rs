@@ -23,8 +23,13 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 ///
 /// The poller's own runtime is joined when the refresh loop finishes, so an
 /// inspection that never returns would hold the daemon open. A timed-out
-/// inspection is an unknown state, which is treated as still present.
+/// inspection is an unknown state, which is treated as still present. The
+/// value drops under test so a pending-inspection case does not sleep for a
+/// real half-minute.
+#[cfg(not(test))]
 pub(super) const INSPECTION_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(test)]
+pub(super) const INSPECTION_TIMEOUT: Duration = Duration::from_millis(20);
 
 /// Last observed container presence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
