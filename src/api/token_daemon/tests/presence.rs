@@ -128,15 +128,16 @@ fn cleanup_follows_the_container_state(#[case] case: CleanupCase, store: (TempDi
     );
 }
 
-/// A poller that reported removal is trusted even when the closing inspection
-/// fails, so the store is still cleaned up once the sandbox has gone.
-#[rstest]
-fn a_confirmed_removal_cleans_up_when_the_closing_inspection_fails(store: (TempDir, TokenStore)) {
+/// A populated store, an engine target, and a current-thread runtime shared by
+/// the cleanup cases.
+fn cleanup_fixture(
+    store: (TempDir, TokenStore),
+) -> (tokio::runtime::Runtime, TempDir, TokenStore, DaemonTarget) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("runtime should build");
-    let (_runtime_dir, token_store) = store;
+    let (runtime_dir, token_store) = store;
     token_store
         .write_token("token")
         .expect("token should be written");
@@ -144,6 +145,14 @@ fn a_confirmed_removal_cleans_up_when_the_closing_inspection_fails(store: (TempD
         session_dir: token_store.session_dir().to_owned(),
         container: String::from("engine-id"),
     };
+    (runtime, runtime_dir, token_store, target)
+}
+
+/// A poller that reported removal is trusted even when the closing inspection
+/// fails, so the store is still cleaned up once the sandbox has gone.
+#[rstest]
+fn a_confirmed_removal_cleans_up_when_the_closing_inspection_fails(store: (TempDir, TokenStore)) {
+    let (runtime, _runtime_dir, token_store, target) = cleanup_fixture(store);
     // No inspection is expected: a confirmed removal short-circuits the check.
     let client = MockLifecycleClient::new();
 
@@ -197,18 +206,7 @@ fn a_pending_inspection_times_out_as_present() {
 /// removal: the store is kept and the caller sees the failure.
 #[rstest]
 fn a_pending_cleanup_inspection_keeps_the_store(store: (TempDir, TokenStore)) {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime should build");
-    let (_runtime_dir, token_store) = store;
-    token_store
-        .write_token("token")
-        .expect("token should be written");
-    let target = DaemonTarget {
-        session_dir: token_store.session_dir().to_owned(),
-        container: String::from("engine-id"),
-    };
+    let (runtime, _runtime_dir, token_store, target) = cleanup_fixture(store);
     let client = pending_inspection_client();
 
     let result = cleanup_if_session_ended(
