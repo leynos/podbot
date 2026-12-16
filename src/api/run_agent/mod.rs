@@ -78,6 +78,7 @@ where
 ///
 /// Grouping them keeps the preparation and launch helpers within the
 /// argument-count limit and makes the cancellation contract explicit.
+#[derive(Clone, Copy)]
 struct Target<'a> {
     /// Engine container identifier the step acts on.
     container_id: &'a str,

@@ -66,6 +66,31 @@ impl CancelToken {
     }
 }
 
+#[cfg(any(feature = "internal", feature = "experimental", test))]
+impl super::EngineConnector {
+    /// Execute a command with a cancellation token that stops an attached
+    /// session when it fires.
+    ///
+    /// Used by the agent lifecycle so a token-refresh failure can end the
+    /// attached exec even when the sandbox cannot be stopped or removed.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`super::EngineConnector::exec`].
+    pub fn exec_with_cancel<C: super::ContainerExecClient + Sync>(
+        runtime: &tokio::runtime::Handle,
+        client: &C,
+        request: &super::ExecRequest,
+        cancel: CancelToken,
+    ) -> Result<super::ExecResult, crate::error::PodbotError> {
+        let options =
+            super::session::ExecSessionOptions::from_composition().with_cancel_token(Some(cancel));
+        super::block_on_runtime(runtime, async {
+            Self::exec_async_with_options(client, request, options).await
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! Unit tests for the cancellation token.
@@ -100,30 +125,5 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), token.cancelled())
             .await
             .expect("an already-cancelled token must not block");
-    }
-}
-
-#[cfg(any(feature = "internal", feature = "experimental", test))]
-impl super::EngineConnector {
-    /// Execute a command with a cancellation token that stops an attached
-    /// session when it fires.
-    ///
-    /// Used by the agent lifecycle so a token-refresh failure can end the
-    /// attached exec even when the sandbox cannot be stopped or removed.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same errors as [`super::EngineConnector::exec`].
-    pub fn exec_with_cancel<C: super::ContainerExecClient + Sync>(
-        runtime: &tokio::runtime::Handle,
-        client: &C,
-        request: &super::ExecRequest,
-        cancel: CancelToken,
-    ) -> Result<super::ExecResult, crate::error::PodbotError> {
-        let options =
-            super::session::ExecSessionOptions::from_composition().with_cancel_token(Some(cancel));
-        super::block_on_runtime(runtime, async {
-            Self::exec_async_with_options(client, request, options).await
-        })
     }
 }
