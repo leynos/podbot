@@ -29,9 +29,10 @@ fn exec_with_cancel_reports_cancellation_before_inspection(runtime: RuntimeFixtu
     let rt = runtime.expect("runtime fixture should initialize");
     let runtime_handle = rt.handle().clone();
     let mut client = MockExecClient::new();
+    // The create future is constructed (recording the call) before the race
+    // fires; start and inspect are never reached.
     setup_create_exec_simple(&mut client, "exec-1");
-    setup_start_exec_detached(&mut client);
-    // Exit inspection must not run once the token is cancelled.
+    client.expect_start_exec().never();
     client.expect_inspect_exec().never();
     let request = make_detached_exec_request("sandbox-123", vec![String::from("true")])
         .expect("detached exec request should build");

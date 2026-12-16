@@ -320,17 +320,28 @@ impl EngineConnector {
         size_provider: &P,
         options: ExecSessionOptions,
     ) -> Result<ExecResult, PodbotError> {
-        let create_result = client
-            .create_exec(request.container_id(), build_create_exec_options(request))
-            .await
-            .map_err(|error| map_create_exec_error(request.container_id(), error))?;
+        let cancel = options.cancel_token();
+        let create_future =
+            client.create_exec(request.container_id(), build_create_exec_options(request));
+        let create_result = exit_inspection::race_cancel(
+            cancel.as_ref(),
+            request.container_id(),
+            "create exec",
+            create_future,
+        )
+        .await?
+        .map_err(|error| map_create_exec_error(request.container_id(), error))?;
 
         let exec_id = create_result.id;
-        let cancel = options.cancel_token();
-        let start_result = client
-            .start_exec(&exec_id, Some(build_start_exec_options(request)))
-            .await
-            .map_err(|error| map_start_exec_error(request.container_id(), error))?;
+        let start_future = client.start_exec(&exec_id, Some(build_start_exec_options(request)));
+        let start_result = exit_inspection::race_cancel(
+            cancel.as_ref(),
+            request.container_id(),
+            "start exec",
+            start_future,
+        )
+        .await?
+        .map_err(|error| map_start_exec_error(request.container_id(), error))?;
 
         match (request.mode(), start_result) {
             (ExecMode::Attached, bollard::exec::StartExecResults::Attached { output, input }) => {

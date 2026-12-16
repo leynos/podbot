@@ -8,6 +8,38 @@ use super::cancel::CancelToken;
 use super::exec_failed;
 use crate::error::PodbotError;
 
+/// Await `future`, returning a cancellation error if `cancel` fires first.
+///
+/// Any await in the exec path that could stall — creating the session,
+/// starting it, or polling for its exit — goes through this so a cancellation
+/// releases it regardless of whether the sandbox can be stopped or removed.
+///
+/// # Errors
+///
+/// Returns `ContainerError::ExecFailed` when `cancel` fires before `future`
+/// completes; otherwise `future`'s own result is returned unchanged.
+pub(super) async fn race_cancel<F, T>(
+    cancel: Option<&CancelToken>,
+    container_id: &str,
+    action: &str,
+    future: F,
+) -> Result<T, PodbotError>
+where
+    F: std::future::Future<Output = T>,
+{
+    let Some(token) = cancel else {
+        return Ok(future.await);
+    };
+    tokio::select! {
+        biased;
+        () = token.cancelled() => Err(exec_failed(
+            container_id,
+            format!("exec session was cancelled during {action}"),
+        )),
+        value = future => Ok(value),
+    }
+}
+
 /// Await exit inspection, returning a cancellation error if `cancel` fires first.
 ///
 /// The output stream can close before the token is cancelled (for example when

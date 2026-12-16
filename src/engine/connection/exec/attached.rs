@@ -353,7 +353,18 @@ async fn run_output_loop_with_resize_async<C: ContainerExecClient, P: TerminalSi
                 }
             }
             () = wait_for_sigwinch(sigwinch), if sigwinch.is_some() => {
-                resize_exec_to_current_terminal_async(client, request.container_id(), exec_id, size_provider).await?;
+                // A stalled resize must not hold the session after the caller
+                // cancels, so race it against the same token.
+                tokio::select! {
+                    biased;
+                    () = &mut cancel_signal => return Ok(()),
+                    result = resize_exec_to_current_terminal_async(
+                        client,
+                        request.container_id(),
+                        exec_id,
+                        size_provider,
+                    ) => result?,
+                }
             }
             () = &mut cancel_signal => {
                 // The caller asked the session to stop; return without waiting
