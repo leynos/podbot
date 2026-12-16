@@ -34,12 +34,14 @@ impl Eq for CancelToken {}
 
 impl CancelToken {
     /// Create a token that has not been cancelled.
+    #[cfg(any(feature = "internal", feature = "experimental", test))]
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Request cancellation, waking every current and future waiter.
+    #[cfg(any(feature = "internal", feature = "experimental", test))]
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         // `notify_waiters` wakes everyone currently registered; the flag above

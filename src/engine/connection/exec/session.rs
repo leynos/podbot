@@ -77,6 +77,7 @@ impl ExecSessionOptions {
 
     /// Attach a cancellation token that stops an attached session when it
     /// fires.
+    #[cfg(any(feature = "internal", feature = "experimental", test))]
     #[must_use]
     pub fn with_cancel_token(mut self, cancel: Option<CancelToken>) -> Self {
         self.cancel = cancel;
