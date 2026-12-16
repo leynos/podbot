@@ -15,6 +15,7 @@ use super::attached_resize::initialize_resize_handling_async;
 use super::cancel::CancelToken;
 use super::helpers::spawn_stdin_forwarding_task;
 use super::host_io::default_host_stdin;
+use super::output_chunk::write_exec_output_chunk;
 #[cfg(unix)]
 use super::terminal::wait_for_sigwinch;
 use super::terminal::{TerminalSizeProvider, resize_exec_to_current_terminal_async};
@@ -247,58 +248,6 @@ pub(super) async fn wait_for_exit_code_async<C: ContainerExecClient>(
             format!("exec session '{exec_id}' completed without an exit code"),
         ));
     }
-}
-
-/// Write and flush one daemon chunk to its corresponding host stream.
-/// For example, EOF yields `Ok(false)` and stderr records stay on host stderr.
-async fn write_exec_output_chunk(
-    container_id: &str,
-    maybe_chunk: Option<Result<LogOutput, BollardError>>,
-    stdout: &mut tokio::io::Stdout,
-    stderr: &mut tokio::io::Stderr,
-) -> Result<bool, PodbotError> {
-    let Some(chunk_result) = maybe_chunk else {
-        return Ok(false);
-    };
-    let chunk = chunk_result
-        .map_err(|error| exec_failed(container_id, format!("exec stream failed: {error}")))?;
-
-    match chunk {
-        LogOutput::StdErr { message } => {
-            stderr.write_all(message.as_ref()).await.map_err(|error| {
-                exec_failed(
-                    container_id,
-                    format!("failed writing stderr output: {error}"),
-                )
-            })?;
-            stderr.flush().await.map_err(|error| {
-                exec_failed(
-                    container_id,
-                    format!("failed flushing stderr output: {error}"),
-                )
-            })?;
-        }
-        LogOutput::StdOut { message }
-        | LogOutput::Console { message }
-        | LogOutput::StdIn { message } => {
-            // Route StdIn records to stdout to preserve attached-session echo
-            // behaviour for interactive terminal use.
-            stdout.write_all(message.as_ref()).await.map_err(|error| {
-                exec_failed(
-                    container_id,
-                    format!("failed writing stdout output: {error}"),
-                )
-            })?;
-            stdout.flush().await.map_err(|error| {
-                exec_failed(
-                    container_id,
-                    format!("failed flushing stdout output: {error}"),
-                )
-            })?;
-        }
-    }
-
-    Ok(true)
 }
 
 /// Copy host input into exec stdin, then flush and shut down the input writer.

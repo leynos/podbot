@@ -15,6 +15,7 @@ pub(crate) mod cancel;
 mod exit_inspection;
 mod helpers;
 mod host_io;
+mod output_chunk;
 mod protocol;
 mod result;
 mod runtime_helpers;
