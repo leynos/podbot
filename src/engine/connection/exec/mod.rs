@@ -20,6 +20,7 @@ mod protocol;
 mod result;
 mod runtime_helpers;
 mod session;
+mod session_start;
 mod terminal;
 use std::future::Future;
 use std::pin::Pin;
@@ -27,17 +28,16 @@ use std::pin::Pin;
 use bollard::exec::{CreateExecOptions, CreateExecResults, ResizeExecOptions, StartExecOptions};
 use bollard::{Docker, errors::Error as BollardError};
 
-use self::attached::{run_attached_session_async, wait_for_exit_code_async};
-use self::helpers::{
-    build_create_exec_options, build_start_exec_options, map_create_exec_error,
-    map_start_exec_error, validate_command, validate_required_field,
-};
-use self::protocol::run_protocol_session_async_with_options;
+use self::attached::wait_for_exit_code_async;
+#[cfg(test)]
+use self::helpers::{build_create_exec_options, build_start_exec_options};
+use self::helpers::{validate_command, validate_required_field};
 pub use self::result::ExecResult;
 #[cfg(any(feature = "internal", feature = "experimental", test))]
 pub(crate) use self::runtime_helpers::block_on_runtime as block_on_runtime_handle;
 use self::runtime_helpers::{block_on_runtime, exec_failed};
-use self::session::{ExecSessionOptions, protocol_session_options};
+use self::session::ExecSessionOptions;
+use self::session_start::{Dispatch, create_and_start_session, dispatch_session_streams};
 use self::terminal::{SystemTerminalSizeProvider, TerminalSizeProvider};
 use super::EngineConnector;
 use crate::error::PodbotError;
@@ -322,68 +322,17 @@ impl EngineConnector {
         options: ExecSessionOptions,
     ) -> Result<ExecResult, PodbotError> {
         let cancel = options.cancel_token();
-        let create_future =
-            client.create_exec(request.container_id(), build_create_exec_options(request));
-        let create_result = exit_inspection::race_cancel(
-            cancel.as_ref(),
-            request.container_id(),
-            "create exec",
-            create_future,
-        )
-        .await?
-        .map_err(|error| map_create_exec_error(request.container_id(), error))?;
-
-        let exec_id = create_result.id;
-        let start_future = client.start_exec(&exec_id, Some(build_start_exec_options(request)));
-        let start_result = exit_inspection::race_cancel(
-            cancel.as_ref(),
-            request.container_id(),
-            "start exec",
-            start_future,
-        )
-        .await?
-        .map_err(|error| map_start_exec_error(request.container_id(), error))?;
-
-        match (request.mode(), start_result) {
-            (ExecMode::Attached, bollard::exec::StartExecResults::Attached { output, input }) => {
-                run_attached_session_async(
-                    client,
-                    request,
-                    &exec_id,
-                    output,
-                    input,
-                    size_provider,
-                    options.host_stdin_disabled(),
-                    cancel.clone(),
-                )
-                .await?;
-            }
-            (ExecMode::Protocol, bollard::exec::StartExecResults::Attached { output, input }) => {
-                run_protocol_session_async_with_options(
-                    request,
-                    output,
-                    input,
-                    protocol_session_options(&options),
-                )
-                .await?;
-            }
-            (
-                ExecMode::Attached | ExecMode::Protocol,
-                bollard::exec::StartExecResults::Detached,
-            ) => {
-                return Err(exec_failed(
-                    request.container_id(),
-                    "daemon returned detached start result for requested exec mode",
-                ));
-            }
-            (ExecMode::Detached, bollard::exec::StartExecResults::Attached { .. }) => {
-                return Err(exec_failed(
-                    request.container_id(),
-                    "daemon returned attached start result for detached mode",
-                ));
-            }
-            (ExecMode::Detached, bollard::exec::StartExecResults::Detached) => {}
-        }
+        let (exec_id, start_result) =
+            create_and_start_session(client, request, cancel.as_ref()).await?;
+        let dispatch = Dispatch {
+            client,
+            request,
+            exec_id: &exec_id,
+            size_provider,
+            options: &options,
+            cancel: cancel.as_ref(),
+        };
+        dispatch_session_streams(dispatch, start_result).await?;
 
         let exit_code = exit_inspection::inspect_exit_code_until_cancelled(
             cancel.as_ref(),
