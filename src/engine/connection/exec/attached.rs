@@ -11,7 +11,7 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
-use super::attached_resize::initialize_resize_handling_async;
+use super::attached_resize::{ResizeTarget, initialize_resize_handling_async};
 use super::cancel::CancelToken;
 use super::helpers::spawn_stdin_forwarding_task;
 use super::host_io::default_host_stdin;
@@ -189,15 +189,15 @@ async fn run_output_session_with_resize_init_async<
     stdout: &mut tokio::io::Stdout,
     stderr: &mut tokio::io::Stderr,
 ) -> Result<(), PodbotError> {
+    let target = ResizeTarget {
+        request: session.request,
+        exec_id: session.exec_id,
+        cancel: session.cancel.as_ref(),
+    };
+
     #[cfg(unix)]
     {
-        let mut sigwinch = initialize_resize_handling_async(
-            client,
-            session.request,
-            session.exec_id,
-            size_provider,
-        )
-        .await?;
+        let mut sigwinch = initialize_resize_handling_async(client, target, size_provider).await?;
         return run_output_loop_with_resize_async(
             client,
             session,
@@ -212,8 +212,7 @@ async fn run_output_session_with_resize_init_async<
 
     #[cfg(not(unix))]
     {
-        initialize_resize_handling_async(client, session.request, session.exec_id, size_provider)
-            .await?;
+        initialize_resize_handling_async(client, target, size_provider).await?;
         run_output_loop_async(session, output, stdout, stderr).await
     }
 }

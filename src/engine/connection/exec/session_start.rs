@@ -9,7 +9,10 @@
 use super::attached::run_attached_session_async;
 use super::cancel::CancelToken;
 use super::exit_inspection::race_cancel;
-use super::helpers::{build_create_exec_options, build_start_exec_options, map_create_exec_error, map_start_exec_error};
+use super::helpers::{
+    build_create_exec_options, build_start_exec_options, map_create_exec_error,
+    map_start_exec_error,
+};
 use super::protocol::run_protocol_session_async_with_options;
 use super::runtime_helpers::exec_failed;
 use super::session::{ExecSessionOptions, protocol_session_options};
