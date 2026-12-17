@@ -409,6 +409,12 @@ src/engine/connection/exec/
 |                        #   sink; owns bounded WriteCmd mpsc plumbing,
 |                        #   synthesized denial responses, and tracing
 |                        #   diagnostics for denials and fallback events
++-- acp_test_support.rs  # Test-only ACP session harness, recording writer,
+|                        #   frame builders, and async policy-session helper
++-- acp_adversarial_support.rs
+|                        # Test-only scripted stdin reader, probe writer,
+|                        #   poll_once, and eventual-drop helpers for
+|                        #   cancellation and shutdown-race tests
 +-- attached.rs          # Attached-mode session, terminal resize,
 |                        #   SIGWINCH handling, stdin echo forwarding
 +-- terminal.rs          # Terminal size detection (stty), resize helpers,
@@ -461,8 +467,12 @@ src/engine/connection/exec/
     |                                 #   initialize, malformed pass-through,
     |                                 #   unblocked pass-through)
     +-- protocol_acp_forwarding_tests.rs  # Forwarding path tests: rewrite
-                                          #   enabled/disabled flag, oversized
-                                          #   frame timeout safety
+    |                                     #   enabled/disabled flag, oversized
+    |                                     #   frame timeout safety
+    +-- protocol_acp_cancellation_tests.rs  # Cancellation and IO-failure tests
+    |                                       #   for first-frame buffering
+    +-- protocol_acp_cancellation_task_tests.rs  # Task abort, coordinator
+                                                  #   race, and isolation tests
 ```
 
 ### 3.1. Execution modes
@@ -969,6 +979,11 @@ Reusable integration-test support has explicit ownership boundaries:
   tests compose `run_policy_session` with their policy and input/output frames,
   then assert on the returned captured streams. Keep policy-session setup in
   this harness and keep scenario-specific assertions in the calling test module.
+- `src/engine/connection/exec/acp_adversarial_support.rs` owns the scripted
+  stdin reader, probe writer, single-poll helper, and bounded eventual-drop
+  wait used by ACP cancellation, IO-failure, and shutdown-race tests. These
+  doubles are for deterministic suspension and resource observation only; use
+  the session harness for wiring production coordinator paths.
 
 These helpers are test seams, not additional production APIs. New shared
 helpers should be added to the narrowest owning support module and composed by
