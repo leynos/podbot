@@ -30,17 +30,31 @@ fn acp_masking_state() -> AcpMaskingState {
     AcpMaskingState::default()
 }
 
+/// Configures a blocked initialize and follow-up input, expecting either the
+/// masked bytes or the unchanged input depending on the session options.
+fn set_blocked_initialize_state(
+    acp_masking_state: &AcpMaskingState,
+    keep_expected_unchanged: bool,
+) -> StepResult<()> {
+    let (host_stdin_bytes, masked) = masked_initialize_with_follow_up()
+        .map_err(|err| format!("initialize frames should serialize: {err}"))?;
+    let expected = if keep_expected_unchanged {
+        host_stdin_bytes.clone()
+    } else {
+        masked
+    };
+    acp_masking_state.host_stdin.set(host_stdin_bytes);
+    acp_masking_state.expected_container_stdin.set(expected);
+    Ok(())
+}
+
 #[given(
     "ACP stdin contains an initialize request with blocked capabilities and a follow-up request"
 )]
 fn acp_stdin_contains_blocked_initialize_and_follow_up(
     acp_masking_state: &AcpMaskingState,
 ) -> StepResult<()> {
-    let (host_stdin_bytes, expected) = masked_initialize_with_follow_up()
-        .map_err(|err| format!("initialize frames should serialize: {err}"))?;
-    acp_masking_state.host_stdin.set(host_stdin_bytes);
-    acp_masking_state.expected_container_stdin.set(expected);
-    Ok(())
+    set_blocked_initialize_state(acp_masking_state, false)
 }
 
 #[given(
@@ -49,13 +63,7 @@ fn acp_stdin_contains_blocked_initialize_and_follow_up(
 fn acp_stdin_contains_blocked_initialize_expected_unchanged(
     acp_masking_state: &AcpMaskingState,
 ) -> StepResult<()> {
-    let (host_stdin_bytes, _) = masked_initialize_with_follow_up()
-        .map_err(|err| format!("initialize frames should serialize: {err}"))?;
-    acp_masking_state
-        .expected_container_stdin
-        .set(host_stdin_bytes.clone());
-    acp_masking_state.host_stdin.set(host_stdin_bytes);
-    Ok(())
+    set_blocked_initialize_state(acp_masking_state, true)
 }
 
 #[given("ACP stdin contains malformed initialize bytes")]
