@@ -153,12 +153,30 @@ pub(super) fn run_policy_session(
     run_session_with_options(container_id, options, host_stdin_bytes, output_frame)
 }
 
-/// Drives one protocol session from `ExecSessionOptions`, feeding
-/// `host_stdin_bytes` from the host and an optional daemon `output_frame`.
+/// Drives one protocol session from `ExecSessionOptions`.
 ///
 /// Converts the options through the production
 /// [`protocol_session_options`] seam so tests exercise the same option wiring
-/// as live sessions. An empty `output_frame` supplies no daemon output.
+/// as live sessions.
+///
+/// # Parameters
+///
+/// - `container_id`: identifier reported by the protocol proxy's error and log
+///   context.
+/// - `options`: exec-session options converted into protocol-session options.
+/// - `host_stdin_bytes`: bytes fed through a closed duplex host stdin; an
+///   empty slice simulates EOF immediately.
+/// - `output_frame`: daemon stdout frame chunk; an empty slice supplies no
+///   daemon output.
+///
+/// # Returns
+///
+/// The host-stdout and container-stdin bytes written during the session.
+///
+/// # Errors
+///
+/// Propagates runtime construction, request validation, host-stdin setup, and
+/// protocol-session failures as `io::Error`.
 pub(super) fn run_session_with_options(
     container_id: &str,
     options: ExecSessionOptions,

@@ -463,7 +463,8 @@ src/engine/connection/exec/
     +-- protocol_acp_bdd_tests.rs     # rstest-bdd BDD scenarios for ACP
     |                                 #   capability masking (masked
     |                                 #   initialize, malformed pass-through,
-    |                                 #   unblocked pass-through)
+    |                                 #   unblocked pass-through, default-
+    |                                 #   options pass-through)
     +-- protocol_acp_forwarding_tests.rs  # Forwarding path tests: rewrite
                                           #   enabled/disabled flag, oversized
                                           #   frame timeout safety
@@ -818,11 +819,20 @@ When adding a new execution mode:
 - `RecordingWriter`: captures bytes written to a stream for assertion.
 - `ProtocolProxyIo::new(stdin, stdout, stderr)`: injects host-IO
   handles so tests can supply in-memory readers and writers.
-- `run_policy_session(container_id, policy, host_stdin_bytes, output_frame)`:
-  shared ACP policy-session harness for protocol tests. It returns
+- `run_session_with_options(container_id, options, host_stdin_bytes, output_frame)`:
+  shared ACP session harness that takes `ExecSessionOptions`, converts them
+  through the production `protocol_session_options` seam, and drives the
+  session through `run_protocol_session_with_io_async`. It returns
   `io::Result<CapturedSessionIo>`, where `CapturedSessionIo` contains the
-  captured host-stdout and container-stdin bytes. Setup and session failures
-  are propagated as `io::Error` values.
+  captured host-stdout and container-stdin bytes. An empty `output_frame`
+  supplies no daemon output. Setup and session failures are propagated as
+  `io::Error` values.
+- `run_policy_session(container_id, policy, host_stdin_bytes, output_frame)`:
+  shared ACP policy-session harness for protocol tests. It delegates to
+  `run_session_with_options` with `CapabilityPolicy`-only `ExecSessionOptions`.
+  It returns `io::Result<CapturedSessionIo>`, where `CapturedSessionIo`
+  contains the captured host-stdout and container-stdin bytes. Setup and
+  session failures are propagated as `io::Error` values.
 - `run_session`: runs one protocol session with the runtime, stdin bytes,
   output stream, container input, and stdout and stderr writers. It returns
   `io::Result<SessionOutcome>`. The outer `io::Error` reports harness setup or
@@ -1066,7 +1076,9 @@ Reusable integration-test support has explicit ownership boundaries:
 - `src/engine/connection/exec/acp_test_support.rs` owns the test-only ACP
   session harness and its recording writer and frame builders. ACP protocol
   tests compose `run_policy_session` with their policy and input/output frames,
-  then assert on the returned captured streams. Keep policy-session setup in
+  then assert on the returned captured streams. BDD scenarios and other tests
+  that need full `ExecSessionOptions` compose `run_session_with_options`
+  instead; `run_policy_session` delegates to it. Keep policy-session setup in
   this harness and keep scenario-specific assertions in the calling test module.
 - `src/engine/connection/exec/acp_adversarial_support.rs` owns the scripted
   stdin reader, observed reader wrapper, probe writer, single-poll helper, and
