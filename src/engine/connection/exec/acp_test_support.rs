@@ -20,12 +20,10 @@ use tracing::instrument::WithSubscriber;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::format::FmtSpan;
 
-use crate::github::test_support::RecordingMetrics;
-
 use super::protocol::{
     ProtocolProxyIo, ProtocolSessionOptions, run_protocol_session_with_io_async,
 };
-use super::session::CapabilityPolicy;
+use super::session::{CapabilityPolicy, ExecSessionOptions, protocol_session_options};
 use super::{ExecMode, ExecRequest};
 use crate::error::PodbotError;
 
@@ -151,6 +149,22 @@ pub(super) fn run_policy_session(
     host_stdin_bytes: &[u8],
     output_frame: &[u8],
 ) -> io::Result<CapturedSessionIo> {
+    let options = ExecSessionOptions::new().with_capability_policy(policy);
+    run_session_with_options(container_id, options, host_stdin_bytes, output_frame)
+}
+
+/// Drives one protocol session from `ExecSessionOptions`, feeding
+/// `host_stdin_bytes` from the host and an optional daemon `output_frame`.
+///
+/// Converts the options through the production
+/// [`protocol_session_options`] seam so tests exercise the same option wiring
+/// as live sessions. An empty `output_frame` supplies no daemon output.
+pub(super) fn run_session_with_options(
+    container_id: &str,
+    options: ExecSessionOptions,
+    host_stdin_bytes: &[u8],
+    output_frame: &[u8],
+) -> io::Result<CapturedSessionIo> {
     let runtime = tokio::runtime::Runtime::new()?;
     let request = ExecRequest::new(
         container_id,
@@ -166,11 +180,16 @@ pub(super) fn run_policy_session(
     let container_input = RecordingWriter::new();
     let container_stdin_recorder = container_input.clone();
 
-    let output = stream::iter([Ok(LogOutput::StdOut {
-        message: output_frame.to_vec().into(),
-    })]);
+    let output_chunks = if output_frame.is_empty() {
+        Vec::new()
+    } else {
+        vec![Ok(LogOutput::StdOut {
+            message: output_frame.to_vec().into(),
+        })]
+    };
+    let output = stream::iter(output_chunks);
     let stdio = ProtocolProxyIo::new(host_stdin, host_stdout, host_stderr)
-        .with_options(ProtocolSessionOptions::new().with_capability_policy(policy));
+        .with_options(protocol_session_options(options));
 
     runtime
         .block_on(run_protocol_session_with_io_async(
