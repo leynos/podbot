@@ -18,7 +18,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
 
 /// One ordered step produced by [`ScriptedReader`].
-pub(super) enum ScriptedStep {
+pub(in crate::engine::connection::exec) enum ScriptedStep {
     /// Yield these bytes before advancing to the next step.
     Data(Vec<u8>),
     /// Fail once with an `io::Error` of the given kind and marker message.
@@ -26,19 +26,19 @@ pub(super) enum ScriptedStep {
 }
 
 /// Observer for a [`ScriptedReader`]'s stall checkpoint and drop state.
-pub(super) struct ScriptedReaderHandle {
+pub(in crate::engine::connection::exec) struct ScriptedReaderHandle {
     checkpoint: Arc<Notify>,
     dropped: Arc<AtomicBool>,
 }
 
 impl ScriptedReaderHandle {
     /// Return the checkpoint notified when the script is exhausted and pending.
-    pub(super) fn checkpoint(&self) -> &Notify {
+    pub(in crate::engine::connection::exec) fn checkpoint(&self) -> &Notify {
         &self.checkpoint
     }
 
     /// Return `true` once the scripted reader has been dropped.
-    pub(super) fn dropped(&self) -> bool {
+    pub(in crate::engine::connection::exec) fn dropped(&self) -> bool {
         self.dropped.load(Ordering::SeqCst)
     }
 }
@@ -48,7 +48,7 @@ impl ScriptedReaderHandle {
 /// When the script is exhausted, the reader signals its checkpoint and keeps
 /// returning [`Poll::Pending`], so tests can deterministically cancel or abort
 /// a forwarding task at the first buffering stall.
-pub(super) struct ScriptedReader {
+pub(in crate::engine::connection::exec) struct ScriptedReader {
     steps: VecDeque<ScriptedStep>,
     checkpoint: Arc<Notify>,
     dropped: Arc<AtomicBool>,
@@ -56,7 +56,9 @@ pub(super) struct ScriptedReader {
 
 impl ScriptedReader {
     /// Build a reader and its observable handle from ordered script steps.
-    pub(super) fn new(steps: Vec<ScriptedStep>) -> (Self, ScriptedReaderHandle) {
+    pub(in crate::engine::connection::exec) fn new(
+        steps: Vec<ScriptedStep>,
+    ) -> (Self, ScriptedReaderHandle) {
         let checkpoint = Arc::new(Notify::new());
         let dropped = Arc::new(AtomicBool::new(false));
         let handle = ScriptedReaderHandle {
@@ -135,7 +137,7 @@ impl Drop for ScriptedReader {
 
 /// Whether an [`AdversarialWriter`] accepts writes or suspends them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum WriterMode {
+pub(in crate::engine::connection::exec) enum WriterMode {
     /// Record written bytes and complete every write and flush.
     Accepting,
     /// Record write polls and remain pending without accepting bytes.
@@ -154,13 +156,13 @@ struct AdversarialWriterState {
 
 /// Observable state for an [`AdversarialWriter`].
 #[derive(Clone)]
-pub(super) struct WriterProbe {
+pub(in crate::engine::connection::exec) struct WriterProbe {
     state: Arc<Mutex<AdversarialWriterState>>,
 }
 
 impl WriterProbe {
     /// Return a copy of the bytes accepted so far.
-    pub(super) fn bytes(&self) -> Vec<u8> {
+    pub(in crate::engine::connection::exec) fn bytes(&self) -> Vec<u8> {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -169,7 +171,7 @@ impl WriterProbe {
     }
 
     /// Return the number of `poll_write` calls observed.
-    pub(super) fn poll_write_count(&self) -> usize {
+    pub(in crate::engine::connection::exec) fn poll_write_count(&self) -> usize {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -177,7 +179,7 @@ impl WriterProbe {
     }
 
     /// Return `true` when `poll_shutdown` has been observed.
-    pub(super) fn shutdown_observed(&self) -> bool {
+    pub(in crate::engine::connection::exec) fn shutdown_observed(&self) -> bool {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -185,7 +187,7 @@ impl WriterProbe {
     }
 
     /// Return `true` once the writer has been dropped.
-    pub(super) fn dropped(&self) -> bool {
+    pub(in crate::engine::connection::exec) fn dropped(&self) -> bool {
         self.state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -195,7 +197,7 @@ impl WriterProbe {
     /// Close the writer so writes and flushes fail with `BrokenPipe`.
     ///
     /// Any task suspended in a pending write is woken so it observes closure.
-    pub(super) fn close(&self) {
+    pub(in crate::engine::connection::exec) fn close(&self) {
         let pending_waker = {
             let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             state.closed = true;
@@ -209,13 +211,15 @@ impl WriterProbe {
 
 /// Non-cloneable writer double that records bytes, polls, close, shutdown, and
 /// drop through a [`WriterProbe`].
-pub(super) struct AdversarialWriter {
+pub(in crate::engine::connection::exec) struct AdversarialWriter {
     state: Arc<Mutex<AdversarialWriterState>>,
 }
 
 impl AdversarialWriter {
     /// Build a boxed pinned writer and its probe in the requested mode.
-    pub(super) fn boxed(mode: WriterMode) -> (Pin<Box<dyn AsyncWrite + Send>>, WriterProbe) {
+    pub(in crate::engine::connection::exec) fn boxed(
+        mode: WriterMode,
+    ) -> (Pin<Box<dyn AsyncWrite + Send>>, WriterProbe) {
         let state = Arc::new(Mutex::new(AdversarialWriterState {
             mode,
             bytes: Vec::new(),
@@ -295,7 +299,9 @@ impl Drop for AdversarialWriter {
 ///
 /// Returns [`Poll::Pending`] when the future suspends at an `.await` point
 /// without waiting for that point to become ready.
-pub(super) async fn poll_once<F>(mut future: Pin<&mut F>) -> Poll<F::Output>
+pub(in crate::engine::connection::exec) async fn poll_once<F>(
+    mut future: Pin<&mut F>,
+) -> Poll<F::Output>
 where
     F: Future + ?Sized,
 {
@@ -303,7 +309,7 @@ where
 }
 
 /// Wait a bounded real-time interval for a writer probe to observe its drop.
-pub(super) async fn wait_for_writer_drop(probe: &WriterProbe) -> bool {
+pub(in crate::engine::connection::exec) async fn wait_for_writer_drop(probe: &WriterProbe) -> bool {
     tokio::time::timeout(Duration::from_secs(5), async {
         while !probe.dropped() {
             tokio::task::yield_now().await;

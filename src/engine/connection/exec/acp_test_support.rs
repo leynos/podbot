@@ -225,7 +225,10 @@ where
     })
 }
 
-pub(super) use crate::engine::connection::exec::acp_adversarial_support::{
+#[path = "acp_adversarial_support.rs"]
+mod adversarial_support;
+
+pub(super) use self::adversarial_support::{
     AdversarialWriter, ScriptedReader, ScriptedStep, WriterMode, WriterProbe, poll_once,
     wait_for_writer_drop,
 };
