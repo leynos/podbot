@@ -114,11 +114,15 @@ fn stop_after_daemon_failure<L: ContainerLifecycleClient + Sync>(
     lifecycle: &L,
     container_id: &str,
 ) {
-    let stop = bounded_recovery(EngineConnector::stop_container_async(
-        lifecycle,
+    let stop = bounded_recovery(
         container_id,
-        super::lifecycle::TEARDOWN_GRACE_SECONDS,
-    ));
+        recovery_stop_timed_out,
+        EngineConnector::stop_container_async(
+            lifecycle,
+            container_id,
+            super::lifecycle::TEARDOWN_GRACE_SECONDS,
+        ),
+    );
     let Err(stop_error) = stop else {
         return;
     };
@@ -127,7 +131,11 @@ fn stop_after_daemon_failure<L: ContainerLifecycleClient + Sync>(
         container_id,
         "failed to stop the sandbox after token refresh failure; forcing removal"
     );
-    if let Err(remove_error) = bounded_recovery(bounded_removal(lifecycle, container_id)) {
+    if let Err(remove_error) = bounded_recovery(
+        container_id,
+        recovery_remove_timed_out,
+        bounded_removal(lifecycle, container_id),
+    ) {
         tracing::warn!(
             %remove_error,
             container_id,
@@ -149,7 +157,11 @@ async fn bounded_removal<L: ContainerLifecycleClient>(
 /// The daemon thread has no runtime of its own once the refresh loop has
 /// returned, so a small current-thread runtime drives the call. A timeout is a
 /// typed failure; the caller logs it and keeps unwinding.
-pub(super) fn bounded_recovery<F, T>(future: F) -> PodbotResult<T>
+pub(super) fn bounded_recovery<F, T>(
+    container_id: &str,
+    on_timeout: fn(String, String) -> PodbotError,
+    future: F,
+) -> PodbotResult<T>
 where
     F: std::future::Future<Output = PodbotResult<T>>,
 {
@@ -168,12 +180,30 @@ where
             // The bound is a fixed constant, not a configuration value, so a
             // timeout is an engine failure the caller can match on rather than
             // a complaint about the configuration.
-            Err(ContainerError::StopFailed {
-                container_id: String::from("recovery"),
-                message: format!("the engine did not answer within {RECOVERY_TIMEOUT:?}"),
-            }
-            .into())
+            Err(on_timeout(
+                String::from(container_id),
+                format!("the engine did not answer within {RECOVERY_TIMEOUT:?}"),
+            ))
         })
+}
+
+/// Build the typed failure for a recovery stop that outran its bound.
+pub(super) const fn recovery_stop_timed_out(container_id: String, message: String) -> PodbotError {
+    PodbotError::Container(ContainerError::StopFailed {
+        container_id,
+        message,
+    })
+}
+
+/// Build the typed failure for a recovery removal that outran its bound.
+pub(super) const fn recovery_remove_timed_out(
+    container_id: String,
+    message: String,
+) -> PodbotError {
+    PodbotError::Container(ContainerError::RemoveFailed {
+        container_id,
+        message,
+    })
 }
 
 /// Report the daemon's failure ahead of any work error it caused.

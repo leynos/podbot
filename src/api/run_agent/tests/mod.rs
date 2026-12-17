@@ -11,7 +11,10 @@ use support::*;
 
 use rstest::rstest;
 
-use super::daemon::{DaemonGuard, bounded_recovery, react_to_daemon_result, report_daemon_outcome};
+use super::daemon::{
+    DaemonGuard, bounded_recovery, react_to_daemon_result, recovery_remove_timed_out,
+    report_daemon_outcome,
+};
 use super::lifecycle::TEARDOWN_GRACE_SECONDS;
 use super::*;
 use crate::error::ContainerError;
@@ -211,7 +214,8 @@ fn dropping_the_guard_signals_shutdown() {
 /// A recovery call that completes returns its value.
 #[rstest]
 fn bounded_recovery_returns_the_future_value() {
-    let value = bounded_recovery(async { Ok(5_u8) }).expect("the future should resolve");
+    let value = bounded_recovery("ctr", recovery_remove_timed_out, async { Ok(5_u8) })
+        .expect("the future should resolve");
 
     assert_eq!(value, 5);
 }
@@ -219,7 +223,7 @@ fn bounded_recovery_returns_the_future_value() {
 /// A recovery call that fails returns the future's error unchanged.
 #[rstest]
 fn bounded_recovery_propagates_the_future_error() {
-    let result: PodbotResult<()> = bounded_recovery(async {
+    let result: PodbotResult<()> = bounded_recovery("ctr", recovery_remove_timed_out, async {
         Err(PodbotError::Container(ContainerError::RemoveFailed {
             container_id: String::from("ctr"),
             message: String::from("engine down"),
@@ -239,10 +243,15 @@ fn bounded_recovery_propagates_the_future_error() {
 /// blocking the daemon thread forever.
 #[rstest]
 fn bounded_recovery_times_out_a_pending_future() {
-    let result: PodbotResult<()> = bounded_recovery(std::future::pending());
+    let result: PodbotResult<()> =
+        bounded_recovery("ctr", recovery_remove_timed_out, std::future::pending());
 
     assert!(
-        result.is_err(),
-        "a pending recovery call must time out rather than hang"
+        matches!(
+            result,
+            Err(PodbotError::Container(ContainerError::RemoveFailed { ref container_id, .. }))
+                if container_id == "ctr"
+        ),
+        "a pending recovery call must time out as a removal failure for the real container, got {result:?}"
     );
 }

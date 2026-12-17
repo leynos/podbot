@@ -10,6 +10,7 @@ use tempfile::TempDir;
 use super::super::presence::{Presence, inspect_within_bound};
 use super::super::{CleanupScope, DaemonTarget, TokenStore, cleanup_if_session_ended};
 use super::{MockLifecycleClient, inspect_response, server_error, store};
+use crate::error::{ContainerError, PodbotError};
 
 /// Outcome of the next container inspection.
 #[derive(Clone, Copy, Debug)]
@@ -220,8 +221,14 @@ fn a_pending_cleanup_inspection_keeps_the_store(store: (TempDir, TokenStore)) {
     );
 
     assert!(
-        result.is_err(),
-        "an unconfirmed removal must surface rather than report success"
+        matches!(
+            result,
+            Err(PodbotError::Container(ContainerError::InspectFailed {
+                ref container_id,
+                ..
+            })) if container_id == "engine-id"
+        ),
+        "a timed-out inspection must surface as InspectFailed for the real container, got {result:?}"
     );
     assert!(
         token_store.token_path().exists(),
