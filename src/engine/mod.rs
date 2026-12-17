@@ -27,8 +27,8 @@ pub use connection::{
     RepositoryCloneRequest, RepositoryCloneResult, ResizeExecFuture, SESSION_LABEL_KEY,
     SelinuxLabelMode, SocketResolver, StartContainerFuture, StartExecFuture, StopContainerFuture,
     StopOutcome, SystemCommandRunner, UploadToContainerFuture, clone_repository_into_workspace,
-    configure_git_identity, is_managed, label_value, managed_label, managed_label_filter,
-    ownership_labels, read_host_git_identity,
+    clone_repository_into_workspace_with_cancel, configure_git_identity, is_managed, label_value,
+    managed_label, managed_label_filter, ownership_labels, read_host_git_identity,
 };
 #[cfg(all(feature = "experimental", not(any(feature = "internal", test))))]
 pub(crate) use connection::{

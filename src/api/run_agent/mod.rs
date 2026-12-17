@@ -27,7 +27,7 @@ use crate::config::{AppConfig, WorkspaceSource};
 use crate::engine::{
     ContainerCreator, ContainerExecClient, ContainerLifecycleClient, ContainerUploader,
     CredentialUploadRequest, EngineConnector, ExecMode, HostCommandRunner, RepositoryCloneRequest,
-    block_on_runtime_handle, clone_repository_into_workspace,
+    block_on_runtime_handle, clone_repository_into_workspace_with_cancel,
 };
 use crate::error::{ConfigError, PodbotError, Result as PodbotResult};
 use crate::github::{
@@ -200,7 +200,7 @@ where
     ) -> PodbotResult<CommandOutcome> {
         self.upload_credentials(config, target.container_id)?;
         self.configure_git(target.container_id)?;
-        self.clone_workspace(config, plan, target.container_id)?;
+        self.clone_workspace(config, plan, target)?;
         self.exec_agent(config, plan, target)
     }
 
@@ -236,19 +236,24 @@ where
         &self,
         config: &AppConfig,
         plan: &RunPlan,
-        container_id: &str,
+        target: Target<'_>,
     ) -> PodbotResult<()> {
         if config.workspace.source != WorkspaceSource::GithubClone {
             return Ok(());
         }
         let request = RepositoryCloneRequest {
-            container_id,
+            container_id: target.container_id,
             repository: &plan.repository,
             branch: &plan.branch,
             workspace_base_dir: &plan.workspace_path,
             askpass_path: &plan.askpass_path,
         };
-        clone_repository_into_workspace(self.runtime, self.exec, &request)?;
+        clone_repository_into_workspace_with_cancel(
+            self.runtime,
+            self.exec,
+            &request,
+            target.cancel,
+        )?;
         Ok(())
     }
 

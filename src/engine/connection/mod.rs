@@ -71,6 +71,7 @@ pub use lifecycle::{
 #[cfg(any(feature = "internal", feature = "experimental", test))]
 pub use repository_clone::{
     RepositoryCloneRequest, RepositoryCloneResult, clone_repository_into_workspace,
+    clone_repository_into_workspace_with_cancel,
 };
 #[cfg(any(feature = "internal", feature = "experimental", test))]
 pub use upload_credentials::{
