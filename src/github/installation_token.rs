@@ -155,7 +155,9 @@ impl fmt::Debug for InstallationAccessToken {
 ///
 /// Returns [`GitHubError::TokenAcquisitionFailed`] when the expiry buffer
 /// cannot be represented by Chrono, Octocrab cannot acquire a token, or token
-/// timing metadata cannot be computed.
+/// timing metadata cannot be computed. Returns [`GitHubError::TokenExpired`]
+/// when the acquired token's expiry is at or within the configured buffer of
+/// the post-request clock sample.
 ///
 /// # Examples
 ///
@@ -201,8 +203,47 @@ pub(super) async fn acquire_with_octocrab_installation(
     };
     let token = secret.expose_secret().to_owned();
     let access_token = InstallationAccessToken::new(token, acquired_at, expiry_buffer)?;
+    // Sample `now` after the awaited request: a slow response can consume
+    // enough of the token lifetime to leave it inside the refresh buffer.
+    let now = SystemTime::now();
+    ensure_expiry_outside_buffer(now, access_token.expires_at(), expiry_buffer)?;
     access_token.log_timing(installation_id, expiry_buffer);
     Ok(access_token)
+}
+
+/// Ensures a token's expiry lies strictly beyond `now + expiry_buffer`.
+///
+/// The rule is strict: an expiry equal to `now + expiry_buffer` is rejected
+/// with [`GitHubError::TokenExpired`], as is any expiry before `now` or after
+/// it by less than the buffer. Comparing the remaining lifetime against the
+/// buffer avoids adding the buffer to `now`, so arbitrarily large buffers
+/// cannot overflow the clock and nanosecond precision is preserved.
+///
+/// # Errors
+///
+/// Returns [`GitHubError::TokenExpired`] whenever
+/// `expires_at <= now + expiry_buffer`.
+///
+/// # Examples
+///
+/// ```ignore
+/// let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+/// let expires_at = now + Duration::from_secs(300);
+/// let result = ensure_expiry_outside_buffer(now, expires_at, Duration::from_secs(300));
+/// assert!(matches!(result, Err(GitHubError::TokenExpired)));
+/// ```
+fn ensure_expiry_outside_buffer(
+    now: SystemTime,
+    expires_at: SystemTime,
+    expiry_buffer: Duration,
+) -> Result<(), GitHubError> {
+    let remaining = expires_at
+        .duration_since(now)
+        .map_err(|_| GitHubError::TokenExpired)?;
+    if remaining <= expiry_buffer {
+        return Err(GitHubError::TokenExpired);
+    }
+    Ok(())
 }
 
 fn record_token_acquisition_metrics(status: &'static str, elapsed: Duration) {

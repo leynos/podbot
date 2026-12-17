@@ -415,7 +415,10 @@ adapter samples the host clock when acquiring the token, computes
 `expires_at = acquired_at + 1 hour`, and computes
 `refresh_after = expires_at - expiry_buffer`. Token metadata is rejected if the
 expiry time precedes acquisition or if the configured buffer would schedule a
-refresh before acquisition.
+refresh before acquisition. Acquisition also rejects a token with
+`GitHubError::TokenExpired` when `expires_at <= now + expiry_buffer`, where
+`now` is sampled after the awaited request; the rule is strict, so an expiry
+exactly equal to `now + expiry_buffer` is rejected.
 
 Token values must not be logged, included in formatted errors, or exposed in
 debug output. Logs may include only the installation ID, acquisition time,

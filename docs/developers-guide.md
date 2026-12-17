@@ -1314,6 +1314,11 @@ borrowing rule as the classifier:
 - `acquire_with_octocrab_installation` passes acquisition errors by reference.
   Callers keep ownership of the original error for timeout handling and
   diagnostics, so no `#[expect(clippy::needless_pass_by_value)]` is needed.
+- `ensure_expiry_outside_buffer(now, expires_at, expiry_buffer)` rejects a
+  token with `GitHubError::TokenExpired` whenever
+  `expires_at <= now + expiry_buffer`. It compares the remaining lifetime
+  against the buffer instead of adding to `now`, avoiding clock overflow, and
+  `acquire_with_octocrab_installation` calls it with a post-request `now`.
 
 Keep this section consistent with the Rustdoc on those helpers.
 

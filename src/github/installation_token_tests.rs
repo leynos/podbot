@@ -9,6 +9,9 @@ use super::*;
 use crate::github::test_support::{CounterEvent, RecordingMetrics};
 use crate::github::{MockGitHubInstallationTokenClient, acquire_installation_token_with_client};
 
+#[path = "installation_token_buffer_tests.rs"]
+mod buffer_tests;
+
 const FIXTURE_TOKEN: &str = "ghs_secret_fixture_token";
 const INSTALLATION_ID: u64 = 42;
 
