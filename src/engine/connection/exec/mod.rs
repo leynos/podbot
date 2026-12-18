@@ -5,6 +5,8 @@
 
 mod acp_frame;
 mod acp_helpers;
+mod acp_mask;
+mod acp_metrics;
 mod acp_policy;
 mod acp_runtime;
 #[cfg(test)]
@@ -39,10 +41,9 @@ use crate::error::PodbotError;
 pub(super) const EXEC_INSPECT_POLL_INTERVAL_MS: u64 = 100;
 
 /// Maximum bytes per `LogOutput` chunk from the daemon for protocol-mode exec
-/// sessions. This bounds the per-chunk memory consumption while reducing
-/// overhead compared to the default 8 KiB for large protocol messages. A 64 KiB
-/// capacity aligns with the stdin read buffer used by the protocol proxy and
-/// matches common protocol message sizes.
+/// sessions. This bounds per-chunk memory while reducing overhead versus the
+/// default 8 KiB for large protocol messages. A 64 KiB capacity aligns with the
+/// stdin read buffer used by the protocol proxy and common protocol messages.
 const PROTOCOL_OUTPUT_CAPACITY: usize = 65_536;
 
 /// Boxed future type returned by [`ContainerExecClient::create_exec`].

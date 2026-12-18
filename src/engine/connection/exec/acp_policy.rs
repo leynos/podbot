@@ -16,7 +16,7 @@
 
 use ortho_config::serde_json::{self, Value};
 
-use super::acp_helpers::split_frame_line_ending;
+use super::acp_mask::split_frame_line_ending;
 
 /// A capability family blocked by Podbot at runtime.
 ///

@@ -58,7 +58,7 @@ fn mask_and_deny_masks_initialize_and_synthesizes_blocked_response() {
         drive_policy_session(CapabilityPolicy::MaskAndDeny).expect("policy session should run");
     let lines = split_lines(&captured.container_stdin);
     let initialize = super::initialize_frame("\n").expect("initialize frame should serialize");
-    let expected_initialize = super::mask_acp_initialize_frame(&initialize);
+    let expected_initialize = super::mask_acp_initialize_frame(&initialize).bytes;
 
     assert!(
         captured.host_stdout.is_empty(),
@@ -89,7 +89,7 @@ fn non_enforcing_policies_stream_blocked_frames_to_host_stdout(
     let initialize = super::initialize_frame("\n").expect("initialize frame should serialize");
     let blocked = blocked_request_frame(7).expect("blocked request should serialize");
     let expected_stdin = if masks_initialize {
-        super::mask_acp_initialize_frame(&initialize)
+        super::mask_acp_initialize_frame(&initialize).bytes
     } else {
         initialize
     };

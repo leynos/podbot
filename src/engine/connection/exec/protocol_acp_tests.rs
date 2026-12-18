@@ -8,11 +8,14 @@ use std::io;
 
 use super::*;
 use crate::engine::connection::exec::acp_helpers::{
-    ACP_FILE_SYSTEM_CAPABILITY, ACP_TERMINAL_CAPABILITY, MAX_FIRST_FRAME_BYTES,
-    forward_initial_acp_frame_async, mask_acp_initialize_frame, split_frame_line_ending,
+    MAX_FIRST_FRAME_BYTES, forward_initial_acp_frame_async,
+};
+use crate::engine::connection::exec::acp_mask::{
+    ACP_FILE_SYSTEM_CAPABILITY, ACP_TERMINAL_CAPABILITY, mask_acp_initialize_frame,
+    split_frame_line_ending,
 };
 use crate::engine::connection::exec::acp_test_support::{
-    RecordingWriter as RecordingInputWriter, build_host_stdin,
+    RecordingWriter as RecordingInputWriter, TEST_CONTAINER_ID, build_host_stdin,
 };
 
 fn initialize_frame_with_capabilities(
@@ -150,6 +153,7 @@ fn run_forwarding_with_rewrite(
         host_stdin,
         Box::pin(container_input),
         rewrite_acp_initialize,
+        String::from(TEST_CONTAINER_ID),
     ))?;
 
     Ok((recorder.snapshot(), recorder.shutdown_observed()))
@@ -205,3 +209,18 @@ mod bdd_tests;
 
 #[path = "protocol_acp_cancellation_tests.rs"]
 mod cancellation_tests;
+
+#[path = "protocol_acp_observability_tests.rs"]
+mod observability_tests;
+
+#[path = "protocol_acp_mask_decision_tests.rs"]
+mod mask_decision_tests;
+
+#[path = "protocol_acp_property_tests.rs"]
+mod property_tests;
+
+#[path = "protocol_acp_session_observability_tests.rs"]
+mod session_observability_tests;
+
+#[path = "protocol_acp_serialization_observability_tests.rs"]
+mod serialization_observability_tests;

@@ -11,13 +11,17 @@ use super::{
     malformed_initialize_bytes, mask_acp_initialize_frame, params, parse_frame_payload,
     session_new_bytes, split_frame_line_ending,
 };
+use crate::engine::connection::exec::acp_helpers::read_and_mask_initial_acp_frame;
+use crate::engine::connection::exec::acp_mask::MaskDecision;
+use crate::engine::connection::exec::acp_metrics::InitialFrameOutcome;
+use crate::engine::connection::exec::acp_test_support::{TEST_CONTAINER_ID, build_host_stdin};
 
 #[rstest]
 #[case("\n")]
 #[case("\r\n")]
 fn mask_acp_initialize_frame_removes_blocked_capabilities(#[case] line_ending: &str) {
     let frame = initialize_frame(line_ending).expect("initialize frame should serialize");
-    let masked = mask_acp_initialize_frame(&frame);
+    let masked = mask_acp_initialize_frame(&frame).bytes;
     let payload = parse_frame_payload(&masked).expect("frame should contain JSON payload");
 
     assert_eq!(
@@ -33,7 +37,7 @@ fn mask_acp_initialize_frame_removes_blocked_capabilities(#[case] line_ending: &
 fn mask_acp_initialize_frame_removes_empty_client_capabilities() {
     let frame =
         initialize_with_only_blocked_capabilities("\n").expect("initialize frame should serialize");
-    let masked = mask_acp_initialize_frame(&frame);
+    let masked = mask_acp_initialize_frame(&frame).bytes;
     let payload = parse_frame_payload(&masked).expect("frame should contain JSON payload");
     let masked_params = params(&payload).expect("initialize params should remain present");
 
@@ -90,7 +94,7 @@ fn mask_acp_initialize_frame_preserves_unrelated_capabilities(
 ) {
     let frame = initialize_frame_with_capabilities(&capabilities, "\n")
         .expect("initialize frame should serialize");
-    let masked = mask_acp_initialize_frame(&frame);
+    let masked = mask_acp_initialize_frame(&frame).bytes;
     let result = parse_frame_payload(&masked).expect("frame should contain JSON payload");
     let caps = client_capabilities(&result).expect("clientCapabilities should remain");
 
@@ -112,7 +116,7 @@ fn mask_acp_initialize_frame_preserves_unrelated_capabilities(
 fn mask_acp_initialize_frame_passes_through_frame_without_line_ending() {
     let frame =
         initialize_with_only_blocked_capabilities("").expect("initialize frame should serialize");
-    let masked = mask_acp_initialize_frame(&frame);
+    let masked = mask_acp_initialize_frame(&frame).bytes;
 
     assert!(
         !masked.ends_with(b"\n"),
@@ -132,14 +136,14 @@ fn mask_acp_initialize_frame_leaves_non_initialize_messages_unchanged() {
     let mut frame = session_new_bytes();
     frame.push(b'\n');
 
-    assert_eq!(mask_acp_initialize_frame(&frame), frame);
+    assert_eq!(mask_acp_initialize_frame(&frame).bytes, frame);
 }
 
 #[test]
 fn mask_acp_initialize_frame_leaves_malformed_input_unchanged() {
     let frame = malformed_initialize_bytes();
 
-    assert_eq!(mask_acp_initialize_frame(&frame), frame);
+    assert_eq!(mask_acp_initialize_frame(&frame).bytes, frame);
 }
 
 #[rstest]
@@ -155,7 +159,7 @@ fn mask_acp_initialize_frame_leaves_malformed_input_unchanged() {
 )]
 #[case::invalid_utf8(b"\xff\n")]
 fn unmaskable_frames_remain_byte_exact(#[case] frame: &[u8]) {
-    let forwarded = mask_acp_initialize_frame(frame);
+    let forwarded = mask_acp_initialize_frame(frame).bytes;
     assert_eq!(
         forwarded, frame,
         "unmaskable bytes must be forwarded verbatim"
@@ -199,7 +203,7 @@ proptest! {
             .map_err(|error| TestCaseError::fail(error.to_string()))?;
         expected_frame.extend_from_slice(line_ending.as_bytes());
 
-        let masked = mask_acp_initialize_frame(&frame);
+        let masked = mask_acp_initialize_frame(&frame).bytes;
         prop_assert_eq!(masked, expected_frame);
     }
 }
@@ -246,11 +250,32 @@ fn assert_no_error_field(lines: &[&str], line_marker: &str) -> Result<(), String
 /// initializes, so concurrent tests cannot race the callsite-interest cache.
 /// The scoped `with_default` helper used previously did race and failed
 /// intermittently in full-suite runs.
+/// Drive the shared reader boundary under the global tracing subscriber so
+/// the reader's diagnostic for `frame` is captured.
+fn read_initial_frame_for_diagnostics(frame: &[u8]) -> MaskDecision {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("current-thread runtime should build");
+    let host_stdin = runtime
+        .block_on(build_host_stdin(frame))
+        .expect("host stdin should accept frame");
+    let mut buffered_stdin = tokio::io::BufReader::new(host_stdin);
+    runtime
+        .block_on(read_and_mask_initial_acp_frame(
+            &mut buffered_stdin,
+            TEST_CONTAINER_ID,
+        ))
+        .expect("reader boundary should inspect frame")
+}
+
 #[test]
 #[tracing_test::traced_test]
 fn malformed_frames_report_deserialization_failure_with_error() {
-    let frame = malformed_initialize_bytes();
-    assert_eq!(mask_acp_initialize_frame(&frame), frame);
+    let mut frame = malformed_initialize_bytes();
+    frame.push(b'\n');
+    let decision = read_initial_frame_for_diagnostics(&frame);
+    assert_eq!(decision.outcome, InitialFrameOutcome::DeserializationFailed);
+    assert_eq!(decision.bytes, frame);
 
     assert!(
         logs_contain("ACP frame JSON deserialization failed; forwarding unchanged"),
@@ -266,7 +291,9 @@ fn malformed_frames_report_deserialization_failure_with_error() {
 fn unmaskable_frames_report_the_guard_without_an_error_field() {
     let mut frame = session_new_bytes();
     frame.push(b'\n');
-    assert_eq!(mask_acp_initialize_frame(&frame), frame);
+    let decision = read_initial_frame_for_diagnostics(&frame);
+    assert_eq!(decision.outcome, InitialFrameOutcome::NotMaskable);
+    assert_eq!(decision.bytes, frame);
 
     assert!(
         logs_contain("ACP frame is not a maskable initialize request; forwarding unchanged"),
@@ -282,7 +309,7 @@ fn unmaskable_frames_report_the_guard_without_an_error_field() {
 fn serialization_failure_reports_error_field() {
     let error = serde_json::to_vec(&std::collections::BTreeMap::from([(vec![1_u8], 1_u8)]))
         .expect_err("non-string map keys cannot be serialized");
-    super::super::super::acp_helpers::log_frame_serialization_failure(&error);
+    super::super::super::acp_helpers::log_frame_serialization_failure(&error, TEST_CONTAINER_ID);
 
     assert!(
         logs_contain("ACP frame JSON serialization failed after masking; forwarding unchanged"),

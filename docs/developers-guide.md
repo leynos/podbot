@@ -392,12 +392,16 @@ src/engine/connection/exec/
 +-- protocol.rs          # Protocol proxy loops, stdin forwarding,
 |                        #   Stdout Purity Contract, STDIN_BUFFER_CAPACITY,
 |                        #   STDIN_SETTLE_TIMEOUT, ProtocolProxyIo
-+-- acp_helpers.rs       # ACP initialize-frame rewriting; forwards the
-|                        #   first newline-delimited frame from host stdin,
-|                        #   masks terminal/* and fs/* clientCapabilities,
-|                        #   and re-serialises the JSON before forwarding
-|                        #   to the container; bounded by
-|                        #   MAX_FIRST_FRAME_BYTES
++-- acp_mask.rs          # Pure ACP initialize-frame masking decisions;
+|                        #   removes blocked terminal/fs clientCapabilities
+|                        #   and returns bytes plus outcome without logging
+|                        #   or metrics
++-- acp_helpers.rs       # Bounded first-frame reader and forwarding entry
+|                        #   points; emits container-scoped DEBUG
+|                        #   diagnostics and the acp_initial_frame span for
+|                        #   frames read from host stdin
++-- acp_metrics.rs       # Bounded per-decision counters for ACP
+|                        #   initial-frame masking outcomes
 +-- acp_policy.rs        # Pure ACP runtime policy; method-family matching,
 |                        #   denylist decisions, and synthesized JSON-RPC
 |                        #   blocked-method error payload construction
@@ -463,6 +467,25 @@ src/engine/connection/exec/
     +-- protocol_acp_forwarding_tests.rs  # Forwarding path tests: rewrite
                                           #   enabled/disabled flag, oversized
                                           #   frame timeout safety
+    +-- protocol_acp_mask_decision_tests.rs  # Pure mask decision outcome and
+    |                                        #   no-observability-side-effect
+    |                                        #   tests
+    +-- protocol_acp_observability_tests.rs  # Scoped tracing and metrics
+    |                                        #   contract tests for initial-
+    |                                        #   frame masking decisions and
+    |                                        #   both async entry-point spans
+    +-- protocol_acp_property_tests.rs       # proptest boundary, outcome,
+    |                                        #   remainder, and chunk-splitting
+    |                                        #   invariants
+    +-- protocol_acp_serialization_observability_tests.rs  # Injected
+    |                                                      #   serializer
+    |                                                      #   failure
+    |                                                      #   coverage at
+    |                                                      #   both forwarding
+    |                                                      #   boundaries
+    +-- protocol_acp_session_observability_tests.rs  # Session-level wiring
+                                                     #   container-id capture
+                                                     #   tests for both routes
 ```
 
 ### 3.1. Execution modes
@@ -836,29 +859,104 @@ Private initial-frame diagnostics remain scoped to `acp_helpers.rs`:
 `log_frame_serialization_failure` record, respectively, the existing DEBUG
 messages “ACP frame JSON deserialization failed; forwarding unchanged”, “ACP
 frame is not a maskable initialize request; forwarding unchanged”, and “ACP
-frame JSON serialization failed after masking; forwarding unchanged”. Only the
-first and third carry `error = %error`. The deserialization and unmaskable
-diagnostics are exercised end to end through `mask_acp_initialize_frame` under
+frame JSON serialization failed after masking; forwarding unchanged”. Every
+initial-frame debug event also carries a `container_id = %container_id`
+structured field threaded from the protocol session through both stdin
+forwarding routes. Only the deserialization and serialization events carry
+`error = %error`; no event logs frame payloads.
+
+The pure masking functions in `acp_mask.rs`, `mask_acp_initialize_frame` and
+`mask_acp_initialize_frame_with_serializer`, return a `MaskDecision` containing
+the bytes to forward, the `InitialFrameOutcome`, and any parsing or
+serialization failure detail. They do not emit logs or metrics, and neither
+takes `container_id`: the logging helpers alone accept the identifier.
+`read_and_mask_initial_acp_frame` is the reader boundary that converts the pure
+decision into diagnostics through those logging helpers and returns the
+decision to its forwarding caller. The deserialization and unmaskable
+diagnostics are exercised through `read_and_mask_initial_acp_frame` under
 `#[tracing_test::traced_test]`, which installs one process-global subscriber
 before any callsite initializes so parallel tests cannot race the
-callsite-interest cache. The serialization-failure branch is not reachable with
-`serde_json::Value`, because a `Value` always serializes; its diagnostic is
-unit-tested by calling the private helper with a constructed
-`serde_json::Error`. On each branch, the masker returns the original bytes
-unchanged, so a serialization failure never forwards partial rewritten bytes.
+callsite-interest cache. The serialization failure path is exercised through
+the narrow serializer seams: the pure masker accepts a serializer through
+`mask_acp_initialize_frame_with_serializer`, and the forwarding boundaries
+expose `forward_initial_acp_frame_with_serializer` and
+`send_masked_initialize_frame_with_serializer` so tests can inject
+`serde_json::Error::io(...)` while still exercising the span, diagnostic, and
+counter. Production passes `serde_json::to_vec`. On each failure branch, the
+decision retains the original bytes unchanged, including whitespace and line
+endings, so a serialization failure never forwards partial rewritten bytes.
 These helpers belong to this initial-frame masker, not general JSON or logging
 interfaces.
+
+##### ACP initialization observability contract
+
+Each inspected first frame produces exactly one decision counter increment. The
+counter is named `podbot.acp.initialize_frames.total` and carries two
+low-cardinality labels: `operation = "acp_initialize"` and `outcome`. The
+recording helper lives in `acp_metrics.rs`, which never installs a recorder and
+never labels metrics with `container_id` or error text. Outcome recording
+happens at each forwarding boundary: `forward_initial_acp_frame_async` and
+`send_masked_initialize_frame` accept an explicit `OutcomeRecorder` callback,
+invoke it once with the decision outcome, and receive
+`acp_metrics::record_initial_frame_outcome` in production. That helper is the
+only place that calls `metrics::counter!`; the shared reader emits diagnostics
+without counting, so the direct-writer route
+(`forward_host_stdin_to_exec_async`) and the channel route
+(`forward_host_stdin_to_channel`) produce identical outcomes.
+
+| Outcome label            | Decision recorded                                             |
+| ------------------------ | ------------------------------------------------------------- |
+| `masked`                 | A maskable initialize frame was rewritten before forwarding   |
+| `deserialization_failed` | Frame JSON parsing failed; original bytes forwarded           |
+| `serialization_failed`   | Rewritten frame serialization failed; original bytes retained |
+| `not_maskable`           | Frame was not a maskable initialize request                   |
+| `oversized`              | `MAX_FIRST_FRAME_BYTES` reached without a newline; fallback   |
+| `eof_before_newline`     | Host stdin reached EOF before the limit, with no newline      |
+
+_Table 4: Bounded ACP initial-frame outcome labels._
+
+The bounded reader stops as soon as `MAX_FIRST_FRAME_BYTES` bytes are buffered
+without a newline and forwards those bytes unchanged without waiting for EOF.
+An exact-limit frame followed by EOF is therefore recorded as `oversized`, not
+`eof_before_newline`; `eof_before_newline` requires observing EOF before the
+limit is reached.
+
+Both async initial-frame entry points, `forward_initial_acp_frame_async` and
+`send_masked_initialize_frame`, carry a DEBUG-level tracing span named
+`acp_initial_frame` built with `#[tracing::instrument]`. The annotation uses
+`skip_all` and declares `fields(container_id = %container_id)`. `skip_all`
+keeps byte buffers and I/O handles out of span fields and avoids adding `Debug`
+bounds; the span is attached on each poll by the instrument macro rather than
+through manual `Span::enter()` guards. `acp_test_support.rs` provides a
+mutex-backed `MakeWriter`, a DEBUG fmt dispatch without ANSI colour or
+timestamps using `FmtSpan::NEW | FmtSpan::CLOSE`, a future wrapper built on
+`WithSubscriber::with_subscriber`, and an every-poll
+`metrics::with_local_recorder` wrapper over the shared `RecordingMetrics`.
+Helper-level observability tests await wrapped futures directly. Session-level
+wiring tests in `protocol_acp_session_observability_tests.rs` drive
+`run_protocol_session_with_io_async` through both `MaskOnly` and `MaskAndDeny`
+with a request container identifier distinct from `TEST_CONTAINER_ID`; because
+stdin forwarding runs in a spawned task, those tests hold the scoped dispatcher
+and local recorder guards across a current-thread runtime's `block_on` rather
+than relying on per-poll guards or process-global state. Property tests in
+`protocol_acp_property_tests.rs` cover frame lengths from zero through
+`MAX_FIRST_FRAME_BYTES + 32`, arbitrary newline positions or absence, and
+arbitrary chunk splits across the full input, including near-limit cuts. They
+assert unchanged non-maskable bytes, preserved unread remainder bytes, the exact
+`oversized` boundary, and one counter event per decision. Injected
+serialization failures are exercised at both forwarding boundaries in
+`protocol_acp_serialization_observability_tests.rs`.
 
 #### 8.2.2. ACP runtime denylist enforcement contract
 
 Step 2.6.2 layers a runtime denylist on top of the initialization-time mask.
-The implementation is split into four sibling modules under
+The implementation is split into five sibling modules under
 `src/engine/connection/exec/`:
 
-- `acp_helpers.rs` (Step 2.6.1) owns first-frame `initialize` masking
-  and the shared `split_frame_line_ending` and
-  `read_and_mask_initial_acp_frame` helpers; it is unchanged by the runtime
-  work apart from the helper extraction.
+- `acp_mask.rs` (Step 2.6.1) owns pure first-frame `initialize` masking
+  decisions and the shared `split_frame_line_ending` helper.
+- `acp_helpers.rs` owns the bounded first-frame reader, its DEBUG diagnostics,
+  and the `read_and_mask_initial_acp_frame` and async forwarding entry points.
 - `acp_policy.rs` is purely synchronous and depends on neither `tokio`
   nor `tracing`. It exports the `MethodFamily`, `MethodDenylist`,
   `FrameDecision`, `evaluate_agent_outbound_frame`, and
@@ -909,10 +1007,11 @@ The policy I/O adapter signature is intentionally narrow:
 
 #### 8.2.3. ACP runtime observability contract
 
-Step 2.6.2 ships stderr and `tracing::warn!` diagnostics for each denied ACP
-method attempt. Metrics and span-based tracing instrumentation are deferred to
-Step 2.6.3 or the production rollout before `MaskAndDeny` is enabled by default
-or selected through a user-facing override. The metric names below capture the
+The initial-frame masking metric and DEBUG span contract lives in §8.2.1. Step
+2.6.2 ships stderr and `tracing::warn!` diagnostics for each denied ACP method
+attempt. Metrics and span-based tracing instrumentation are deferred to Step
+2.6.3 or the production rollout before `MaskAndDeny` is enabled by default or
+selected through a user-facing override. The metric names below capture the
 intended contract for that later work, so the adapter, host command, and
 dashboards converge on one shape when it lands:
 

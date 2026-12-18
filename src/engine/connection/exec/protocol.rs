@@ -254,9 +254,15 @@ where
         options,
     } = stdio;
     let rewrite_acp_initialize = options.capability_policy.rewrites_initialize();
+    let container_id = String::from(request.container_id());
     let stdin_task =
         spawn_stdin_forwarding_task(host_stdin, input, move |stdin_reader, exec_input| {
-            forward_host_stdin_to_exec_async(stdin_reader, exec_input, rewrite_acp_initialize)
+            forward_host_stdin_to_exec_async(
+                stdin_reader,
+                exec_input,
+                rewrite_acp_initialize,
+                container_id,
+            )
         });
     let output_result = run_output_loop_async(
         request.container_id(),
@@ -292,12 +298,19 @@ where
     } = stdio;
     let rewrite_acp_initialize = options.capability_policy.rewrites_initialize();
     let container_id_owned = String::from(request.container_id());
+    let stdin_container_id = container_id_owned.clone();
     let (sink_tx, sink_rx) = tokio::sync::mpsc::channel::<WriteCmd>(SINK_CHANNEL_CAPACITY);
     let sink_task = tokio::spawn(run_container_stdin_sink(input, sink_rx));
 
     let stdin_sender = sink_tx.clone();
     let stdin_task = tokio::spawn(async move {
-        forward_host_stdin_to_channel(host_stdin, stdin_sender, rewrite_acp_initialize).await
+        forward_host_stdin_to_channel(
+            host_stdin,
+            stdin_sender,
+            rewrite_acp_initialize,
+            stdin_container_id,
+        )
+        .await
     });
 
     let assembler = OutboundFrameAssembler::new(MethodDenylist::default_families());

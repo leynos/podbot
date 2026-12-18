@@ -10,11 +10,15 @@ use std::io;
 use std::pin::Pin;
 use std::time::Duration;
 
+#[cfg(test)]
+use ortho_config::serde_json::{self, Value};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::super::acp_helpers;
+use super::super::acp_helpers::{self, ForwardingContext, OutcomeRecorder};
+use super::super::acp_mask::MaskDecision;
+use super::super::acp_metrics::record_initial_frame_outcome;
 use super::super::acp_runtime::WriteCmd;
 use super::super::runtime_helpers::exec_failed;
 use super::{ProtocolSessionOptions, STDIN_BUFFER_CAPACITY};
@@ -32,22 +36,82 @@ const STDIN_SETTLE_TIMEOUT: Duration = Duration::from_millis(50);
 /// applies capability masking, and forwards the resulting bytes to
 /// `sender` as a [`WriteCmd::Forward`].
 ///
+/// `container_id` identifies the target container in masking diagnostics.
 /// Returns `Ok(true)` when the caller should continue pumping host
 /// stdin (either because the masker produced no bytes to forward, or
 /// because the send to the sink succeeded). Returns `Ok(false)` when
 /// the sink channel has closed and the caller should return cleanly.
-async fn send_masked_initialize_frame<R>(
+#[tracing::instrument(
+    name = "acp_initial_frame",
+    level = "debug",
+    skip_all,
+    fields(container_id = %container_id)
+)]
+pub(super) async fn send_masked_initialize_frame<R>(
     buffered_stdin: &mut tokio::io::BufReader<R>,
     sender: &tokio::sync::mpsc::Sender<WriteCmd>,
+    container_id: &str,
+    record_outcome: OutcomeRecorder,
 ) -> io::Result<bool>
 where
     R: AsyncRead + Unpin,
 {
-    let bytes = acp_helpers::read_and_mask_initial_acp_frame(buffered_stdin).await?;
-    if bytes.is_empty() {
+    let context = ForwardingContext::new(container_id, record_outcome);
+    let decision =
+        acp_helpers::read_and_mask_initial_acp_frame(buffered_stdin, context.container_id).await?;
+    record_and_send_decision(sender, context, decision).await
+}
+
+/// Send the first ACP frame through the channel using the supplied serializer.
+///
+/// `serialize` is a narrow seam so tests can exercise serialization-failure
+/// diagnostics and counting at the channel forwarding boundary while
+/// production passes `serde_json::to_vec`.
+#[cfg(test)]
+#[tracing::instrument(
+    name = "acp_initial_frame",
+    level = "debug",
+    skip_all,
+    fields(container_id = %context.container_id)
+)]
+pub(super) async fn send_masked_initialize_frame_with_serializer<R, F>(
+    buffered_stdin: &mut tokio::io::BufReader<R>,
+    sender: &tokio::sync::mpsc::Sender<WriteCmd>,
+    context: ForwardingContext<'_>,
+    serialize: F,
+) -> io::Result<bool>
+where
+    R: AsyncRead + Unpin,
+    F: FnOnce(&Value) -> Result<Vec<u8>, serde_json::Error>,
+{
+    let decision = acp_helpers::read_and_mask_initial_acp_frame_with_serializer(
+        buffered_stdin,
+        context.container_id,
+        serialize,
+    )
+    .await?;
+    record_and_send_decision(sender, context, decision).await
+}
+
+/// Record the single decision outcome and send decided bytes through `sender`.
+async fn record_and_send_decision(
+    sender: &tokio::sync::mpsc::Sender<WriteCmd>,
+    context: ForwardingContext<'_>,
+    decision: MaskDecision,
+) -> io::Result<bool> {
+    (context.record_outcome)(decision.outcome);
+    if decision.bytes.is_empty() {
         return Ok(true);
     }
-    Ok(sender.send(WriteCmd::Forward(bytes)).await.is_ok())
+    Ok(sender.send(WriteCmd::Forward(decision.bytes)).await.is_ok())
+}
+
+/// Wrap host stdin in the bounded reader shared by both forwarding routes.
+fn buffered_host_stdin<HostStdin>(host_stdin: HostStdin) -> tokio::io::BufReader<HostStdin>
+where
+    HostStdin: AsyncRead,
+{
+    tokio::io::BufReader::with_capacity(STDIN_BUFFER_CAPACITY, host_stdin)
 }
 
 /// Pumps the remainder of host stdin into the container-stdin sink as
@@ -86,13 +150,21 @@ pub(super) async fn forward_host_stdin_to_channel<HostStdin>(
     host_stdin: HostStdin,
     sender: tokio::sync::mpsc::Sender<WriteCmd>,
     rewrite_acp_initialize: bool,
+    container_id: String,
 ) -> io::Result<()>
 where
     HostStdin: AsyncRead + Unpin,
 {
-    let mut buffered_stdin = tokio::io::BufReader::with_capacity(STDIN_BUFFER_CAPACITY, host_stdin);
+    let mut buffered_stdin = buffered_host_stdin(host_stdin);
 
-    if rewrite_acp_initialize && !send_masked_initialize_frame(&mut buffered_stdin, &sender).await?
+    if rewrite_acp_initialize
+        && !send_masked_initialize_frame(
+            &mut buffered_stdin,
+            &sender,
+            &container_id,
+            record_initial_frame_outcome,
+        )
+        .await?
     {
         return Ok(());
     }
@@ -162,14 +234,21 @@ pub(super) async fn forward_host_stdin_to_exec_async<HostStdin>(
     host_stdin: HostStdin,
     mut input: Pin<Box<dyn AsyncWrite + Send>>,
     rewrite_acp_initialize: bool,
+    container_id: String,
 ) -> io::Result<()>
 where
     HostStdin: AsyncRead + Unpin,
 {
-    let mut buffered_stdin = tokio::io::BufReader::with_capacity(STDIN_BUFFER_CAPACITY, host_stdin);
+    let mut buffered_stdin = buffered_host_stdin(host_stdin);
 
     if rewrite_acp_initialize {
-        acp_helpers::forward_initial_acp_frame_async(&mut buffered_stdin, &mut input).await?;
+        acp_helpers::forward_initial_acp_frame_async(
+            &mut buffered_stdin,
+            &mut input,
+            &container_id,
+            record_initial_frame_outcome,
+        )
+        .await?;
     }
     tokio::io::copy(&mut buffered_stdin, &mut input).await?;
 
