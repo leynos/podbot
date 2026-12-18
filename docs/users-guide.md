@@ -356,7 +356,10 @@ work will expose only the short-lived installation token to the sandbox.
 Token acquisition uses a refresh buffer so podbot can schedule renewal before
 expiry. The token string is available to Git credential delivery, but logs and
 debug output include only non-secret timing metadata such as acquisition time,
-derived expiry time, refresh time, and buffer duration.
+derived expiry time, refresh time, and buffer duration. The buffer check is
+strict: a token whose expiry equals the current time plus the buffer is
+rejected as expired, so a buffer of exactly 3,600 seconds rejects every
+acquired token because tokens have a one-hour lifetime.
 
 Common token acquisition errors:
 
@@ -365,6 +368,8 @@ Common token acquisition errors:
   network failed.
 - `"invalid token expiry buffer"`: the configured buffer could not be converted
   for the GitHub client. Use a smaller positive buffer.
+- `"installation token expired"`: the acquired token's expiry was at or within
+  the configured buffer of the post-request time. Use a smaller buffer.
 
 ### Environment variables
 

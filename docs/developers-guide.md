@@ -1425,18 +1425,72 @@ To add a new HTTP status code classification:
 4. Add a BDD scenario to `tests/features/github_credential_errors.feature` if
    the classification affects user-visible orchestration behaviour.
 
-### 12.5. Installation-token helper borrowing
+### 12.5. Installation-token guard and observability
 
-`src/github/installation_token.rs` keeps its two private helpers on the same
-borrowing rule as the classifier:
+Installation-token acquisition is split into four units with one reason to
+change each:
 
-- `classify_token_error(error: &octocrab::Error) -> GitHubError` borrows the
-  Octocrab error. It prefixes GitHub API rejections with "GitHub rejected
-  installation token acquisition" and delegates every other failure to the
-  `classify_github_api_error` message.
-- `acquire_with_octocrab_installation` passes acquisition errors by reference.
-  Callers keep ownership of the original error for timeout handling and
-  diagnostics, so no `#[expect(clippy::needless_pass_by_value)]` is needed.
+- `src/github/installation_token.rs` owns the public
+  `InstallationAccessToken` value and the Octocrab adapter entry point
+  `acquire_with_octocrab_installation`.
+- `src/github/installation_token_acquisition.rs` owns `AcquisitionClock`, the
+  production `SystemClock`, and `acquire_with_clock`. The orchestration takes
+  the clock and request closure as parameters and returns an explicit
+  `AcquisitionOutcome` that distinguishes success, request failure, metadata
+  failure, expiry rejection, and invalid buffer. It records no metrics, logs,
+  or error classifications of its own.
+- `src/github/installation_token_expiry.rs` owns the pure expiry decision. It
+  contains `post_request_now`, `ensure_expiry_outside_buffer`, and the
+  non-secret `ExpiryRejection` timing snapshot.
+- `src/github/installation_token_observability.rs` owns the metrics, warnings,
+  and error classification reached through `finish_acquisition`.
+
+The clock sampling order is:
+
+1. Start the guard's monotonic timer before sampling `acquired_at`.
+2. Start a separate request-latency timer immediately before the Octocrab
+   request, and sample its elapsed time before exposing and copying the
+   `SecretString`.
+3. Take a monotonic mark before the post-request wall-clock sample, then one
+   final mark after the sample. Derive both elapsed values from that same final
+   mark: the time since the wall mark (`wall_elapsed`) and the time since the
+   guard start (`guard_elapsed`). `AcquisitionClock::elapsed_between` measures
+   each pair of marks so no pause between separate elapsed reads can leave
+   either estimate stale.
+4. Pass `acquired_at`, `guard_elapsed`, `wall_now`, and `wall_elapsed` to
+   `post_request_now`. It advances `wall_now` by `wall_elapsed` using checked
+   arithmetic and returns the later of that value and
+   `acquired_at + guard_elapsed`. The result is a final sampled time; a pause
+   after the final mark remains possible.
+
+This advances the post-request wall sample past any delay between its read and
+the guard decision, while the pre-request monotonic estimate covers backward
+wall-clock adjustments. Both additions use checked arithmetic and reject on
+overflow. `ensure_expiry_outside_buffer(now, expires_at, expiry_buffer)`
+rejects a token with `GitHubError::TokenExpired` whenever
+`expires_at <= now + expiry_buffer`. It compares the remaining lifetime against
+the buffer instead of adding to `now`, avoiding clock overflow for arbitrarily
+large buffers.
+
+`classify_token_error(error: &octocrab::Error) -> GitHubError` borrows the
+Octocrab error. It prefixes GitHub API rejections with "GitHub rejected
+installation token acquisition" and delegates every other failure to the
+`classify_github_api_error` message. `acquire_with_octocrab_installation`
+passes acquisition errors by reference, so callers keep ownership of the
+original error for timeout handling and diagnostics and no
+`#[expect(clippy::needless_pass_by_value)]` is needed.
+
+End-to-end coverage lives in `tests/github_installation_token_expiry.rs`. It
+drives `OctocrabAppClient::acquire_installation_token` against a local
+`TcpListener` HTTP stub: a 3,600-second buffer rejects the acquired token with
+`GitHubError::TokenExpired`, while a 300-second buffer accepts it. Each stub
+response derives its JSON `expires_at` from the current time, within the buffer
+for the rejecting case and beyond it for the accepting case; Octocrab's public
+`installation_token_with_buffer` returns only the secret, so the guard
+evaluates Podbot's one-hour expiry derived from the acquisition sample rather
+than that response field. A local `TcpListener` stub was chosen over adding an
+HTTP mocking dev-dependency because the test needs only one installation
+access-token endpoint and the existing crate has no HTTP mocking dependency.
 
 Keep this section consistent with the Rustdoc on those helpers.
 
@@ -1468,16 +1522,26 @@ every retry event:
 The counter uses low-cardinality labels only; no per-request data (paths,
 methods, or tokens) appear in metric label values.
 
-Installation-token acquisition emits two additional metric shapes in
-`src/github/installation_token.rs`:
+Installation-token acquisition emits four metric shapes in
+`src/github/installation_token_observability.rs`:
 
 - `podbot.github.installation_token.acquisitions.total` — counter labelled
-  `operation = "installation_token"`, `status = "success" | "failure"`.
+  `operation = "installation_token"`, `status = "success" | "failure"`. The
+  status reflects the outcome of the Octocrab acquisition call; post-call
+  metadata or expiry-buffer rejections are reported through the returned error
+  and the dedicated expiry-rejection signal, not retroactively counted as call
+  failures.
 - `podbot.github.installation_token.latency_seconds` — histogram labelled
   identically, recording the wall-clock duration of the Octocrab call.
 - `podbot.github.installation_token.timeout_failures.total` — counter
   labelled `operation = "installation_token"`, incremented only when the
   failure is classified as a transport timeout (`ErrorKind::TimedOut`).
+- `podbot.github.installation_token.expiry_rejections.total` — counter
+  labelled only `operation = "installation_token"`, incremented when the expiry
+  guard rejects an acquired token. The rejection also emits a warning carrying
+  `installation_id`, `expiry_buffer_seconds`,
+  `error_category = "token_expired"`, and the non-secret `acquired_at`,
+  `expires_at`, and `now` timing fields.
 
 ## 13. BDD testing patterns for credential validation
 
