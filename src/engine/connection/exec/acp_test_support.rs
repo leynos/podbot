@@ -20,6 +20,8 @@ use tracing::instrument::WithSubscriber;
 use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::fmt::format::FmtSpan;
 
+use crate::github::test_support::RecordingMetrics;
+
 use super::protocol::{
     ProtocolProxyIo, ProtocolSessionOptions, run_protocol_session_with_io_async,
 };
