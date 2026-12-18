@@ -461,8 +461,8 @@ src/engine/connection/exec/
     |                                 #   initialize, malformed pass-through,
     |                                 #   unblocked pass-through)
     +-- protocol_acp_forwarding_tests.rs  # Forwarding path tests: rewrite
-                                          #   enabled/disabled flag, oversized
-                                          #   frame timeout safety
+                                          # enabled/disabled flag, oversized
+                                          # frame timeout safety
 ```
 
 ### 3.1. Execution modes
@@ -965,10 +965,24 @@ Reusable integration-test support has explicit ownership boundaries:
   `NamedTempFile` for as long as the path is used and should propagate the
   result rather than duplicate temporary-file setup.
 - `src/engine/connection/exec/acp_test_support.rs` owns the test-only ACP
-  session harness and its recording writer and frame builders. ACP protocol
-  tests compose `run_policy_session` with their policy and input/output frames,
-  then assert on the returned captured streams. Keep policy-session setup in
-  this harness and keep scenario-specific assertions in the calling test module.
+  session harness, its recording writer, its frame builders, and the
+  `ChunkedReader` streaming double. ACP protocol tests compose
+  `run_policy_session` with their policy and input/output frames, then assert
+  on the returned captured streams. Keep policy-session setup in this harness
+  and keep scenario-specific assertions in the calling test module.
+  `ChunkedReader` models the read chunk sizes returned by `AsyncRead` over one
+  in-memory byte slice; it does not model asynchronous readiness or duplex
+  write boundaries, so tests that need those semantics use a duplex stream via
+  `build_host_stdin` instead. Its permitted call sites are the ACP streaming
+  tests composed through `run_reader_harness` in `protocol_acp_tests.rs`, which
+  owns the Tokio current-thread runtime and the `BufReader::with_capacity`
+  composition. Property-test modules supply the input slice, chunk schedule,
+  and capacity, then assert on the returned first frame and unread suffix; they
+  must not construct `ChunkedReader` directly or duplicate the runtime and
+  buffering setup. `padded_initialize_frame` and
+  `build_padded_frame_with_length` own the padded `initialize` fixtures, with
+  `build_padded_frame_with_length` asserting that the serialized frame reaches
+  the requested length; callers pass the `Result` through rather than panicking.
 
 These helpers are test seams, not additional production APIs. New shared
 helpers should be added to the narrowest owning support module and composed by
@@ -1462,8 +1476,14 @@ The `Cargo.toml` `[dev-dependencies]` section includes:
   `octocrab::Error::Service` variants in unit tests. This dependency is already
   in the transitive dependency graph via octocrab, so adding it as an explicit
   dev-dependency does not increase the total dependency count.
-- **proptest** — supports property-based tests for request validation and stays
-  confined to the test-only dependency set.
+- **proptest** — supports property-based tests for request validation and the
+  ACP initialization-masking invariants, and stays confined to the test-only
+  dependency set. The masking properties live in
+  `protocol_acp_masking_property_tests.rs`; the streaming boundary and
+  chunk-schedule properties live in `protocol_acp_boundary_property_tests.rs`.
+  The boundary module uses a reduced case count of 32 per property because its
+  multi-kilobyte fixtures and Tokio runtimes are more expensive. Run that group
+  with `cargo test --lib --all-features protocol::acp_tests`.
 - **rstest** — parameterized tests and fixtures; use `#[rstest]` with
   `#[case]` for table-driven tests and `#[fixture]` for shared test state.
 - **insta** — snapshot testing for structured outputs such as log lines and

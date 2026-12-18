@@ -119,6 +119,16 @@ Keep helper code close to the behaviour it supports unless it is genuinely
 shared across unrelated suites. Shared support should make test intent clearer
 without hiding the scenario being exercised.
 
+### Exec ACP test modules
+
+Unit and property test modules for the exec subsystem live alongside the
+implementation under `src/engine/connection/exec/`:
+
+- `protocol_acp_masking_property_tests.rs` contains property-based tests for
+  ACP initialize masking and line-ending splitting.
+- `protocol_acp_boundary_property_tests.rs` contains property-based tests for
+  frame delimitation and maximum frame-size boundaries.
+
 ## Generated and transient artefacts
 
 Build outputs belong under Cargo's `target/` directory and should not be
