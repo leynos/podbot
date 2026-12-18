@@ -5,7 +5,6 @@
 //! scoped tracing and metrics capture helpers, so the individual ACP test
 //! modules do not duplicate them.
 
-use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,16 +15,11 @@ use bollard::errors::Error as BollardError;
 use futures_util::{Stream, stream};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream};
-use tracing::instrument::WithSubscriber;
-use tracing_subscriber::fmt::MakeWriter;
-use tracing_subscriber::fmt::format::FmtSpan;
-
-use crate::github::test_support::RecordingMetrics;
 
 use super::protocol::{
     ProtocolProxyIo, ProtocolSessionOptions, run_protocol_session_with_io_async,
 };
-use super::session::CapabilityPolicy;
+use super::session::{CapabilityPolicy, ExecSessionOptions, protocol_session_options};
 use super::{ExecMode, ExecRequest};
 use crate::error::PodbotError;
 
@@ -151,6 +145,40 @@ pub(super) fn run_policy_session(
     host_stdin_bytes: &[u8],
     output_frame: &[u8],
 ) -> io::Result<CapturedSessionIo> {
+    let options = ExecSessionOptions::new().with_capability_policy(policy);
+    run_session_with_options(container_id, options, host_stdin_bytes, output_frame)
+}
+
+/// Drives one protocol session from `ExecSessionOptions`.
+///
+/// Converts the options through the production
+/// [`protocol_session_options`] seam so tests exercise the same option wiring
+/// as live sessions.
+///
+/// # Parameters
+///
+/// - `container_id`: identifier reported by the protocol proxy's error and log
+///   context.
+/// - `options`: exec-session options converted into protocol-session options.
+/// - `host_stdin_bytes`: bytes fed through a closed duplex host stdin; an
+///   empty slice simulates EOF immediately.
+/// - `output_frame`: daemon stdout frame chunk; an empty slice supplies no
+///   daemon output.
+///
+/// # Returns
+///
+/// The host-stdout and container-stdin bytes written during the session.
+///
+/// # Errors
+///
+/// Propagates runtime construction, request validation, host-stdin setup, and
+/// protocol-session failures as `io::Error`.
+pub(super) fn run_session_with_options(
+    container_id: &str,
+    options: ExecSessionOptions,
+    host_stdin_bytes: &[u8],
+    output_frame: &[u8],
+) -> io::Result<CapturedSessionIo> {
     let runtime = tokio::runtime::Runtime::new()?;
     let request = ExecRequest::new(
         container_id,
@@ -166,11 +194,16 @@ pub(super) fn run_policy_session(
     let container_input = RecordingWriter::new();
     let container_stdin_recorder = container_input.clone();
 
-    let output = stream::iter([Ok(LogOutput::StdOut {
-        message: output_frame.to_vec().into(),
-    })]);
+    let output_chunks = if output_frame.is_empty() {
+        Vec::new()
+    } else {
+        vec![Ok(LogOutput::StdOut {
+            message: output_frame.to_vec().into(),
+        })]
+    };
+    let output = stream::iter(output_chunks);
     let stdio = ProtocolProxyIo::new(host_stdin, host_stdout, host_stderr)
-        .with_options(ProtocolSessionOptions::new().with_capability_policy(policy));
+        .with_options(protocol_session_options(options));
 
     runtime
         .block_on(run_protocol_session_with_io_async(
@@ -239,97 +272,12 @@ where
 #[path = "acp_adversarial_support.rs"]
 mod adversarial_support;
 
-/// Thread-safe in-memory writer that captures `tracing` output for a scoped
-/// subscriber without installing any process-global subscriber.
-#[derive(Clone, Default)]
-pub(super) struct SharedLogBuffer {
-    buffer: Arc<Mutex<Vec<u8>>>,
-}
+#[path = "acp_observability_support.rs"]
+mod observability_support;
 
-impl SharedLogBuffer {
-    /// Create an empty log buffer.
-    pub(super) fn new() -> Self {
-        Self::default()
-    }
-
-    /// Return the captured log output as UTF-8 text.
-    #[must_use]
-    pub(super) fn contents(&self) -> String {
-        let bytes = self
-            .buffer
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        String::from_utf8_lossy(&bytes).into_owned()
-    }
-}
-
-impl<'writer> MakeWriter<'writer> for SharedLogBuffer {
-    type Writer = SharedLogWriter;
-
-    fn make_writer(&'writer self) -> Self::Writer {
-        SharedLogWriter {
-            buffer: Arc::clone(&self.buffer),
-        }
-    }
-}
-
-/// Writer handed out by [`SharedLogBuffer`] for each tracing format call.
-pub(super) struct SharedLogWriter {
-    buffer: Arc<Mutex<Vec<u8>>>,
-}
-
-impl io::Write for SharedLogWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.buffer
-            .lock()
-            .map_err(|error| io::Error::other(format!("log buffer poisoned: {error}")))?
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Build a DEBUG-level `tracing` dispatch that writes to `log_buffer` without
-/// ANSI colour or timestamps and includes span names and fields.
-pub(super) fn debug_tracing_dispatch(log_buffer: SharedLogBuffer) -> tracing::Dispatch {
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_ansi(false)
-        .without_time()
-        .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE)
-        .with_writer(log_buffer)
-        .finish();
-    tracing::Dispatch::new(subscriber)
-}
-
-/// Attach `dispatch` to every poll of `future`.
-pub(super) fn with_debug_tracing<F>(
-    future: F,
-    dispatch: tracing::Dispatch,
-) -> impl Future<Output = F::Output>
-where
-    F: Future,
-{
-    future.with_subscriber(dispatch)
-}
-
-/// Record metrics into `recorder` on every poll of `future`.
-pub(super) fn with_recorded_metrics<F>(
-    future: F,
-    recorder: RecordingMetrics,
-) -> impl Future<Output = F::Output>
-where
-    F: Future,
-{
-    let mut pinned = Box::pin(future);
-    std::future::poll_fn(move |cx| {
-        metrics::with_local_recorder(&recorder, || pinned.as_mut().poll(cx))
-    })
-}
+pub(super) use self::observability_support::{
+    SharedLogBuffer, debug_tracing_dispatch, with_debug_tracing, with_recorded_metrics,
+};
 
 /// Strip a leading span scope so event fields are checked separately.
 fn strip_span_scope<'line>(line: &'line str, span: &str) -> &'line str {
