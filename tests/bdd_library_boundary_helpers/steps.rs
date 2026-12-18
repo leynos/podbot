@@ -10,7 +10,7 @@ use bollard::container::LogOutput;
 use futures_util::stream;
 use mockable::MockEnv;
 use mockall::mock;
-use podbot::api::{ExecMode, ExecRequest, RunRequest};
+use podbot::api::{CommandOutcome, ExecContext, ExecMode, ExecRequest, RunRequest};
 #[cfg(feature = "experimental")]
 use podbot::api::{list_containers, run_agent, run_token_daemon, stop_container};
 #[cfg(feature = "experimental")]
@@ -24,8 +24,7 @@ use rstest_bdd_macros::{given, when};
 use super::StepResult;
 #[cfg(feature = "experimental")]
 use super::state::StubOutcomes;
-use super::state::{ConfigResult, LibraryBoundaryState, LibraryResult};
-use crate::test_utils::exec_outcome_with_client;
+use super::state::{ConfigResult, ExecParameters, LibraryBoundaryState, LibraryResult};
 
 mock! {
     #[derive(Debug)]
@@ -59,8 +58,12 @@ fn given_mock_engine_client(library_boundary_state: &LibraryBoundaryState) {
 
 #[given("exec parameters for an attached echo command")]
 fn given_exec_params(library_boundary_state: &LibraryBoundaryState) {
-    // Params are constructed in the when step; this is a precondition marker.
-    let _ = library_boundary_state;
+    library_boundary_state.exec_parameters.set(ExecParameters {
+        container: String::from("lib-sandbox"),
+        command: vec![String::from("echo"), String::from("hello")],
+        mode: ExecMode::Attached,
+        tty: false,
+    });
 }
 
 #[given("a run request for repository {repository} and branch {branch}")]
@@ -108,26 +111,56 @@ fn when_config_loader_called(library_boundary_state: &LibraryBoundaryState) {
     }
 }
 
-#[when("the library exec function is called")]
-fn when_exec_called(library_boundary_state: &LibraryBoundaryState) -> StepResult<()> {
-    let should_fail = library_boundary_state
-        .create_exec_should_fail
+/// Build the validated API request from the parameters stored by the given
+/// step.
+fn build_exec_request(library_boundary_state: &LibraryBoundaryState) -> StepResult<ExecRequest> {
+    let params = library_boundary_state
+        .exec_parameters
         .get()
-        .unwrap_or(false);
+        .ok_or_else(|| String::from("exec parameters should be configured"))?;
+    ExecRequest::new(params.container, params.command)
+        .map_err(|error| format!("failed to build exec request: {error}"))
+        .map(|request| request.with_mode(params.mode).with_tty(params.tty))
+}
 
+/// Match the daemon create-exec options produced for the attached scenario.
+fn matches_attached_create_exec(
+    container_id: &str,
+    options: &bollard::exec::CreateExecOptions<String>,
+) -> bool {
+    container_id == "lib-sandbox"
+        && options.cmd == Some(vec![String::from("echo"), String::from("hello")])
+        && options.tty == Some(false)
+        && options.attach_stdin == Some(true)
+        && options.attach_stdout == Some(true)
+        && options.attach_stderr == Some(true)
+}
+
+/// Build the mock client configured for `occurrences` executions.
+fn build_exec_client(should_fail: bool, occurrences: usize) -> MockLibExecClient {
     let mut client = MockLibExecClient::new();
 
     if should_fail {
-        client.expect_create_exec().times(1).returning(|_, _| {
-            Box::pin(async {
-                Err(bollard::errors::Error::DockerResponseServerError {
-                    status_code: 500,
-                    message: String::from("create exec failed"),
+        client
+            .expect_create_exec()
+            .times(occurrences)
+            .withf(matches_attached_create_exec)
+            .returning(|_, _| {
+                Box::pin(async {
+                    Err(bollard::errors::Error::DockerResponseServerError {
+                        status_code: 500,
+                        message: String::from("create exec failed"),
+                    })
                 })
-            })
-        });
-    } else {
-        client.expect_create_exec().times(1).returning(|_, _| {
+            });
+        return client;
+    }
+
+    client
+        .expect_create_exec()
+        .times(occurrences)
+        .withf(matches_attached_create_exec)
+        .returning(|_, _| {
             Box::pin(async {
                 Ok(bollard::exec::CreateExecResults {
                     id: String::from("lib-exec-id"),
@@ -135,7 +168,18 @@ fn when_exec_called(library_boundary_state: &LibraryBoundaryState) -> StepResult
             })
         });
 
-        client.expect_start_exec().times(1).returning(|_, _| {
+    client
+        .expect_start_exec()
+        .times(occurrences)
+        .withf(|exec_id, options| {
+            exec_id == "lib-exec-id"
+                && options.as_ref().is_some_and(|start_options| {
+                    !start_options.detach
+                        && !start_options.tty
+                        && start_options.output_capacity.is_none()
+                })
+        })
+        .returning(|_, _| {
             let output_stream = stream::iter(vec![Ok(LogOutput::StdOut {
                 message: Vec::from(&b"lib output"[..]).into(),
             })]);
@@ -147,12 +191,16 @@ fn when_exec_called(library_boundary_state: &LibraryBoundaryState) -> StepResult
             })
         });
 
-        client
-            .expect_resize_exec()
-            .times(0)
-            .returning(|_, _| Box::pin(async { Ok(()) }));
+    client
+        .expect_resize_exec()
+        .times(0)
+        .returning(|_, _| Box::pin(async { Ok(()) }));
 
-        client.expect_inspect_exec().times(1).returning(|_| {
+    client
+        .expect_inspect_exec()
+        .times(occurrences)
+        .withf(|exec_id| exec_id == "lib-exec-id")
+        .returning(|_| {
             let inspect = bollard::models::ExecInspectResponse {
                 running: Some(false),
                 exit_code: Some(0),
@@ -160,29 +208,54 @@ fn when_exec_called(library_boundary_state: &LibraryBoundaryState) -> StepResult
             };
             Box::pin(async move { Ok(inspect) })
         });
-    }
 
+    client
+}
+
+/// Convert an exec result into the scenario-state representation.
+fn library_result_from_exec(result: podbot::error::Result<CommandOutcome>) -> LibraryResult {
+    match result {
+        Ok(outcome) => LibraryResult::Ok(outcome),
+        Err(error) => LibraryResult::Err(Arc::new(error)),
+    }
+}
+
+/// Run `occurrences` executions through one injected `ExecContext` and
+/// collect their scenario-state results.
+fn run_exec_calls(
+    library_boundary_state: &LibraryBoundaryState,
+    occurrences: usize,
+) -> StepResult<Vec<LibraryResult>> {
+    let should_fail = library_boundary_state
+        .create_exec_should_fail
+        .get()
+        .unwrap_or(false);
+    let request = build_exec_request(library_boundary_state)?;
+    let client = build_exec_client(should_fail, occurrences);
     let runtime =
         tokio::runtime::Runtime::new().map_err(|e| format!("failed to create runtime: {e}"))?;
+    let context = ExecContext::with_client_for_tests(client, runtime.handle());
 
-    let request = ExecRequest::new(
-        "lib-sandbox",
-        vec![String::from("echo"), String::from("hello")],
-    )
-    .map_err(|e| format!("failed to build exec request: {e}"))?
-    .with_mode(ExecMode::Attached)
-    .with_tty(false);
+    Ok((0..occurrences)
+        .map(|_| library_result_from_exec(context.exec(&request)))
+        .collect())
+}
 
-    let result = exec_outcome_with_client(&client, runtime.handle(), &request);
+#[when("the library exec function is called")]
+fn when_exec_called(library_boundary_state: &LibraryBoundaryState) -> StepResult<()> {
+    let results = run_exec_calls(library_boundary_state, 1)?;
+    let result = results
+        .into_iter()
+        .next()
+        .ok_or_else(|| String::from("exec call should produce a result"))?;
+    library_boundary_state.exec_result.set(result);
+    Ok(())
+}
 
-    match result {
-        Ok(outcome) => library_boundary_state
-            .exec_result
-            .set(LibraryResult::Ok(outcome)),
-        Err(e) => library_boundary_state
-            .exec_result
-            .set(LibraryResult::Err(Arc::new(e))),
-    }
+#[when("the library exec function is called twice on one context")]
+fn when_exec_called_twice(library_boundary_state: &LibraryBoundaryState) -> StepResult<()> {
+    let results = run_exec_calls(library_boundary_state, 2)?;
+    library_boundary_state.repeated_exec_results.set(results);
     Ok(())
 }
 

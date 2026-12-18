@@ -81,16 +81,48 @@ fn error_is_container_error(library_boundary_state: &LibraryBoundaryState) -> St
         LibraryResult::Err(err)
             if matches!(
                 err.as_ref(),
-                PodbotError::Container(ContainerError::ExecFailed { .. })
+                PodbotError::Container(ContainerError::ExecFailed { container_id, .. })
+                    if container_id == "lib-sandbox"
             ) =>
         {
             Ok(())
         }
         LibraryResult::Err(err) => Err(format!(
-            "expected PodbotError::Container(ContainerError::ExecFailed {{ .. }}), got: {err:?}"
+            "expected PodbotError::Container(ContainerError::ExecFailed {{ container_id: \"lib-sandbox\", .. }}), got: {err:?}"
         )),
         LibraryResult::Ok(outcome) => Err(format!("expected ContainerError, got Ok({outcome:?})")),
     }
+}
+
+#[then("both outcomes are success")]
+fn both_outcomes_are_success(library_boundary_state: &LibraryBoundaryState) -> StepResult<()> {
+    let results = library_boundary_state
+        .repeated_exec_results
+        .get()
+        .ok_or_else(|| String::from("repeated_exec_results should be set"))?;
+
+    let expected_count = 2;
+    if results.len() != expected_count {
+        return Err(format!(
+            "expected {expected_count} repeated exec results, got {}",
+            results.len()
+        ));
+    }
+
+    for (index, result) in results.iter().enumerate() {
+        match result {
+            LibraryResult::Ok(CommandOutcome::Success) => {}
+            LibraryResult::Ok(CommandOutcome::CommandExit { code }) => {
+                return Err(format!(
+                    "repeated exec {index} returned CommandExit {{ code: {code} }}"
+                ));
+            }
+            LibraryResult::Err(err) => {
+                return Err(format!("repeated exec {index} returned error: {err:?}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[then("all outcomes are success")]
