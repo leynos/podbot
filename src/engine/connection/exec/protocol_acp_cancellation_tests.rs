@@ -1,21 +1,26 @@
 //! Cancellation, IO-failure, and shutdown-race tests for ACP first-frame buffering.
 
 use std::io;
+use std::pin::Pin;
 use std::task::Poll;
 use std::time::Duration;
 
-use rstest::rstest;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use rstest::{fixture, rstest};
+use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::time::timeout;
 
 use super::*;
 use crate::engine::connection::exec::acp_test_support::{
-    AdversarialWriter, ScriptedReader, ScriptedStep, WriterMode, poll_once,
+    AdversarialWriter, ScriptedReader, ScriptedStep, WriterMode, WriterProbe, poll_once,
 };
 use crate::error::{ContainerError, PodbotError};
 
 const DEADLOCK_GUARD: Duration = Duration::from_secs(5);
 const INJECTED_ERROR: &str = "injected stdin failure";
+const DUPLEX_CAPACITY: usize = STDIN_BUFFER_CAPACITY + 1024;
+// Ensure the size-cap payload fits the duplex so preloading it cannot block
+// before the reader is polled.
+const _: () = assert!(MAX_FIRST_FRAME_BYTES <= DUPLEX_CAPACITY);
 const SESSION_TIMEOUT_ERROR: &str =
     "stdin forwarding did not complete before protocol session shutdown";
 
@@ -89,12 +94,43 @@ fn assert_exec_failed_message(result: &Result<(), PodbotError>, expected: &str) 
     }
 }
 
+struct BufferedStdinHarness {
+    host_writer: DuplexStream,
+    buffered_stdin: BufReader<DuplexStream>,
+    container_input: Pin<Box<dyn AsyncWrite + Send>>,
+    probe: WriterProbe,
+}
+
+impl BufferedStdinHarness {
+    fn new(mode: WriterMode) -> Self {
+        let (host_writer, host_reader) = tokio::io::duplex(DUPLEX_CAPACITY);
+        let buffered_stdin = BufReader::with_capacity(STDIN_BUFFER_CAPACITY, host_reader);
+        let (container_input, probe) = AdversarialWriter::boxed(mode);
+        Self {
+            host_writer,
+            buffered_stdin,
+            container_input,
+            probe,
+        }
+    }
+}
+
+#[fixture]
+fn buffered_stdin_harness() -> BufferedStdinHarness {
+    BufferedStdinHarness::new(WriterMode::Accepting)
+}
+
+#[rstest]
 #[tokio::test]
-async fn cancellation_at_first_fill_buf_preserves_reader_for_next_frame() {
-    let (mut host_writer, host_reader) = tokio::io::duplex(STDIN_BUFFER_CAPACITY + 1024);
-    let mut buffered_stdin =
-        tokio::io::BufReader::with_capacity(STDIN_BUFFER_CAPACITY, host_reader);
-    let (mut container_input, probe) = AdversarialWriter::boxed(WriterMode::Accepting);
+async fn cancellation_at_first_fill_buf_preserves_reader_for_next_frame(
+    buffered_stdin_harness: BufferedStdinHarness,
+) {
+    let BufferedStdinHarness {
+        mut host_writer,
+        mut buffered_stdin,
+        mut container_input,
+        probe,
+    } = buffered_stdin_harness;
     {
         let mut future = std::pin::pin!(forward_initial_acp_frame_async(
             &mut buffered_stdin,
@@ -140,11 +176,14 @@ async fn cancellation_at_first_fill_buf_preserves_reader_for_next_frame() {
 #[tokio::test]
 async fn cancellation_after_partial_chunks_writes_nothing_and_drops_prefix(
     #[case] script: PartialScript,
+    buffered_stdin_harness: BufferedStdinHarness,
 ) {
-    let (mut host_writer, host_reader) = tokio::io::duplex(STDIN_BUFFER_CAPACITY + 1024);
-    let mut buffered_stdin =
-        tokio::io::BufReader::with_capacity(STDIN_BUFFER_CAPACITY, host_reader);
-    let (mut container_input, probe) = AdversarialWriter::boxed(WriterMode::Accepting);
+    let BufferedStdinHarness {
+        mut host_writer,
+        mut buffered_stdin,
+        mut container_input,
+        probe,
+    } = buffered_stdin_harness;
     {
         let mut future = std::pin::pin!(forward_initial_acp_frame_async(
             &mut buffered_stdin,
@@ -176,7 +215,12 @@ async fn cancellation_after_partial_chunks_writes_nothing_and_drops_prefix(
 #[case::size_cap(WriteExit::SizeCap)]
 #[tokio::test]
 async fn cancellation_at_write_all_leaves_writer_untouched(#[case] exit: WriteExit) {
-    let (mut host_writer, host_reader) = tokio::io::duplex(STDIN_BUFFER_CAPACITY + 1024);
+    let BufferedStdinHarness {
+        mut host_writer,
+        mut buffered_stdin,
+        mut container_input,
+        probe,
+    } = BufferedStdinHarness::new(WriterMode::Pending);
     let trailing = b"trailing-after-frame\n".to_vec();
     match exit {
         WriteExit::Newline => {
@@ -200,9 +244,6 @@ async fn cancellation_at_write_all_leaves_writer_untouched(#[case] exit: WriteEx
         }
     }
 
-    let mut buffered_stdin =
-        tokio::io::BufReader::with_capacity(STDIN_BUFFER_CAPACITY, host_reader);
-    let (mut container_input, probe) = AdversarialWriter::boxed(WriterMode::Pending);
     {
         let mut future = std::pin::pin!(forward_initial_acp_frame_async(
             &mut buffered_stdin,
@@ -282,16 +323,21 @@ async fn stdin_error_through_direct_forwarding_propagates_without_shutdown(
     );
 }
 
+#[rstest]
 #[tokio::test]
-async fn closing_container_input_while_buffering_propagates_broken_pipe() {
-    let (mut host_writer, host_reader) = tokio::io::duplex(STDIN_BUFFER_CAPACITY + 1024);
+async fn closing_container_input_while_buffering_propagates_broken_pipe(
+    buffered_stdin_harness: BufferedStdinHarness,
+) {
+    let BufferedStdinHarness {
+        mut host_writer,
+        mut buffered_stdin,
+        mut container_input,
+        probe,
+    } = buffered_stdin_harness;
     let (first, second, tail) = initialize_parts();
     let mut prefix = first;
     prefix.extend_from_slice(&second);
     host_writer.write_all(&prefix).await.expect("prefix write");
-    let mut buffered_stdin =
-        tokio::io::BufReader::with_capacity(STDIN_BUFFER_CAPACITY, host_reader);
-    let (mut container_input, probe) = AdversarialWriter::boxed(WriterMode::Accepting);
     let mut future = std::pin::pin!(forward_initial_acp_frame_async(
         &mut buffered_stdin,
         &mut container_input,
@@ -311,7 +357,7 @@ async fn closing_container_input_while_buffering_propagates_broken_pipe() {
 
 #[tokio::test]
 async fn spawned_direct_task_reports_broken_pipe_in_join_result() {
-    let (mut host_writer, host_reader) = tokio::io::duplex(STDIN_BUFFER_CAPACITY + 1024);
+    let (mut host_writer, host_reader) = tokio::io::duplex(DUPLEX_CAPACITY);
     let (first, second, tail) = initialize_parts();
     let mut prefix = first;
     prefix.extend_from_slice(&second);
