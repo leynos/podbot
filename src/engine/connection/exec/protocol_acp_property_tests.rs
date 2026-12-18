@@ -1,8 +1,9 @@
 //! Property tests for the ACP first-frame boundary and reader contract.
 //!
 //! Generates frame lengths around `MAX_FIRST_FRAME_BYTES`, newline positions,
-//! and arbitrary chunk splits to check byte preservation, boundary outcomes,
-//! and the single-counter invariant.
+//! and arbitrary chunk splits across the full input to check byte preservation,
+//! boundary outcomes, preserved remainder bytes, and the single-counter
+//! invariant.
 
 use std::collections::VecDeque;
 use std::io;
@@ -10,7 +11,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 
 use proptest::prelude::*;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 
 use crate::engine::connection::exec::acp_helpers::{
     MAX_FIRST_FRAME_BYTES, forward_initial_acp_frame_async,
@@ -79,49 +80,65 @@ fn poll_ready<F: std::future::Future>(future: F) -> F::Output {
     }
 }
 
-/// Split `bytes` into chunks using generated sizes, appending any remainder.
-fn split_chunks(bytes: &[u8], sizes: &[usize]) -> Vec<Vec<u8>> {
+/// Split `bytes` at generated selector offsets plus an optional near-limit cut.
+fn split_chunks(
+    selectors: &[prop::sample::Index],
+    near_limit_split: Option<usize>,
+    bytes: &[u8],
+) -> Vec<Vec<u8>> {
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let mut cuts: Vec<usize> = selectors
+        .iter()
+        .map(|selector| selector.index(bytes.len()))
+        .collect();
+    if let Some(cut) = near_limit_split {
+        cuts.push(cut);
+    }
+    cuts.retain(|cut| *cut > 0 && *cut < bytes.len());
+    cuts.sort_unstable();
+    cuts.dedup();
+
     let mut chunks = Vec::new();
-    let mut cursor = 0;
-    for size in sizes {
-        if cursor >= bytes.len() {
-            break;
-        }
-        let end = cursor.saturating_add(*size).min(bytes.len());
-        if let Some(chunk) = bytes.get(cursor..end) {
+    let mut start = 0;
+    for end in cuts {
+        if let Some(chunk) = bytes.get(start..end) {
             chunks.push(chunk.to_vec());
         }
-        cursor = end;
+        start = end;
     }
-    if cursor < bytes.len()
-        && let Some(rest) = bytes.get(cursor..)
-    {
+    if let Some(rest) = bytes.get(start..) {
         chunks.push(rest.to_vec());
     }
     chunks
 }
 
-/// Run the direct initial-frame path and capture forwarded bytes and metrics.
-fn run_plan(bytes: &[u8], chunk_sizes: &[usize]) -> (io::Result<()>, Vec<u8>, RecordingMetrics) {
-    let reader = ChunkedReader::new(split_chunks(bytes, chunk_sizes));
+/// Run the direct initial-frame path, then read all remaining bytes.
+fn run_plan(chunks: Vec<Vec<u8>>) -> (io::Result<()>, Vec<u8>, Vec<u8>, RecordingMetrics) {
+    let reader = ChunkedReader::new(chunks);
     let mut buffered_stdin = tokio::io::BufReader::with_capacity(1024, reader);
     let writer = RecordingWriter::new();
     let forwarded = writer.clone();
     let mut container_input: Pin<Box<dyn AsyncWrite + Send>> = Box::pin(writer);
     let recorder = RecordingMetrics::default();
-    let result = poll_ready(with_recorded_metrics(
+    let (forward_result, read_result, remaining) = poll_ready(with_recorded_metrics(
         async {
-            forward_initial_acp_frame_async(
+            let forward_result = forward_initial_acp_frame_async(
                 &mut buffered_stdin,
                 &mut container_input,
                 TEST_CONTAINER_ID,
                 record_initial_frame_outcome,
             )
-            .await
+            .await;
+            let mut remaining = Vec::new();
+            let read_result = buffered_stdin.read_to_end(&mut remaining).await;
+            (forward_result, read_result, remaining)
         },
         recorder.clone(),
     ));
-    (result, forwarded.snapshot(), recorder)
+    let result = forward_result.and_then(|()| read_result.map(|_| ()));
+    (result, forwarded.snapshot(), remaining, recorder)
 }
 
 /// Return the bounded outcome label of a single recorded counter event.
@@ -145,13 +162,29 @@ fn build_frame(length: usize, newline_at: Option<usize>) -> Vec<u8> {
     bytes
 }
 
+fn assert_one_counter(recorder: &RecordingMetrics, expected: InitialFrameOutcome) {
+    assert_eq!(
+        recorder.events().len(),
+        1,
+        "exactly one counter event per frame"
+    );
+    assert_eq!(
+        recorded_outcome(recorder),
+        Some(String::from(expected.label()))
+    );
+}
+
 proptest! {
     #[test]
     fn first_frame_boundary_matches_outcome_and_preserves_bytes(
         length in 0_usize..=MAX_FIRST_FRAME_BYTES + 32,
         has_newline in any::<bool>(),
         newline_selector in any::<prop::sample::Index>(),
-        chunk_sizes in prop::collection::vec(1_usize..=1024, 1..=8),
+        split_selectors in prop::collection::vec(any::<prop::sample::Index>(), 1..=32),
+        near_limit_split in prop::option::of(
+            MAX_FIRST_FRAME_BYTES.saturating_sub(16)
+                ..=MAX_FIRST_FRAME_BYTES + 16
+        ),
     ) {
         let newline_at = if has_newline && length > 0 {
             Some(newline_selector.index(length))
@@ -172,14 +205,17 @@ proptest! {
         let expected_outcome = expected_masked_frame
             .as_ref()
             .map_or(fallback_outcome, |decision| decision.outcome);
-        let (result, forwarded, recorder) = run_plan(&bytes, &chunk_sizes);
+        let consumed = newline_within_limit.map_or_else(
+            || bytes.len().min(MAX_FIRST_FRAME_BYTES),
+            |position| position + 1,
+        );
+        let expected_remaining = bytes.get(consumed..).unwrap_or_default();
+        let chunks = split_chunks(&split_selectors, near_limit_split, &bytes);
+        let (result, forwarded, remaining, recorder) = run_plan(chunks);
 
         prop_assert!(result.is_ok(), "forwarding should succeed: {result:?}");
-        prop_assert_eq!(recorder.events().len(), 1, "exactly one counter event per frame");
-        prop_assert_eq!(
-            recorded_outcome(&recorder),
-            Some(String::from(expected_outcome.label()))
-        );
+        assert_one_counter(&recorder, expected_outcome);
+        prop_assert_eq!(remaining.as_slice(), expected_remaining);
         prop_assert_eq!(
             expected_outcome == InitialFrameOutcome::Oversized,
             newline_within_limit.is_none() && length >= MAX_FIRST_FRAME_BYTES,
@@ -221,7 +257,11 @@ proptest! {
     #[test]
     fn non_maskable_json_frames_forward_unchanged_under_chunking(
         trailing_len in 0_usize..=MAX_FIRST_FRAME_BYTES + 32,
-        chunk_sizes in prop::collection::vec(1_usize..=1024, 1..=8),
+        split_selectors in prop::collection::vec(any::<prop::sample::Index>(), 1..=32),
+        near_limit_split in prop::option::of(
+            MAX_FIRST_FRAME_BYTES.saturating_sub(16)
+                ..=MAX_FIRST_FRAME_BYTES + 16
+        ),
     ) {
         let mut bytes = super::session_new_bytes();
         let frame_len = bytes.len() + 1;
@@ -231,15 +271,17 @@ proptest! {
             .get(..frame_len)
             .ok_or_else(|| TestCaseError::fail("expected frame slice missing"))?
             .to_vec();
-        let (result, forwarded, recorder) = run_plan(&bytes, &chunk_sizes);
+        let expected_remaining = bytes
+            .get(frame_len..)
+            .ok_or_else(|| TestCaseError::fail("expected remainder slice missing"))?
+            .to_vec();
+        let chunks = split_chunks(&split_selectors, near_limit_split, &bytes);
+        let (result, forwarded, remaining, recorder) = run_plan(chunks);
 
         prop_assert!(result.is_ok(), "forwarding should succeed: {result:?}");
         prop_assert_eq!(forwarded, expected_frame);
-        prop_assert_eq!(recorder.events().len(), 1, "exactly one counter event per frame");
-        prop_assert_eq!(
-            recorded_outcome(&recorder),
-            Some(String::from(InitialFrameOutcome::NotMaskable.label()))
-        );
+        prop_assert_eq!(remaining, expected_remaining);
+        assert_one_counter(&recorder, InitialFrameOutcome::NotMaskable);
     }
 }
 
@@ -247,20 +289,29 @@ proptest! {
     #[test]
     fn maskable_initialize_frames_forward_masked_bytes_under_chunking(
         line_ending in prop::sample::select(vec!["\n", "\r\n"]),
-        chunk_sizes in prop::collection::vec(1_usize..=1024, 1..=8),
+        trailing_len in 0_usize..=MAX_FIRST_FRAME_BYTES + 32,
+        split_selectors in prop::collection::vec(any::<prop::sample::Index>(), 1..=32),
+        near_limit_split in prop::option::of(
+            MAX_FIRST_FRAME_BYTES.saturating_sub(16)
+                ..=MAX_FIRST_FRAME_BYTES + 16
+        ),
     ) {
-        let bytes = super::initialize_frame(line_ending)
+        let mut bytes = super::initialize_frame(line_ending)
             .map_err(|error| TestCaseError::fail(error.to_string()))?;
+        let frame_len = bytes.len();
         let expected = mask_acp_initialize_frame(&bytes);
         prop_assert_eq!(expected.outcome, InitialFrameOutcome::Masked);
-        let (result, forwarded, recorder) = run_plan(&bytes, &chunk_sizes);
+        bytes.extend(std::iter::repeat_n(b'z', trailing_len));
+        let expected_remaining = bytes
+            .get(frame_len..)
+            .ok_or_else(|| TestCaseError::fail("expected remainder slice missing"))?
+            .to_vec();
+        let chunks = split_chunks(&split_selectors, near_limit_split, &bytes);
+        let (result, forwarded, remaining, recorder) = run_plan(chunks);
 
         prop_assert!(result.is_ok(), "forwarding should succeed: {result:?}");
         prop_assert_eq!(forwarded, expected.bytes);
-        prop_assert_eq!(recorder.events().len(), 1, "exactly one counter event per frame");
-        prop_assert_eq!(
-            recorded_outcome(&recorder),
-            Some(String::from(InitialFrameOutcome::Masked.label()))
-        );
+        prop_assert_eq!(remaining, expected_remaining);
+        assert_one_counter(&recorder, InitialFrameOutcome::Masked);
     }
 }

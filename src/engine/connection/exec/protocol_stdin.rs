@@ -10,11 +10,14 @@ use std::io;
 use std::pin::Pin;
 use std::time::Duration;
 
+#[cfg(test)]
+use ortho_config::serde_json::{self, Value};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use super::super::acp_helpers::{self, OutcomeRecorder};
+use super::super::acp_helpers::{self, ForwardingContext, OutcomeRecorder};
+use super::super::acp_mask::MaskDecision;
 use super::super::acp_metrics::record_initial_frame_outcome;
 use super::super::acp_runtime::WriteCmd;
 use super::super::runtime_helpers::exec_failed;
@@ -53,9 +56,50 @@ pub(super) async fn send_masked_initialize_frame<R>(
 where
     R: AsyncRead + Unpin,
 {
+    let context = ForwardingContext::new(container_id, record_outcome);
     let decision =
-        acp_helpers::read_and_mask_initial_acp_frame(buffered_stdin, container_id).await?;
-    record_outcome(decision.outcome);
+        acp_helpers::read_and_mask_initial_acp_frame(buffered_stdin, context.container_id).await?;
+    record_and_send_decision(sender, context, decision).await
+}
+
+/// Send the first ACP frame through the channel using the supplied serializer.
+///
+/// `serialize` is a narrow seam so tests can exercise serialization-failure
+/// diagnostics and counting at the channel forwarding boundary while
+/// production passes `serde_json::to_vec`.
+#[cfg(test)]
+#[tracing::instrument(
+    name = "acp_initial_frame",
+    level = "debug",
+    skip_all,
+    fields(container_id = %context.container_id)
+)]
+pub(super) async fn send_masked_initialize_frame_with_serializer<R, F>(
+    buffered_stdin: &mut tokio::io::BufReader<R>,
+    sender: &tokio::sync::mpsc::Sender<WriteCmd>,
+    context: ForwardingContext<'_>,
+    serialize: F,
+) -> io::Result<bool>
+where
+    R: AsyncRead + Unpin,
+    F: FnOnce(&Value) -> Result<Vec<u8>, serde_json::Error>,
+{
+    let decision = acp_helpers::read_and_mask_initial_acp_frame_with_serializer(
+        buffered_stdin,
+        context.container_id,
+        serialize,
+    )
+    .await?;
+    record_and_send_decision(sender, context, decision).await
+}
+
+/// Record the single decision outcome and send decided bytes through `sender`.
+async fn record_and_send_decision(
+    sender: &tokio::sync::mpsc::Sender<WriteCmd>,
+    context: ForwardingContext<'_>,
+    decision: MaskDecision,
+) -> io::Result<bool> {
+    (context.record_outcome)(decision.outcome);
     if decision.bytes.is_empty() {
         return Ok(true);
     }

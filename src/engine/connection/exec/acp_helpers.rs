@@ -14,6 +14,8 @@ use std::io;
 use std::pin::Pin;
 
 use ortho_config::serde_json;
+#[cfg(test)]
+use ortho_config::serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt};
 
 use super::acp_mask::{MaskDecision, MaskFailure, mask_acp_initialize_frame};
@@ -60,6 +62,25 @@ impl ForwardUnchangedReason {
     }
 }
 
+/// Forwarding metadata shared by the first-frame forwarding boundaries.
+#[derive(Clone, Copy)]
+pub(super) struct ForwardingContext<'a> {
+    /// Target container identifier recorded in diagnostics and spans.
+    pub(super) container_id: &'a str,
+    /// Callback invoked once with the decision made for the first frame.
+    pub(super) record_outcome: OutcomeRecorder,
+}
+
+impl<'a> ForwardingContext<'a> {
+    /// Construct forwarding metadata for a first-frame boundary.
+    pub(super) const fn new(container_id: &'a str, record_outcome: OutcomeRecorder) -> Self {
+        Self {
+            container_id,
+            record_outcome,
+        }
+    }
+}
+
 /// Reads the first newline-delimited ACP frame from `buffered_stdin`, rewrites
 /// it by removing masked capabilities, and writes the result to `input`.
 ///
@@ -82,9 +103,50 @@ pub(super) async fn forward_initial_acp_frame_async<HostStdin>(
 where
     HostStdin: AsyncRead + Unpin,
 {
-    let decision = read_and_mask_initial_acp_frame(buffered_stdin, container_id).await?;
-    record_outcome(decision.outcome);
+    let context = ForwardingContext::new(container_id, record_outcome);
+    let decision = read_and_mask_initial_acp_frame(buffered_stdin, context.container_id).await?;
+    record_and_write_decision(input, context, &decision).await
+}
+
+/// Record the single decision outcome and write the decided bytes to `input`.
+async fn record_and_write_decision(
+    input: &mut Pin<Box<dyn AsyncWrite + Send>>,
+    context: ForwardingContext<'_>,
+    decision: &MaskDecision,
+) -> io::Result<()> {
+    (context.record_outcome)(decision.outcome);
     input.write_all(&decision.bytes).await
+}
+
+/// Rewrites and forwards the first ACP frame using the supplied serializer.
+///
+/// `serialize` is a narrow seam so tests can exercise serialization-failure
+/// diagnostics and counting at this forwarding boundary while production
+/// passes `serde_json::to_vec`.
+#[cfg(test)]
+#[tracing::instrument(
+    name = "acp_initial_frame",
+    level = "debug",
+    skip_all,
+    fields(container_id = %context.container_id)
+)]
+pub(super) async fn forward_initial_acp_frame_with_serializer<HostStdin, F>(
+    buffered_stdin: &mut tokio::io::BufReader<HostStdin>,
+    input: &mut Pin<Box<dyn AsyncWrite + Send>>,
+    context: ForwardingContext<'_>,
+    serialize: F,
+) -> io::Result<()>
+where
+    HostStdin: AsyncRead + Unpin,
+    F: FnOnce(&Value) -> Result<Vec<u8>, serde_json::Error>,
+{
+    let decision = read_and_mask_initial_acp_frame_with_serializer(
+        buffered_stdin,
+        context.container_id,
+        serialize,
+    )
+    .await?;
+    record_and_write_decision(input, context, &decision).await
 }
 
 /// Reads the first newline-delimited ACP frame from `buffered_stdin` and
@@ -105,6 +167,45 @@ pub(super) async fn read_and_mask_initial_acp_frame<HostStdin>(
 where
     HostStdin: AsyncRead + Unpin,
 {
+    read_and_mask_initial_acp_frame_with_decider(
+        buffered_stdin,
+        container_id,
+        mask_acp_initialize_frame,
+    )
+    .await
+}
+
+/// Read, diagnose, and decide the first ACP frame using `serialize`.
+///
+/// The serializer seam keeps the masker pure while allowing boundary tests to
+/// inject a serialization failure and verify its diagnostic and counted
+/// outcome.
+#[cfg(test)]
+pub(super) async fn read_and_mask_initial_acp_frame_with_serializer<HostStdin, F>(
+    buffered_stdin: &mut tokio::io::BufReader<HostStdin>,
+    container_id: &str,
+    serialize: F,
+) -> io::Result<MaskDecision>
+where
+    HostStdin: AsyncRead + Unpin,
+    F: FnOnce(&Value) -> Result<Vec<u8>, serde_json::Error>,
+{
+    read_and_mask_initial_acp_frame_with_decider(buffered_stdin, container_id, |frame| {
+        super::acp_mask::mask_acp_initialize_frame_with_serializer(frame, serialize)
+    })
+    .await
+}
+
+/// Read and diagnose the first ACP frame, using `decide` for its mask decision.
+async fn read_and_mask_initial_acp_frame_with_decider<HostStdin, M>(
+    buffered_stdin: &mut tokio::io::BufReader<HostStdin>,
+    container_id: &str,
+    decide: M,
+) -> io::Result<MaskDecision>
+where
+    HostStdin: AsyncRead + Unpin,
+    M: FnOnce(&[u8]) -> MaskDecision,
+{
     let mut first_frame = Vec::new();
     loop {
         match next_initial_frame_action(buffered_stdin, &mut first_frame).await? {
@@ -114,7 +215,7 @@ where
                 return Ok(MaskDecision::unchanged(first_frame, reason.outcome()));
             }
             InitialFrameAction::ForwardMasked => {
-                let decision = mask_acp_initialize_frame(&first_frame);
+                let decision = decide(&first_frame);
                 log_masking_decision(&decision, &first_frame, container_id);
                 return Ok(decision);
             }

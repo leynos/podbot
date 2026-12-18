@@ -221,3 +221,6 @@ mod property_tests;
 
 #[path = "protocol_acp_session_observability_tests.rs"]
 mod session_observability_tests;
+
+#[path = "protocol_acp_serialization_observability_tests.rs"]
+mod serialization_observability_tests;

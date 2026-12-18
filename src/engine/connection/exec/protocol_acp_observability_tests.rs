@@ -89,7 +89,7 @@ fn eof_frame_with_sentinel() -> Result<Vec<u8>, serde_json::Error> {
 }
 
 /// Capture scoped tracing and metrics on every poll of an awaited future.
-async fn capture_future<F>(future: F) -> (F::Output, String, RecordingMetrics)
+pub(super) async fn capture_future<F>(future: F) -> (F::Output, String, RecordingMetrics)
 where
     F: Future,
 {

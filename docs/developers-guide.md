@@ -474,8 +474,15 @@ src/engine/connection/exec/
     |                                        #   contract tests for initial-
     |                                        #   frame masking decisions and
     |                                        #   both async entry-point spans
-    +-- protocol_acp_property_tests.rs       # proptest boundary, outcome, and
-    |                                        #   chunk-splitting invariants
+    +-- protocol_acp_property_tests.rs       # proptest boundary, outcome,
+    |                                        #   remainder, and chunk-splitting
+    |                                        #   invariants
+    +-- protocol_acp_serialization_observability_tests.rs  # Injected
+    |                                                      #   serializer
+    |                                                      #   failure
+    |                                                      #   coverage at
+    |                                                      #   both forwarding
+    |                                                      #   boundaries
     +-- protocol_acp_session_observability_tests.rs  # Session-level wiring
                                                      #   container-id capture
                                                      #   tests for both routes
@@ -870,12 +877,16 @@ diagnostics are exercised through `read_and_mask_initial_acp_frame` under
 `#[tracing_test::traced_test]`, which installs one process-global subscriber
 before any callsite initializes so parallel tests cannot race the
 callsite-interest cache. The serialization failure path is exercised through
-the narrow `mask_acp_initialize_frame_with_serializer` seam, which accepts the
-serializer as a parameter so a test can inject `serde_json::Error::io(...)`;
-production passes `serde_json::to_vec`. On each failure branch, the decision
-retains the original bytes unchanged, including whitespace and line endings, so
-a serialization failure never forwards partial rewritten bytes. These helpers
-belong to this initial-frame masker, not general JSON or logging interfaces.
+the narrow serializer seams: the pure masker accepts a serializer through
+`mask_acp_initialize_frame_with_serializer`, and the forwarding boundaries
+expose `forward_initial_acp_frame_with_serializer` and
+`send_masked_initialize_frame_with_serializer` so tests can inject
+`serde_json::Error::io(...)` while still exercising the span, diagnostic, and
+counter. Production passes `serde_json::to_vec`. On each failure branch, the
+decision retains the original bytes unchanged, including whitespace and line
+endings, so a serialization failure never forwards partial rewritten bytes.
+These helpers belong to this initial-frame masker, not general JSON or logging
+interfaces.
 
 ##### ACP initialization observability contract
 
@@ -930,8 +941,11 @@ and local recorder guards across a current-thread runtime's `block_on` rather
 than relying on per-poll guards or process-global state. Property tests in
 `protocol_acp_property_tests.rs` cover frame lengths from zero through
 `MAX_FIRST_FRAME_BYTES + 32`, arbitrary newline positions or absence, and
-arbitrary chunk splits, asserting unchanged non-maskable bytes, the exact
-`oversized` boundary, and one counter event per decision.
+arbitrary chunk splits across the full input, including near-limit cuts. They
+assert unchanged non-maskable bytes, preserved unread remainder bytes, the exact
+`oversized` boundary, and one counter event per decision. Injected
+serialization failures are exercised at both forwarding boundaries in
+`protocol_acp_serialization_observability_tests.rs`.
 
 #### 8.2.2. ACP runtime denylist enforcement contract
 
