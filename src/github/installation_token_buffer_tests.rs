@@ -189,3 +189,37 @@ fn rejects_one_hour_buffer_and_new_rejects_larger(acquired_at: SystemTime) {
         "buffers above the one-hour lifetime must fail metadata construction: {oversized:?}",
     );
 }
+
+#[rstest]
+fn post_request_now_tracks_monotonic_elapsed(acquired_at: SystemTime) {
+    let elapsed = Duration::from_secs(42);
+    let now = post_request_now(acquired_at, elapsed)
+        .expect("acquiring a timestamp 42 seconds later should be representable");
+    let expected = acquired_at
+        .checked_add(elapsed)
+        .expect("expected timestamp should be representable");
+
+    assert_eq!(
+        now, expected,
+        "post-request clock must advance by the monotonic elapsed time",
+    );
+}
+
+#[rstest]
+fn one_hour_buffer_rejects_after_backwards_clock_adjustment(acquired_at: SystemTime) {
+    let one_hour = Duration::from_secs(3_600);
+    let expires_at = acquired_at
+        .checked_add(one_hour)
+        .expect("one-hour expiry should be representable");
+    // `post_request_now` ignores the wall clock, so a backwards wall-clock
+    // jump during the request cannot push `now` behind `acquired_at`.
+    let now = post_request_now(acquired_at, Duration::ZERO)
+        .expect("unchanged timestamp should be representable");
+    let result = ensure_expiry_outside_buffer(now, expires_at, one_hour);
+
+    assert!(
+        matches!(result, Err(GitHubError::TokenExpired)),
+        "a one-hour buffer must reject a one-hour token despite a backwards clock adjustment, \
+         got: {result:?}",
+    );
+}

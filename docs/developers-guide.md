@@ -1318,7 +1318,10 @@ borrowing rule as the classifier:
   token with `GitHubError::TokenExpired` whenever
   `expires_at <= now + expiry_buffer`. It compares the remaining lifetime
   against the buffer instead of adding to `now`, avoiding clock overflow, and
-  `acquire_with_octocrab_installation` calls it with a post-request `now`.
+  `acquire_with_octocrab_installation` calls it with a post-request `now`
+  derived by `post_request_now` from `acquired_at` plus the monotonic elapsed
+  time, so backwards wall-clock adjustments cannot inflate the remaining
+  lifetime.
 
 Keep this section consistent with the Rustdoc on those helpers.
 

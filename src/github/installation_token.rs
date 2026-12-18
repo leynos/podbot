@@ -203,12 +203,30 @@ pub(super) async fn acquire_with_octocrab_installation(
     };
     let token = secret.expose_secret().to_owned();
     let access_token = InstallationAccessToken::new(token, acquired_at, expiry_buffer)?;
-    // Sample `now` after the awaited request: a slow response can consume
-    // enough of the token lifetime to leave it inside the refresh buffer.
-    let now = SystemTime::now();
+    // Derive the post-request `now` from the pre-request wall-clock sample and
+    // the monotonic elapsed time: a backwards wall-clock adjustment during the
+    // request must not inflate the token's remaining lifetime past the buffer.
+    let now = post_request_now(acquired_at, started_at.elapsed())?;
     ensure_expiry_outside_buffer(now, access_token.expires_at(), expiry_buffer)?;
     access_token.log_timing(installation_id, expiry_buffer);
     Ok(access_token)
+}
+
+/// Computes the post-request wall-clock instant from the pre-request sample and
+/// the monotonic elapsed duration.
+///
+/// Deriving `now` this way keeps the acquisition guard monotonic: sampling
+/// [`SystemTime::now`] again after the request would let a backwards clock
+/// adjustment make a token appear to have more remaining lifetime than it has.
+///
+/// # Errors
+///
+/// Returns [`GitHubError::TokenExpired`] when adding `elapsed` to
+/// `acquired_at` would overflow the clock.
+fn post_request_now(acquired_at: SystemTime, elapsed: Duration) -> Result<SystemTime, GitHubError> {
+    acquired_at
+        .checked_add(elapsed)
+        .ok_or(GitHubError::TokenExpired)
 }
 
 /// Ensures a token's expiry lies strictly beyond `now + expiry_buffer`.
