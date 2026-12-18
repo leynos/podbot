@@ -220,44 +220,42 @@ fn library_result_from_exec(result: podbot::error::Result<CommandOutcome>) -> Li
     }
 }
 
-#[when("the library exec function is called")]
-fn when_exec_called(library_boundary_state: &LibraryBoundaryState) -> StepResult<()> {
+/// Run `occurrences` executions through one injected `ExecContext` and
+/// collect their scenario-state results.
+fn run_exec_calls(
+    library_boundary_state: &LibraryBoundaryState,
+    occurrences: usize,
+) -> StepResult<Vec<LibraryResult>> {
     let should_fail = library_boundary_state
         .create_exec_should_fail
         .get()
         .unwrap_or(false);
     let request = build_exec_request(library_boundary_state)?;
-    let client = build_exec_client(should_fail, 1);
-
+    let client = build_exec_client(should_fail, occurrences);
     let runtime =
         tokio::runtime::Runtime::new().map_err(|e| format!("failed to create runtime: {e}"))?;
     let context = ExecContext::with_client_for_tests(client, runtime.handle());
-    let result = context.exec(&request);
 
-    library_boundary_state
-        .exec_result
-        .set(library_result_from_exec(result));
+    Ok((0..occurrences)
+        .map(|_| library_result_from_exec(context.exec(&request)))
+        .collect())
+}
+
+#[when("the library exec function is called")]
+fn when_exec_called(library_boundary_state: &LibraryBoundaryState) -> StepResult<()> {
+    let results = run_exec_calls(library_boundary_state, 1)?;
+    let result = results
+        .into_iter()
+        .next()
+        .ok_or_else(|| String::from("exec call should produce a result"))?;
+    library_boundary_state.exec_result.set(result);
     Ok(())
 }
 
 #[when("the library exec function is called twice on one context")]
 fn when_exec_called_twice(library_boundary_state: &LibraryBoundaryState) -> StepResult<()> {
-    let should_fail = library_boundary_state
-        .create_exec_should_fail
-        .get()
-        .unwrap_or(false);
-    let request = build_exec_request(library_boundary_state)?;
-    let client = build_exec_client(should_fail, 2);
-
-    let runtime =
-        tokio::runtime::Runtime::new().map_err(|e| format!("failed to create runtime: {e}"))?;
-    let context = ExecContext::with_client_for_tests(client, runtime.handle());
-    let first = library_result_from_exec(context.exec(&request));
-    let second = library_result_from_exec(context.exec(&request));
-
-    library_boundary_state
-        .repeated_exec_results
-        .set(vec![first, second]);
+    let results = run_exec_calls(library_boundary_state, 2)?;
+    library_boundary_state.repeated_exec_results.set(results);
     Ok(())
 }
 
