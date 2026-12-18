@@ -117,6 +117,38 @@ where
     (output, logs.contents(), recorder)
 }
 
+/// Captured observability and output from one direct forwarding attempt.
+struct InitialFrameCapture {
+    logs: String,
+    recorder: RecordingMetrics,
+    forwarded: Vec<u8>,
+}
+
+/// Run the direct initial-frame route under scoped capture.
+async fn forward_initial_frame_captured(frame: &[u8]) -> io::Result<InitialFrameCapture> {
+    let host_stdin = build_host_stdin(frame).await?;
+    let mut buffered_stdin = tokio::io::BufReader::with_capacity(STDIN_BUFFER_CAPACITY, host_stdin);
+    let input_writer = RecordingWriter::new();
+    let captured_input = input_writer.clone();
+    let mut container_input: Pin<Box<dyn AsyncWrite + Send>> = Box::pin(input_writer);
+
+    let (result, logs, recorder) = capture_future(async {
+        forward_initial_acp_frame_async(
+            &mut buffered_stdin,
+            &mut container_input,
+            TEST_CONTAINER_ID,
+        )
+        .await
+    })
+    .await;
+    result?;
+    Ok(InitialFrameCapture {
+        logs,
+        recorder,
+        forwarded: captured_input.snapshot(),
+    })
+}
+
 fn assert_single_counter_event(recorder: &RecordingMetrics, expected_outcome: &str) {
     let events = recorder.events();
     assert_eq!(
@@ -241,103 +273,67 @@ fn masking_decisions_log_container_id_and_record_one_counter(#[case] case: SyncD
     assert_diagnostics_content(&logs, false);
 }
 
-#[tokio::test]
-async fn oversized_initial_frame_records_metric_and_logs_container_id() {
-    let mut oversized = vec![b'x'; MAX_FIRST_FRAME_BYTES + 1];
+/// Frame fixtures for the direct initial-frame forwarding route.
+#[derive(Clone, Copy, Debug)]
+enum DirectForwardingCase {
+    Oversized,
+    EofBeforeNewline,
+    Masked,
+}
+
+impl DirectForwardingCase {
+    fn frame(self) -> Result<Vec<u8>, serde_json::Error> {
+        match self {
+            Self::Oversized => Ok(oversized_frame_with_sentinel()),
+            Self::EofBeforeNewline => eof_frame_with_sentinel(),
+            Self::Masked => initialize_frame_with_sentinel(b"\n"),
+        }
+    }
+}
+
+fn oversized_frame_with_sentinel() -> Vec<u8> {
+    let mut frame = vec![b'x'; MAX_FIRST_FRAME_BYTES + 1];
     let sentinel = PAYLOAD_SENTINEL.as_bytes();
-    let prefix = oversized
+    let prefix = frame
         .get_mut(..sentinel.len())
-        .expect("fixture should start with the sentinel");
+        .expect("oversized frame should hold the payload sentinel");
     prefix.copy_from_slice(sentinel);
-
-    let host_stdin = build_host_stdin(&oversized)
-        .await
-        .expect("host stdin should accept oversized bytes");
-    let mut buffered_stdin = tokio::io::BufReader::with_capacity(STDIN_BUFFER_CAPACITY, host_stdin);
-    let input_writer = RecordingWriter::new();
-    let captured_input = input_writer.clone();
-    let mut container_input: Pin<Box<dyn AsyncWrite + Send>> = Box::pin(input_writer);
-
-    let (result, logs, recorder) = capture_future(async {
-        forward_initial_acp_frame_async(
-            &mut buffered_stdin,
-            &mut container_input,
-            TEST_CONTAINER_ID,
-        )
-        .await
-    })
-    .await;
-    result.expect("oversized initial frame forwarding should succeed");
-
-    assert_single_counter_event(&recorder, "oversized");
-    assert_diagnostics_content(&logs, true);
-    assert_eq!(
-        captured_input.snapshot().len(),
-        MAX_FIRST_FRAME_BYTES,
-        "only the bounded first-frame buffer should be forwarded before streaming resumes"
-    );
+    frame
 }
 
+#[rstest]
+#[case::oversized(DirectForwardingCase::Oversized, "oversized")]
+#[case::eof_before_newline(DirectForwardingCase::EofBeforeNewline, "eof_before_newline")]
+#[case::masked(DirectForwardingCase::Masked, "masked")]
 #[tokio::test]
-async fn eof_before_newline_records_metric_and_logs_container_id() {
-    let frame = eof_frame_with_sentinel().expect("EOF fixture should serialize");
-    let host_stdin = build_host_stdin(&frame)
+async fn direct_route_records_metric_and_logs_container_id(
+    #[case] case: DirectForwardingCase,
+    #[case] expected_outcome: &str,
+) {
+    let frame = case
+        .frame()
+        .expect("direct forwarding fixture should serialize");
+    let capture = forward_initial_frame_captured(&frame)
         .await
-        .expect("host stdin should accept EOF fixture");
-    let mut buffered_stdin = tokio::io::BufReader::with_capacity(STDIN_BUFFER_CAPACITY, host_stdin);
-    let input_writer = RecordingWriter::new();
-    let captured_input = input_writer.clone();
-    let mut container_input: Pin<Box<dyn AsyncWrite + Send>> = Box::pin(input_writer);
+        .expect("direct initial frame forwarding should succeed");
 
-    let (result, logs, recorder) = capture_future(async {
-        forward_initial_acp_frame_async(
-            &mut buffered_stdin,
-            &mut container_input,
-            TEST_CONTAINER_ID,
-        )
-        .await
-    })
-    .await;
-    result.expect("EOF initial frame forwarding should succeed");
-
-    assert_single_counter_event(&recorder, "eof_before_newline");
-    assert_diagnostics_content(&logs, true);
-    assert_eq!(
-        captured_input.snapshot(),
-        frame,
-        "EOF fixture should be forwarded unchanged"
-    );
-}
-
-#[tokio::test]
-async fn masked_initial_frame_emits_span_and_records_metric() {
-    let frame = initialize_frame_with_sentinel(b"\n").expect("initialize frame should serialize");
-    let host_stdin = build_host_stdin(&frame)
-        .await
-        .expect("host stdin should accept initialize frame");
-    let mut buffered_stdin = tokio::io::BufReader::with_capacity(STDIN_BUFFER_CAPACITY, host_stdin);
-    let input_writer = RecordingWriter::new();
-    let captured_input = input_writer.clone();
-    let mut container_input: Pin<Box<dyn AsyncWrite + Send>> = Box::pin(input_writer);
-
-    let (result, logs, recorder) = capture_future(async {
-        forward_initial_acp_frame_async(
-            &mut buffered_stdin,
-            &mut container_input,
-            TEST_CONTAINER_ID,
-        )
-        .await
-    })
-    .await;
-    result.expect("masked initial frame forwarding should succeed");
-
-    assert_single_counter_event(&recorder, "masked");
-    assert_diagnostics_content(&logs, true);
-    assert_ne!(
-        captured_input.snapshot(),
-        frame,
-        "maskable initialize frame should be rewritten"
-    );
+    assert_single_counter_event(&capture.recorder, expected_outcome);
+    assert_diagnostics_content(&capture.logs, true);
+    match case {
+        DirectForwardingCase::Oversized => assert_eq!(
+            capture.forwarded.len(),
+            MAX_FIRST_FRAME_BYTES,
+            "only the bounded first-frame buffer should be forwarded before streaming resumes"
+        ),
+        DirectForwardingCase::EofBeforeNewline => assert_eq!(
+            capture.forwarded, frame,
+            "EOF fixture should be forwarded unchanged"
+        ),
+        DirectForwardingCase::Masked => assert_ne!(
+            capture.forwarded, frame,
+            "maskable initialize frame should be rewritten"
+        ),
+    }
 }
 
 #[tokio::test]
