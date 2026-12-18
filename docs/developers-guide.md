@@ -409,12 +409,6 @@ src/engine/connection/exec/
 |                        #   sink; owns bounded WriteCmd mpsc plumbing,
 |                        #   synthesized denial responses, and tracing
 |                        #   diagnostics for denials and fallback events
-+-- acp_test_support.rs  # Test-only ACP session harness, recording writer,
-|                        #   frame builders, and async policy-session helper
-+-- acp_adversarial_support.rs
-|                        # Test-only scripted stdin reader, observed reader,
-|                        #   probe writer, poll_once, and eventual-drop helpers
-|                        #   for cancellation and shutdown-race tests
 +-- attached.rs          # Attached-mode session, terminal resize,
 |                        #   SIGWINCH handling, stdin echo forwarding
 +-- terminal.rs          # Terminal size detection (stty), resize helpers,
@@ -467,12 +461,8 @@ src/engine/connection/exec/
     |                                 #   initialize, malformed pass-through,
     |                                 #   unblocked pass-through)
     +-- protocol_acp_forwarding_tests.rs  # Forwarding path tests: rewrite
-    |                                     #   enabled/disabled flag, oversized
-    |                                     #   frame timeout safety
-    +-- protocol_acp_cancellation_tests.rs  # Cancellation and IO-failure tests
-    |                                       #   for first-frame buffering
-    +-- protocol_acp_cancellation_task_tests.rs  # Task abort, coordinator
-                                                  #   race, and isolation tests
+                                          #   enabled/disabled flag, oversized
+                                          #   frame timeout safety
 ```
 
 ### 3.1. Execution modes
