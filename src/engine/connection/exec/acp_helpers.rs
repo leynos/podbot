@@ -47,8 +47,9 @@ enum InitialFrameAction {
 /// Reason why the first ACP frame is forwarded without capability rewriting.
 #[derive(Clone, Copy)]
 enum ForwardUnchangedReason {
-    /// The frame exceeded [`MAX_FIRST_FRAME_BYTES`] before a newline was found.
-    ExceededMaximumSize,
+    /// The bounded reader reached [`MAX_FIRST_FRAME_BYTES`] without finding a
+    /// newline, so it stopped without waiting for another byte.
+    MaximumSizeReached,
     /// Host stdin reached EOF before a newline-delimited frame was complete.
     EofBeforeNewline,
 }
@@ -57,8 +58,8 @@ enum ForwardUnchangedReason {
 /// it by removing masked capabilities, and writes the result to `input`.
 ///
 /// `container_id` identifies the target container in masking diagnostics.
-/// If the frame exceeds [`MAX_FIRST_FRAME_BYTES`] before a newline is found,
-/// or if EOF is reached first, the buffered bytes are forwarded unchanged.
+/// If [`MAX_FIRST_FRAME_BYTES`] bytes are buffered without a newline, or if EOF
+/// is reached first, the buffered bytes are forwarded unchanged.
 #[tracing::instrument(
     name = "acp_initial_frame",
     level = "debug",
@@ -83,9 +84,9 @@ where
 /// `initialize` request.
 ///
 /// `container_id` identifies the target container in masking diagnostics.
-/// If the frame exceeds [`MAX_FIRST_FRAME_BYTES`] before a newline is found,
-/// or if EOF is reached first, the buffered bytes are returned unchanged so
-/// the caller can forward them verbatim.
+/// If [`MAX_FIRST_FRAME_BYTES`] bytes are buffered without a newline, or if EOF
+/// is reached first, the buffered bytes are returned unchanged so the caller
+/// can forward them verbatim.
 pub(super) async fn read_and_mask_initial_acp_frame<HostStdin>(
     buffered_stdin: &mut tokio::io::BufReader<HostStdin>,
     container_id: &str,
@@ -118,7 +119,7 @@ where
 {
     if first_frame.len() == MAX_FIRST_FRAME_BYTES {
         return Ok(InitialFrameAction::ForwardUnchanged(
-            ForwardUnchangedReason::ExceededMaximumSize,
+            ForwardUnchangedReason::MaximumSizeReached,
         ));
     }
 
@@ -141,8 +142,8 @@ where
 /// Emit a debug trace for a frame forwarded without rewriting.
 fn log_unmodified_forwarding(reason: ForwardUnchangedReason, bytes: usize, container_id: &str) {
     match reason {
-        ForwardUnchangedReason::ExceededMaximumSize => {
-            log_exceeded_maximum_size(bytes, container_id);
+        ForwardUnchangedReason::MaximumSizeReached => {
+            log_maximum_size_reached(bytes, container_id);
             report_outcome(InitialFrameOutcome::Oversized);
         }
         ForwardUnchangedReason::EofBeforeNewline => {
@@ -152,12 +153,12 @@ fn log_unmodified_forwarding(reason: ForwardUnchangedReason, bytes: usize, conta
     }
 }
 
-/// Emit a debug trace when the first frame exceeded the size limit.
-fn log_exceeded_maximum_size(bytes: usize, container_id: &str) {
+/// Emit a debug trace when the first frame reached the size limit.
+fn log_maximum_size_reached(bytes: usize, container_id: &str) {
     tracing::debug!(
         container_id = %container_id,
         bytes,
-        "ACP first frame exceeded maximum size; forwarding without rewrite"
+        "ACP first frame reached maximum size; forwarding without rewrite"
     );
 }
 

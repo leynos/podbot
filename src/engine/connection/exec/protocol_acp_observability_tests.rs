@@ -1,10 +1,8 @@
 //! Observability contract tests for ACP initialization-frame masking.
 //!
 //! Each case captures `tracing` events and `metrics` counters through scoped,
-//! non-global dispatchers and recorders attached to the awaited future. The
-//! assertions cover container identifiers in logs, bounded outcome counters,
-//! the DEBUG `acp_initial_frame` span on both async routes, and the absence of
-//! frame payloads from diagnostics.
+//! non-global dispatchers and recorders. Assertions verify event and span
+//! fields, bounded counters, and the absence of frame payloads.
 
 use std::future::Future;
 use std::io;
@@ -19,8 +17,9 @@ use crate::engine::connection::exec::acp_helpers::{
 };
 use crate::engine::connection::exec::acp_runtime::WriteCmd;
 use crate::engine::connection::exec::acp_test_support::{
-    RecordingWriter, SharedLogBuffer, TEST_CONTAINER_ID, build_host_stdin, debug_tracing_dispatch,
-    with_debug_tracing, with_recorded_metrics,
+    RecordingWriter, SharedLogBuffer, TEST_CONTAINER_ID, assert_event_fields, assert_no_payload,
+    assert_span_fields, build_host_stdin, debug_tracing_dispatch, with_debug_tracing,
+    with_recorded_metrics,
 };
 use crate::engine::connection::exec::protocol::STDIN_BUFFER_CAPACITY;
 use crate::engine::connection::exec::protocol::stdin_io::send_masked_initialize_frame;
@@ -187,21 +186,15 @@ fn assert_single_counter_event(recorder: &RecordingMetrics, expected_outcome: &s
     );
 }
 
-fn assert_diagnostics_content(logs: &str, expect_span: bool) {
-    assert!(
-        logs.contains(TEST_CONTAINER_ID),
-        "diagnostic output should include the container identifier: {logs}"
-    );
-    assert!(
-        !logs.contains(PAYLOAD_SENTINEL),
-        "diagnostic output must not reveal frame payload text: {logs}"
-    );
-    if expect_span {
-        assert!(
-            logs.contains(EXPECTED_SPAN),
-            "diagnostic output should include the {EXPECTED_SPAN} span: {logs}"
-        );
+const MASKED_FRAME_MESSAGE: &str = "ACP initialize frame masked and forwarded";
+
+fn assert_diagnostics_content(logs: &str, expected_event: &str, expect_span: bool) {
+    let expected_span = expect_span.then_some(EXPECTED_SPAN);
+    assert_event_fields(logs, expected_span, expected_event, TEST_CONTAINER_ID);
+    if let Some(scope) = expected_span {
+        assert_span_fields(logs, scope, TEST_CONTAINER_ID);
     }
+    assert_no_payload(logs, PAYLOAD_SENTINEL);
 }
 
 /// Masking decisions exercised by the synchronous observability table.
@@ -229,6 +222,19 @@ impl SyncDecisionCase {
             Self::NotMaskable => session_new_frame_with_sentinel(),
             Self::MalformedJson => malformed_frame_with_sentinel(),
             Self::SerializationFailure => serialization_failure_frame(),
+        }
+    }
+
+    const fn event_message(self) -> &'static str {
+        match self {
+            Self::Masked => MASKED_FRAME_MESSAGE,
+            Self::NotMaskable => {
+                "ACP frame is not a maskable initialize request; forwarding unchanged"
+            }
+            Self::MalformedJson => "ACP frame JSON deserialization failed; forwarding unchanged",
+            Self::SerializationFailure => {
+                "ACP frame JSON serialization failed after masking; forwarding unchanged"
+            }
         }
     }
 
@@ -270,13 +276,14 @@ fn masking_decisions_log_container_id_and_record_one_counter(#[case] case: SyncD
     }
 
     assert_single_counter_event(&recorder, case.outcome_label());
-    assert_diagnostics_content(&logs, false);
+    assert_diagnostics_content(&logs, case.event_message(), false);
 }
 
 /// Frame fixtures for the direct initial-frame forwarding route.
 #[derive(Clone, Copy, Debug)]
 enum DirectForwardingCase {
     Oversized,
+    ExactLimitEof,
     EofBeforeNewline,
     Masked,
 }
@@ -284,25 +291,39 @@ enum DirectForwardingCase {
 impl DirectForwardingCase {
     fn frame(self) -> Result<Vec<u8>, serde_json::Error> {
         match self {
-            Self::Oversized => Ok(oversized_frame_with_sentinel()),
+            Self::Oversized => Ok(sentinel_filled_frame(MAX_FIRST_FRAME_BYTES + 1)),
+            Self::ExactLimitEof => Ok(sentinel_filled_frame(MAX_FIRST_FRAME_BYTES)),
             Self::EofBeforeNewline => eof_frame_with_sentinel(),
             Self::Masked => initialize_frame_with_sentinel(b"\n"),
         }
     }
+
+    const fn event_message(self) -> &'static str {
+        match self {
+            Self::Oversized | Self::ExactLimitEof => {
+                "ACP first frame reached maximum size; forwarding without rewrite"
+            }
+            Self::EofBeforeNewline => {
+                "ACP stdin reached EOF before newline; forwarding without rewrite"
+            }
+            Self::Masked => MASKED_FRAME_MESSAGE,
+        }
+    }
 }
 
-fn oversized_frame_with_sentinel() -> Vec<u8> {
-    let mut frame = vec![b'x'; MAX_FIRST_FRAME_BYTES + 1];
+fn sentinel_filled_frame(len: usize) -> Vec<u8> {
+    let mut frame = vec![b'x'; len];
     let sentinel = PAYLOAD_SENTINEL.as_bytes();
     let prefix = frame
         .get_mut(..sentinel.len())
-        .expect("oversized frame should hold the payload sentinel");
+        .expect("frame should hold the payload sentinel");
     prefix.copy_from_slice(sentinel);
     frame
 }
 
 #[rstest]
 #[case::oversized(DirectForwardingCase::Oversized, "oversized")]
+#[case::exact_limit_eof(DirectForwardingCase::ExactLimitEof, "oversized")]
 #[case::eof_before_newline(DirectForwardingCase::EofBeforeNewline, "eof_before_newline")]
 #[case::masked(DirectForwardingCase::Masked, "masked")]
 #[tokio::test]
@@ -318,17 +339,19 @@ async fn direct_route_records_metric_and_logs_container_id(
         .expect("direct initial frame forwarding should succeed");
 
     assert_single_counter_event(&capture.recorder, expected_outcome);
-    assert_diagnostics_content(&capture.logs, true);
+    assert_diagnostics_content(&capture.logs, case.event_message(), true);
     match case {
         DirectForwardingCase::Oversized => assert_eq!(
             capture.forwarded.len(),
             MAX_FIRST_FRAME_BYTES,
             "only the bounded first-frame buffer should be forwarded before streaming resumes"
         ),
-        DirectForwardingCase::EofBeforeNewline => assert_eq!(
-            capture.forwarded, frame,
-            "EOF fixture should be forwarded unchanged"
-        ),
+        DirectForwardingCase::ExactLimitEof | DirectForwardingCase::EofBeforeNewline => {
+            assert_eq!(
+                capture.forwarded, frame,
+                "EOF fixture should be forwarded unchanged"
+            );
+        }
         DirectForwardingCase::Masked => assert_ne!(
             capture.forwarded, frame,
             "maskable initialize frame should be rewritten"
@@ -353,6 +376,7 @@ async fn channel_route_masked_frame_emits_span_and_records_metric() {
         result.expect("channel masking should succeed"),
         "caller should continue pumping after the masked frame is queued"
     );
+    assert_diagnostics_content(&logs, MASKED_FRAME_MESSAGE, true);
 
     let command = receiver
         .recv()
@@ -371,5 +395,4 @@ async fn channel_route_masked_frame_emits_span_and_records_metric() {
     }
 
     assert_single_counter_event(&recorder, "masked");
-    assert_diagnostics_content(&logs, true);
 }

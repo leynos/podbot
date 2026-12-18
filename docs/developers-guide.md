@@ -877,10 +877,16 @@ channel route (`forward_host_stdin_to_channel`) produce identical outcomes.
 | `deserialization_failed` | Frame JSON parsing failed; original bytes forwarded           |
 | `serialization_failed`   | Rewritten frame serialization failed; original bytes retained |
 | `not_maskable`           | Frame was not a maskable initialize request                   |
-| `oversized`              | Frame exceeded `MAX_FIRST_FRAME_BYTES` before a newline       |
-| `eof_before_newline`     | Host stdin reached EOF before a newline-delimited frame       |
+| `oversized`              | `MAX_FIRST_FRAME_BYTES` reached without a newline; fallback   |
+| `eof_before_newline`     | Host stdin reached EOF before the limit, with no newline      |
 
 _Table 4: Bounded ACP initial-frame outcome labels._
+
+The bounded reader stops as soon as `MAX_FIRST_FRAME_BYTES` bytes are buffered
+without a newline and forwards those bytes unchanged without waiting for EOF.
+An exact-limit frame followed by EOF is therefore recorded as `oversized`, not
+`eof_before_newline`; `eof_before_newline` requires observing EOF before the
+limit is reached.
 
 Both async initial-frame entry points, `forward_initial_acp_frame_async` and
 `send_masked_initialize_frame`, carry a DEBUG-level tracing span named

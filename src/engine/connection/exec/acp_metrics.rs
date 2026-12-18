@@ -15,7 +15,7 @@ pub(super) enum InitialFrameOutcome {
     SerializationFailed,
     /// The frame was not a maskable `initialize` request.
     NotMaskable,
-    /// The frame exceeded the first-frame byte limit before a newline.
+    /// The bounded read reached the first-frame byte limit without a newline.
     Oversized,
     /// Host stdin reached end of file before a newline-delimited frame.
     EofBeforeNewline,
