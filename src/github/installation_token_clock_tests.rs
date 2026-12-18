@@ -1,7 +1,7 @@
 //! Adapter-level clock sampling tests for installation-token acquisition.
 //!
 //! Exercise [`acquire_with_clock`] with a scripted clock to validate sampling
-//! order, delay handling, wall-clock adjustments, and rejection observability.
+//! order, delay handling, and wall-clock adjustments.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -19,7 +19,7 @@ use crate::github::test_support::RecordingMetrics;
 
 /// Opaque monotonic mark issued by [`FakeClock`].
 #[derive(Clone, Copy)]
-struct FakeMark(u64);
+pub(super) struct FakeMark(u64);
 
 /// Ordered clock operation recorded by [`FakeClock`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -40,12 +40,12 @@ struct FakeClockState {
 }
 
 /// Clock returning scripted wall-clock and monotonic samples.
-struct FakeClock {
+pub(super) struct FakeClock {
     state: Arc<Mutex<FakeClockState>>,
 }
 
 impl FakeClock {
-    fn new(
+    pub(super) fn new(
         wall_samples: impl IntoIterator<Item = SystemTime>,
         mark_times: impl IntoIterator<Item = Duration>,
     ) -> Self {
@@ -143,17 +143,31 @@ impl ExposeSecret<str> for ProbeSecret {
     }
 }
 
-fn current_thread_runtime() -> tokio::runtime::Runtime {
+pub(super) fn current_thread_runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("current-thread runtime should build")
 }
 
-fn run_scripted_acquisition(clock: &FakeClock, buffer: Duration) -> AcquisitionOutcome {
+pub(super) fn run_scripted_acquisition(clock: &FakeClock, buffer: Duration) -> AcquisitionOutcome {
     current_thread_runtime().block_on(acquire_with_clock(clock, buffer, |_chrono_buffer| async {
         Ok(SecretString::from(String::from(FIXTURE_TOKEN)))
     }))
+}
+
+fn assert_rejected_at(
+    clock: &FakeClock,
+    buffer: Duration,
+    expected_now: SystemTime,
+    message: &str,
+) {
+    match run_scripted_acquisition(clock, buffer) {
+        AcquisitionOutcome::Expired { rejection, .. } => {
+            assert_eq!(rejection.now, Some(expected_now), "{message}");
+        }
+        other => panic!("{message}: {other:?}"),
+    }
 }
 
 #[rstest]
@@ -240,90 +254,55 @@ fn adapter_sampling_rejects_forward_clock_adjustment(acquired_at: SystemTime) {
     );
 }
 
-#[rstest]
-fn adapter_sampling_rejects_forward_adjustment_followed_by_delay(acquired_at: SystemTime) {
-    let clock = FakeClock::new(
-        [acquired_at, timestamp_after(acquired_at, 3_500)],
-        [
-            Duration::from_secs(0),
-            Duration::from_secs(0),
-            Duration::from_secs(1),
-            Duration::from_secs(1),
-            Duration::from_secs(201),
-        ],
-    );
-
-    let outcome = run_scripted_acquisition(&clock, Duration::from_secs(50));
-
-    match outcome {
-        AcquisitionOutcome::Expired { rejection, .. } => {
-            assert_eq!(
-                rejection.now,
-                Some(timestamp_after(acquired_at, 3_700)),
-                "the post-request wall sample must advance by elapsed time to the guard decision",
-            );
-        }
-        other => panic!("forward adjustment followed by delay must reject: {other:?}"),
-    }
+#[derive(Clone, Copy)]
+struct PauseScenario {
+    wall_offset_secs: i64,
+    mark_secs: [u64; 5],
+    buffer_secs: u64,
+    expected_elapsed_secs: i64,
+    message: &'static str,
 }
 
 #[rstest]
-fn adapter_sampling_rejects_backwards_adjustment_with_pause_before_final_mark(
+#[case::forward_adjustment_followed_by_delay(PauseScenario {
+    wall_offset_secs: 3_500,
+    mark_secs: [0, 0, 1, 1, 201],
+    buffer_secs: 50,
+    expected_elapsed_secs: 3_700,
+    message: "the post-request wall sample must advance by elapsed time to the guard decision",
+})]
+#[case::backwards_adjustment_with_pause_before_final_mark(PauseScenario {
+    wall_offset_secs: -499,
+    mark_secs: [0, 1, 2, 200, 401],
+    buffer_secs: 3_300,
+    expected_elapsed_secs: 401,
+    message: "the monotonic estimate must include a pause before the shared final mark",
+})]
+#[case::pause_after_wall_sample(PauseScenario {
+    wall_offset_secs: 3_400,
+    mark_secs: [0, 0, 1, 1, 201],
+    buffer_secs: 50,
+    expected_elapsed_secs: 3_600,
+    message: "a pause after the wall sample must advance the wall estimate through the same final mark",
+})]
+fn adapter_sampling_rejects_clock_adjustment_with_pause(
     acquired_at: SystemTime,
+    #[case] scenario: PauseScenario,
 ) {
     let clock = FakeClock::new(
-        [acquired_at, timestamp_after(acquired_at, -499)],
         [
-            Duration::from_secs(0),
-            Duration::from_secs(1),
-            Duration::from_secs(2),
-            Duration::from_secs(200),
-            Duration::from_secs(401),
+            acquired_at,
+            timestamp_after(acquired_at, scenario.wall_offset_secs),
         ],
+        scenario.mark_secs.map(Duration::from_secs),
     );
 
-    let outcome = run_scripted_acquisition(&clock, Duration::from_secs(3_300));
-
-    match outcome {
-        AcquisitionOutcome::Expired { rejection, .. } => {
-            assert_eq!(
-                rejection.now,
-                Some(timestamp_after(acquired_at, 401)),
-                "the monotonic estimate must include a pause before the shared final mark",
-            );
-        }
-        other => panic!("backwards adjustment with a pause must reject: {other:?}"),
-    }
-}
-
-#[rstest]
-fn adapter_sampling_rejects_pause_after_wall_sample(acquired_at: SystemTime) {
-    // A pause after the wall sample would have left wall_elapsed at zero when
-    // the old separate elapsed reads ran before the pause; sharing one final
-    // mark advances the wall estimate by the whole pause and rejects the token.
-    let clock = FakeClock::new(
-        [acquired_at, timestamp_after(acquired_at, 3_400)],
-        [
-            Duration::from_secs(0),
-            Duration::from_secs(0),
-            Duration::from_secs(1),
-            Duration::from_secs(1),
-            Duration::from_secs(201),
-        ],
+    assert_rejected_at(
+        &clock,
+        Duration::from_secs(scenario.buffer_secs),
+        timestamp_after(acquired_at, scenario.expected_elapsed_secs),
+        scenario.message,
     );
-
-    let outcome = run_scripted_acquisition(&clock, Duration::from_secs(50));
-
-    match outcome {
-        AcquisitionOutcome::Expired { rejection, .. } => {
-            assert_eq!(
-                rejection.now,
-                Some(timestamp_after(acquired_at, 3_600)),
-                "a pause after the wall sample must advance the wall estimate through the same final mark",
-            );
-        }
-        other => panic!("a pause before the final mark must reject: {other:?}"),
-    }
 }
 
 #[rstest]
@@ -345,56 +324,4 @@ fn adapter_sampling_accepts_token_beyond_buffer(acquired_at: SystemTime, expiry_
     let token = result.expect("token beyond the buffer should be accepted");
     assert_eq!(token.token(), FIXTURE_TOKEN);
     assert_eq!(token.acquired_at(), acquired_at);
-}
-
-#[test]
-#[tracing_test::traced_test]
-fn expiry_rejection_emits_warning_and_counter() {
-    let acquired_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-    let clock = FakeClock::new(
-        [acquired_at, acquired_at],
-        [
-            Duration::from_secs(0),
-            Duration::from_secs(0),
-            Duration::from_secs(0),
-            Duration::from_secs(0),
-            Duration::from_secs(0),
-        ],
-    );
-    let buffer = Duration::from_secs(3_600);
-    let outcome = run_scripted_acquisition(&clock, buffer);
-    assert!(
-        matches!(&outcome, AcquisitionOutcome::Expired { .. }),
-        "a buffer equal to the token lifetime must reject: {outcome:?}",
-    );
-
-    let recorder = RecordingMetrics::default();
-    let result = metrics::with_local_recorder(&recorder, || {
-        finish_acquisition(outcome, INSTALLATION_ID, buffer)
-    });
-    assert!(matches!(result, Err(GitHubError::TokenExpired)));
-
-    let events = recorder.events();
-    let rejection = events
-        .iter()
-        .find(|event| event.name == "podbot.github.installation_token.expiry_rejections.total")
-        .expect("expiry rejection counter should be recorded");
-    assert_eq!(rejection.value, 1);
-    assert!(
-        rejection
-            .labels
-            .contains(&("operation".to_owned(), "installation_token".to_owned())),
-        "expiry rejection counter should carry only the operation label: {rejection:?}",
-    );
-
-    assert!(logs_contain(
-        "rejected GitHub App installation token because it expires within the configured buffer"
-    ));
-    assert!(logs_contain("error_category="));
-    assert!(logs_contain("token_expired"));
-    assert!(logs_contain("installation_id=42"));
-    assert!(logs_contain("expiry_buffer_seconds=3600"));
-    assert!(logs_contain("acquired_at="));
-    assert!(logs_contain("expires_at="));
-    assert!(logs_contain("now="));
 }

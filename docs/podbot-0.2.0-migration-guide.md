@@ -84,8 +84,8 @@ appending to them.
 4. Fix the permissions of any selected configuration path or its parent
    directory that cannot be inspected, or remove the selector, so the load no
    longer fails with a configuration path inspection error.
-5. If you call installation-token acquisition with a buffer at or above the
-   one-hour token lifetime, lower it below 3,600 seconds and handle
+5. For installation-token acquisition with a buffer at or above the one-hour
+   token lifetime, lower the buffer below 3,600 seconds and handle
    `GitHubError::TokenExpired` for tokens whose remaining lifetime falls within
    the configured buffer. Buffers above 3,600 seconds fail metadata
    construction with `GitHubError::TokenAcquisitionFailed`.

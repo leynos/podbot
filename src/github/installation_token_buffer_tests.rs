@@ -266,8 +266,15 @@ fn rejects_one_hour_token_after_clock_adjustment(
 
     assert!(
         matches!(result, Err(GitHubError::TokenExpired)),
-        "guard_elapsed={guard_elapsed:?}, wall_offset_secs={wall_offset_secs}, \
-         wall_elapsed={wall_elapsed:?}, buffer={buffer:?} must reject: {result:?}",
+        concat!(
+            "guard_elapsed={guard_elapsed:?}, wall_offset_secs={wall_offset_secs}, ",
+            "wall_elapsed={wall_elapsed:?}, buffer={buffer:?} must reject: {result:?}",
+        ),
+        guard_elapsed = guard_elapsed,
+        wall_offset_secs = wall_offset_secs,
+        wall_elapsed = wall_elapsed,
+        buffer = buffer,
+        result = result,
     );
 }
 

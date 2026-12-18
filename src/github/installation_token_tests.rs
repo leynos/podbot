@@ -9,7 +9,9 @@
 //! deterministic boundary cases. The `clock_tests` submodule
 //! (`installation_token_clock_tests.rs`) drives `acquire_with_clock` with a
 //! scripted `AcquisitionClock` to cover sampling order, clock adjustments, and
-//! rejection observability.
+//! request-latency timing. The `outcome_tests` submodule
+//! (`installation_token_outcome_tests.rs`) drives `finish_acquisition` for
+//! rejection warnings, counters, and metric status semantics.
 
 use std::time::{Duration, SystemTime};
 
@@ -22,6 +24,8 @@ use crate::github::{MockGitHubInstallationTokenClient, acquire_installation_toke
 mod buffer_tests;
 #[path = "installation_token_clock_tests.rs"]
 mod clock_tests;
+#[path = "installation_token_outcome_tests.rs"]
+mod outcome_tests;
 
 const FIXTURE_TOKEN: &str = "ghs_secret_fixture_token";
 const INSTALLATION_ID: u64 = 42;
