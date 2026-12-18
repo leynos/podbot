@@ -461,8 +461,14 @@ src/engine/connection/exec/
     |                                 #   initialize, malformed pass-through,
     |                                 #   unblocked pass-through)
     +-- protocol_acp_forwarding_tests.rs  # Forwarding path tests: rewrite
-                                          #   enabled/disabled flag, oversized
-                                          #   frame timeout safety
+    |                                     #   enabled/disabled flag, oversized
+    |                                     #   frame timeout safety
+    +-- protocol_acp_masking_property_tests.rs
+    |                                     # proptest invariants for masking
+    |                                     #   and line-ending splitting
+    +-- protocol_acp_boundary_property_tests.rs
+                                          # proptest invariants for frame
+                                          #   delimitation and boundary sizes
 ```
 
 ### 3.1. Execution modes
@@ -1462,8 +1468,14 @@ The `Cargo.toml` `[dev-dependencies]` section includes:
   `octocrab::Error::Service` variants in unit tests. This dependency is already
   in the transitive dependency graph via octocrab, so adding it as an explicit
   dev-dependency does not increase the total dependency count.
-- **proptest** — supports property-based tests for request validation and stays
-  confined to the test-only dependency set.
+- **proptest** — supports property-based tests for request validation and the
+  ACP initialization-masking invariants, and stays confined to the test-only
+  dependency set. The masking properties live in
+  `protocol_acp_masking_property_tests.rs`; the streaming boundary and
+  chunk-schedule properties live in `protocol_acp_boundary_property_tests.rs`.
+  The boundary module uses a reduced case count of 32 per property because its
+  multi-kilobyte fixtures and Tokio runtimes are more expensive. Run that group
+  with `cargo test --lib --all-features protocol::acp_tests`.
 - **rstest** — parameterized tests and fixtures; use `#[rstest]` with
   `#[case]` for table-driven tests and `#[fixture]` for shared test state.
 - **insta** — snapshot testing for structured outputs such as log lines and

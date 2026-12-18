@@ -11,9 +11,11 @@ use std::task::{Context, Poll};
 
 use bollard::container::LogOutput;
 use futures_util::stream;
-use serde_json::Value;
-use tokio::io::{AsyncWrite, AsyncWriteExt, DuplexStream};
+use proptest::prelude::*;
+use serde_json::{Map, Value};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 
+use super::acp_helpers::{ACP_FILE_SYSTEM_CAPABILITY, ACP_TERMINAL_CAPABILITY};
 use super::protocol::{
     ProtocolProxyIo, ProtocolSessionOptions, run_protocol_session_with_io_async,
 };
@@ -52,6 +54,129 @@ impl RecordingWriter {
             .shutdown_called
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Serialize a padded ACP `initialize` frame with blocked capabilities.
+pub(super) fn padded_initialize_frame(
+    other_capabilities: &Map<String, Value>,
+    padding_len: usize,
+    line_ending: &[u8],
+) -> Result<Vec<u8>, serde_json::Error> {
+    let mut capabilities = other_capabilities.clone();
+    capabilities.insert(String::from(ACP_TERMINAL_CAPABILITY), Value::Bool(true));
+    capabilities.insert(
+        String::from(ACP_FILE_SYSTEM_CAPABILITY),
+        serde_json::json!({ "readTextFile": true, "writeTextFile": true }),
+    );
+    let padding = "a".repeat(padding_len);
+    let message = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": 1,
+            "clientCapabilities": Value::Object(capabilities),
+            "padding": padding,
+        }
+    });
+    let mut frame = serde_json::to_vec(&message)?;
+    frame.extend_from_slice(line_ending);
+    Ok(frame)
+}
+
+/// Build a padded initialize frame whose serialized length equals `target_len`.
+pub(super) fn build_padded_frame_with_length(
+    other_capabilities: &Map<String, Value>,
+    target_len: usize,
+    line_ending: &[u8],
+) -> Result<Vec<u8>, TestCaseError> {
+    let base = padded_initialize_frame(other_capabilities, 0, line_ending)
+        .map_err(|error| TestCaseError::fail(error.to_string()))?;
+    let padding_len = target_len.checked_sub(base.len()).ok_or_else(|| {
+        TestCaseError::fail(format!(
+            "base frame of {} bytes exceeds target length {}",
+            base.len(),
+            target_len
+        ))
+    })?;
+    let frame = padded_initialize_frame(other_capabilities, padding_len, line_ending)
+        .map_err(|error| TestCaseError::fail(error.to_string()))?;
+    prop_assert_eq!(
+        frame.len(),
+        target_len,
+        "padded initialize frame should reach the requested length"
+    );
+    Ok(frame)
+}
+
+/// `AsyncRead` source that hands out input bytes in a cycling chunk schedule.
+///
+/// Each `poll_read` yields at most the next scheduled chunk size, clamped to
+/// one for zero-sized entries and to the destination capacity. The schedule
+/// controls the read lengths observed by a `BufReader`, not the duplex write
+/// boundaries used elsewhere in the test harness.
+pub(super) struct ChunkedReader {
+    input: Vec<u8>,
+    cursor: usize,
+    chunk_sizes: Vec<usize>,
+    next_chunk: usize,
+}
+
+impl ChunkedReader {
+    /// Create a reader over `input` that cycles through `chunk_sizes`.
+    pub(super) fn new(input: impl Into<Vec<u8>>, chunk_sizes: impl Into<Vec<usize>>) -> Self {
+        let mut schedule = chunk_sizes.into();
+        if schedule.is_empty() {
+            schedule.push(usize::MAX);
+        }
+        Self {
+            input: input.into(),
+            cursor: 0,
+            chunk_sizes: schedule,
+            next_chunk: 0,
+        }
+    }
+
+    /// Return the next scheduled chunk size, cycling past the end.
+    fn next_chunk_size(&mut self) -> usize {
+        let size = self
+            .chunk_sizes
+            .get(self.next_chunk)
+            .copied()
+            .unwrap_or(1)
+            .max(1);
+        self.next_chunk = self.next_chunk.saturating_add(1);
+        if self.next_chunk >= self.chunk_sizes.len() {
+            self.next_chunk = 0;
+        }
+        size
+    }
+}
+
+impl AsyncRead for ChunkedReader {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let remaining = this.input.len().saturating_sub(this.cursor);
+        if remaining == 0 || buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+
+        let chunk_size = this.next_chunk_size();
+        let len = chunk_size.min(remaining).min(buf.remaining());
+        let end = this.cursor.saturating_add(len);
+        let Some(bytes) = this.input.get(this.cursor..end) else {
+            return Poll::Ready(Err(io::Error::other(
+                "chunked reader slice exceeded available input",
+            )));
+        };
+        buf.put_slice(bytes);
+        this.cursor = end;
+        Poll::Ready(Ok(()))
     }
 }
 
