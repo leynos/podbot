@@ -6,7 +6,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use rstest::{fixture, rstest};
-use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::time::timeout;
 
 use super::*;
@@ -47,6 +47,17 @@ enum WriteExit {
 
 fn initialize_bytes() -> Vec<u8> {
     initialize_frame("\n").expect("initialize frame should serialize")
+}
+
+/// Forward the first ACP frame using the shared test container identifier.
+async fn forward_initial<R>(
+    buffered_stdin: &mut BufReader<R>,
+    container_input: &mut Pin<Box<dyn AsyncWrite + Send>>,
+) -> io::Result<()>
+where
+    R: AsyncRead + Unpin,
+{
+    forward_initial_acp_frame_async(buffered_stdin, container_input, TEST_CONTAINER_ID).await
 }
 
 /// Splits a full initialize frame into two newline-free prefixes and a tail
@@ -132,10 +143,7 @@ async fn cancellation_at_first_fill_buf_preserves_reader_for_next_frame(
         probe,
     } = buffered_stdin_harness;
     {
-        let mut future = std::pin::pin!(forward_initial_acp_frame_async(
-            &mut buffered_stdin,
-            &mut container_input,
-        ));
+        let mut future = std::pin::pin!(forward_initial(&mut buffered_stdin, &mut container_input));
         assert!(matches!(poll_once(future.as_mut()).await, Poll::Pending));
     }
 
@@ -155,13 +163,16 @@ async fn cancellation_at_first_fill_buf_preserves_reader_for_next_frame(
 
     timeout(
         DEADLOCK_GUARD,
-        forward_initial_acp_frame_async(&mut buffered_stdin, &mut container_input),
+        forward_initial(&mut buffered_stdin, &mut container_input),
     )
     .await
     .expect("reused helper must complete")
     .expect("reused helper must succeed");
 
-    assert_eq!(probe.bytes(), mask_acp_initialize_frame(&initialize));
+    assert_eq!(
+        probe.bytes(),
+        mask_acp_initialize_frame(&initialize, TEST_CONTAINER_ID)
+    );
     let mut remainder = Vec::new();
     timeout(DEADLOCK_GUARD, buffered_stdin.read_to_end(&mut remainder))
         .await
@@ -185,10 +196,7 @@ async fn cancellation_after_partial_chunks_writes_nothing_and_drops_prefix(
         probe,
     } = buffered_stdin_harness;
     {
-        let mut future = std::pin::pin!(forward_initial_acp_frame_async(
-            &mut buffered_stdin,
-            &mut container_input,
-        ));
+        let mut future = std::pin::pin!(forward_initial(&mut buffered_stdin, &mut container_input));
         for chunk in partial_chunks(script) {
             host_writer.write_all(&chunk).await.expect("chunk write");
             assert!(matches!(poll_once(future.as_mut()).await, Poll::Pending));
@@ -245,10 +253,7 @@ async fn cancellation_at_write_all_leaves_writer_untouched(#[case] exit: WriteEx
     }
 
     {
-        let mut future = std::pin::pin!(forward_initial_acp_frame_async(
-            &mut buffered_stdin,
-            &mut container_input,
-        ));
+        let mut future = std::pin::pin!(forward_initial(&mut buffered_stdin, &mut container_input));
         assert!(matches!(
             timeout(DEADLOCK_GUARD, poll_once(future.as_mut()))
                 .await
@@ -284,12 +289,9 @@ async fn cancellation_after_short_write_leaves_accepted_prefix() {
     } = BufferedStdinHarness::new(WriterMode::PrefixThenPending(ACCEPTED_PREFIX));
     let input = initialize_bytes();
     host_writer.write_all(&input).await.expect("stdin write");
-    let expected = mask_acp_initialize_frame(&input);
+    let expected = mask_acp_initialize_frame(&input, TEST_CONTAINER_ID);
     {
-        let mut future = std::pin::pin!(forward_initial_acp_frame_async(
-            &mut buffered_stdin,
-            &mut container_input,
-        ));
+        let mut future = std::pin::pin!(forward_initial(&mut buffered_stdin, &mut container_input));
         assert!(matches!(
             timeout(DEADLOCK_GUARD, poll_once(future.as_mut()))
                 .await
@@ -324,7 +326,7 @@ async fn stdin_error_at_helper_preserves_kind_and_writes_nothing(#[case] positio
 
     let error = timeout(
         DEADLOCK_GUARD,
-        forward_initial_acp_frame_async(&mut buffered_stdin, &mut container_input),
+        forward_initial(&mut buffered_stdin, &mut container_input),
     )
     .await
     .expect("helper must not hang")
@@ -346,10 +348,11 @@ async fn stdin_error_through_direct_forwarding_propagates_without_shutdown(
 ) {
     let (reader, _reader_handle) = ScriptedReader::new(error_script(position));
     let (container_input, probe) = AdversarialWriter::boxed(WriterMode::Accepting);
+    let container_id = String::from(TEST_CONTAINER_ID);
 
     let error = timeout(
         DEADLOCK_GUARD,
-        forward_host_stdin_to_exec_async(reader, container_input, true),
+        forward_host_stdin_to_exec_async(reader, container_input, true, container_id),
     )
     .await
     .expect("direct forwarding must not hang")
@@ -379,10 +382,7 @@ async fn closing_container_input_while_buffering_propagates_broken_pipe(
     let mut prefix = first;
     prefix.extend_from_slice(&second);
     host_writer.write_all(&prefix).await.expect("prefix write");
-    let mut future = std::pin::pin!(forward_initial_acp_frame_async(
-        &mut buffered_stdin,
-        &mut container_input,
-    ));
+    let mut future = std::pin::pin!(forward_initial(&mut buffered_stdin, &mut container_input));
     assert!(matches!(poll_once(future.as_mut()).await, Poll::Pending));
 
     probe.close();

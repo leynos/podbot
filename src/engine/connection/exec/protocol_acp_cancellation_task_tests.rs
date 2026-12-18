@@ -30,6 +30,7 @@ async fn aborting_direct_forwarding_task_during_buffering_cleans_resources(
         reader,
         container_input,
         true,
+        String::from(TEST_CONTAINER_ID),
     ));
     timeout(DEADLOCK_GUARD, reader_handle.checkpoint().notified())
         .await
@@ -53,7 +54,12 @@ async fn aborting_channel_forwarding_task_releases_sender_without_forwarding() {
     let (first, _second, _tail) = initialize_parts();
     let (reader, reader_handle) = ScriptedReader::new(vec![ScriptedStep::Data(first)]);
     let (sender, mut receiver) = mpsc::channel::<WriteCmd>(SINK_CHANNEL_CAPACITY);
-    let task = tokio::spawn(forward_host_stdin_to_channel(reader, sender, true));
+    let task = tokio::spawn(forward_host_stdin_to_channel(
+        reader,
+        sender,
+        true,
+        String::from(TEST_CONTAINER_ID),
+    ));
     timeout(DEADLOCK_GUARD, reader_handle.checkpoint().notified())
         .await
         .expect("task should reach stall checkpoint");
@@ -137,7 +143,12 @@ async fn aborting_one_forwarding_task_does_not_affect_concurrent_session() {
 
     let (reader_a, reader_a_handle) = ScriptedReader::new(vec![ScriptedStep::Data(partial_a)]);
     let (writer_a, probe_a) = AdversarialWriter::boxed(WriterMode::Accepting);
-    let task_a = tokio::spawn(forward_host_stdin_to_exec_async(reader_a, writer_a, true));
+    let task_a = tokio::spawn(forward_host_stdin_to_exec_async(
+        reader_a,
+        writer_a,
+        true,
+        String::from(TEST_CONTAINER_ID),
+    ));
 
     let (mut host_writer_b, host_reader_b) = tokio::io::duplex(STDIN_BUFFER_CAPACITY + 1024);
     host_writer_b
@@ -146,7 +157,12 @@ async fn aborting_one_forwarding_task_does_not_affect_concurrent_session() {
         .expect("partial b write");
     let (observed_b, checkpoint_b) = ObservedReader::new(host_reader_b);
     let (writer_b, probe_b) = AdversarialWriter::boxed(WriterMode::Accepting);
-    let task_b = tokio::spawn(forward_host_stdin_to_exec_async(observed_b, writer_b, true));
+    let task_b = tokio::spawn(forward_host_stdin_to_exec_async(
+        observed_b,
+        writer_b,
+        true,
+        String::from(TEST_CONTAINER_ID),
+    ));
 
     timeout(DEADLOCK_GUARD, reader_a_handle.checkpoint().notified())
         .await
@@ -178,7 +194,7 @@ async fn aborting_one_forwarding_task_does_not_affect_concurrent_session() {
         .expect("task b must not panic")
         .expect("task b should forward successfully");
 
-    let mut expected_b = mask_acp_initialize_frame(&initialize_bytes());
+    let mut expected_b = mask_acp_initialize_frame(&initialize_bytes(), TEST_CONTAINER_ID);
     expected_b.extend_from_slice(&trailing);
     assert_eq!(probe_b.bytes(), expected_b);
     assert!(probe_b.shutdown_observed());
@@ -203,6 +219,7 @@ async fn spawned_direct_task_reports_broken_pipe_in_join_result() {
         observed_reader,
         container_input,
         true,
+        String::from(TEST_CONTAINER_ID),
     ));
     timeout(DEADLOCK_GUARD, checkpoint.notified())
         .await
