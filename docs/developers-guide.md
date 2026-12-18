@@ -461,14 +461,8 @@ src/engine/connection/exec/
     |                                 #   initialize, malformed pass-through,
     |                                 #   unblocked pass-through)
     +-- protocol_acp_forwarding_tests.rs  # Forwarding path tests: rewrite
-    |                                     #   enabled/disabled flag, oversized
-    |                                     #   frame timeout safety
-    +-- protocol_acp_masking_property_tests.rs
-    |                                     # proptest invariants for masking
-    |                                     #   and line-ending splitting
-    +-- protocol_acp_boundary_property_tests.rs
-                                          # proptest invariants for frame
-                                          #   delimitation and boundary sizes
+                                          # enabled/disabled flag, oversized
+                                          # frame timeout safety
 ```
 
 ### 3.1. Execution modes
