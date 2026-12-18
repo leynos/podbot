@@ -1082,9 +1082,10 @@ Reusable integration-test support has explicit ownership boundaries:
   instead; `run_policy_session` delegates to it. Keep policy-session setup in
   this harness and keep scenario-specific assertions in the calling test module.
 - `src/engine/connection/exec/acp_observability_support.rs` owns the scoped
-  tracing and metrics capture helpers (log buffer writer, dispatch builders,
-  metrics wrapper, and field assertions). `acp_test_support.rs` re-exports them
-  so observability tests keep one import surface.
+  tracing and metrics capture primitives (log buffer writer, dispatch builders,
+  and metrics wrapper). `acp_test_support.rs` re-exports them and keeps the
+  formatted-output field assertions so observability tests share one import
+  surface.
 - `src/engine/connection/exec/acp_adversarial_support.rs` owns the scripted
   stdin reader, observed reader wrapper, probe writer, single-poll helper, and
   bounded eventual-drop wait used by ACP cancellation, IO-failure, and
