@@ -416,11 +416,12 @@ adapter samples the host clock when acquiring the token, computes
 `refresh_after = expires_at - expiry_buffer`. Token metadata is rejected if the
 expiry time precedes acquisition or if the configured buffer would schedule a
 refresh before acquisition. Acquisition also rejects a token with
-`GitHubError::TokenExpired` when `expires_at <= now + expiry_buffer`, where
-`now` is derived from the pre-request clock sample plus the monotonic elapsed
-request time so a backwards wall-clock adjustment cannot overstate the
-remaining lifetime; the rule is strict, so an expiry exactly equal to
-`now + expiry_buffer` is rejected.
+`GitHubError::TokenExpired` when `expires_at <= now + expiry_buffer`. The
+effective `now` is the later of the pre-request clock sample plus monotonic
+elapsed time (measured from no later than the acquisition sample) and a fresh
+post-request wall-clock sample, so neither backwards nor forwards wall-clock
+adjustments can overstate the token's remaining lifetime; the rule is strict,
+so an expiry exactly equal to `now + expiry_buffer` is rejected.
 
 Token values must not be logged, included in formatted errors, or exposed in
 debug output. Logs may include only the installation ID, acquisition time,

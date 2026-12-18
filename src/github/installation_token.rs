@@ -178,6 +178,10 @@ pub(super) async fn acquire_with_octocrab_installation(
     installation_id: u64,
     expiry_buffer: Duration,
 ) -> Result<InstallationAccessToken, GitHubError> {
+    // Start the monotonic timer no later than the wall-clock sample so any
+    // scheduling delay before the request is included in the guard's elapsed
+    // time.
+    let started_at = Instant::now();
     let acquired_at = SystemTime::now();
     let chrono_buffer = chrono::Duration::from_std(expiry_buffer).map_err(|error| {
         GitHubError::TokenAcquisitionFailed {
@@ -185,7 +189,6 @@ pub(super) async fn acquire_with_octocrab_installation(
         }
     })?;
 
-    let started_at = Instant::now();
     let secret_result = installation
         .installation_token_with_buffer(chrono_buffer)
         .await;
@@ -203,30 +206,35 @@ pub(super) async fn acquire_with_octocrab_installation(
     };
     let token = secret.expose_secret().to_owned();
     let access_token = InstallationAccessToken::new(token, acquired_at, expiry_buffer)?;
-    // Derive the post-request `now` from the pre-request wall-clock sample and
-    // the monotonic elapsed time: a backwards wall-clock adjustment during the
-    // request must not inflate the token's remaining lifetime past the buffer.
-    let now = post_request_now(acquired_at, started_at.elapsed())?;
+    let wall_now = SystemTime::now();
+    let now = post_request_now(acquired_at, elapsed, wall_now)?;
     ensure_expiry_outside_buffer(now, access_token.expires_at(), expiry_buffer)?;
     access_token.log_timing(installation_id, expiry_buffer);
     Ok(access_token)
 }
 
-/// Computes the post-request wall-clock instant from the pre-request sample and
-/// the monotonic elapsed duration.
+/// Computes the effective post-request `now` for the expiry guard.
 ///
-/// Deriving `now` this way keeps the acquisition guard monotonic: sampling
-/// [`SystemTime::now`] again after the request would let a backwards clock
-/// adjustment make a token appear to have more remaining lifetime than it has.
+/// `acquired_at` plus monotonic `elapsed` is the request's minimum elapsed
+/// wall-clock time: it survives a backwards clock adjustment, which would
+/// otherwise inflate the token's remaining lifetime. A fresh wall-clock
+/// `wall_now` sample covers the opposite direction, a forward clock adjustment
+/// during the request. Taking the later of the two keeps the guard on the
+/// conservative side for both directions.
 ///
 /// # Errors
 ///
 /// Returns [`GitHubError::TokenExpired`] when adding `elapsed` to
 /// `acquired_at` would overflow the clock.
-fn post_request_now(acquired_at: SystemTime, elapsed: Duration) -> Result<SystemTime, GitHubError> {
-    acquired_at
+fn post_request_now(
+    acquired_at: SystemTime,
+    elapsed: Duration,
+    wall_now: SystemTime,
+) -> Result<SystemTime, GitHubError> {
+    let monotonic_now = acquired_at
         .checked_add(elapsed)
-        .ok_or(GitHubError::TokenExpired)
+        .ok_or(GitHubError::TokenExpired)?;
+    Ok(monotonic_now.max(wall_now))
 }
 
 /// Ensures a token's expiry lies strictly beyond `now + expiry_buffer`.
