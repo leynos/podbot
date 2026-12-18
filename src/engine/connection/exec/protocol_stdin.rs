@@ -32,18 +32,26 @@ const STDIN_SETTLE_TIMEOUT: Duration = Duration::from_millis(50);
 /// applies capability masking, and forwards the resulting bytes to
 /// `sender` as a [`WriteCmd::Forward`].
 ///
+/// `container_id` identifies the target container in masking diagnostics.
 /// Returns `Ok(true)` when the caller should continue pumping host
 /// stdin (either because the masker produced no bytes to forward, or
 /// because the send to the sink succeeded). Returns `Ok(false)` when
 /// the sink channel has closed and the caller should return cleanly.
-async fn send_masked_initialize_frame<R>(
+#[tracing::instrument(
+    name = "acp_initial_frame",
+    level = "debug",
+    skip_all,
+    fields(container_id = %container_id)
+)]
+pub(super) async fn send_masked_initialize_frame<R>(
     buffered_stdin: &mut tokio::io::BufReader<R>,
     sender: &tokio::sync::mpsc::Sender<WriteCmd>,
+    container_id: &str,
 ) -> io::Result<bool>
 where
     R: AsyncRead + Unpin,
 {
-    let bytes = acp_helpers::read_and_mask_initial_acp_frame(buffered_stdin).await?;
+    let bytes = acp_helpers::read_and_mask_initial_acp_frame(buffered_stdin, container_id).await?;
     if bytes.is_empty() {
         return Ok(true);
     }
@@ -86,13 +94,15 @@ pub(super) async fn forward_host_stdin_to_channel<HostStdin>(
     host_stdin: HostStdin,
     sender: tokio::sync::mpsc::Sender<WriteCmd>,
     rewrite_acp_initialize: bool,
+    container_id: String,
 ) -> io::Result<()>
 where
     HostStdin: AsyncRead + Unpin,
 {
     let mut buffered_stdin = tokio::io::BufReader::with_capacity(STDIN_BUFFER_CAPACITY, host_stdin);
 
-    if rewrite_acp_initialize && !send_masked_initialize_frame(&mut buffered_stdin, &sender).await?
+    if rewrite_acp_initialize
+        && !send_masked_initialize_frame(&mut buffered_stdin, &sender, &container_id).await?
     {
         return Ok(());
     }
@@ -162,6 +172,7 @@ pub(super) async fn forward_host_stdin_to_exec_async<HostStdin>(
     host_stdin: HostStdin,
     mut input: Pin<Box<dyn AsyncWrite + Send>>,
     rewrite_acp_initialize: bool,
+    container_id: String,
 ) -> io::Result<()>
 where
     HostStdin: AsyncRead + Unpin,
@@ -169,7 +180,12 @@ where
     let mut buffered_stdin = tokio::io::BufReader::with_capacity(STDIN_BUFFER_CAPACITY, host_stdin);
 
     if rewrite_acp_initialize {
-        acp_helpers::forward_initial_acp_frame_async(&mut buffered_stdin, &mut input).await?;
+        acp_helpers::forward_initial_acp_frame_async(
+            &mut buffered_stdin,
+            &mut input,
+            &container_id,
+        )
+        .await?;
     }
     tokio::io::copy(&mut buffered_stdin, &mut input).await?;
 

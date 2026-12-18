@@ -71,7 +71,11 @@ fn forwarding_does_not_wait_indefinitely_for_oversized_initial_frame() {
         .block_on(async {
             tokio::time::timeout(
                 test_timeout,
-                forward_initial_acp_frame_async(&mut buffered_stdin, &mut container_input),
+                forward_initial_acp_frame_async(
+                    &mut buffered_stdin,
+                    &mut container_input,
+                    TEST_CONTAINER_ID,
+                ),
             )
             .await
         })

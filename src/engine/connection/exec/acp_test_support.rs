@@ -1,9 +1,11 @@
 //! Shared test doubles and frame builders for the ACP test modules.
 //!
 //! Consolidates the recording writer used to capture host or container
-//! output in tests, together with the newline-terminated JSON-RPC frame
-//! builder, so the individual ACP test modules do not duplicate them.
+//! output in tests, the newline-terminated JSON-RPC frame builder and the
+//! scoped tracing and metrics capture helpers, so the individual ACP test
+//! modules do not duplicate them.
 
+use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,6 +16,11 @@ use bollard::errors::Error as BollardError;
 use futures_util::{Stream, stream};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream};
+use tracing::instrument::WithSubscriber;
+use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::fmt::format::FmtSpan;
+
+use crate::github::test_support::RecordingMetrics;
 
 use super::protocol::{
     ProtocolProxyIo, ProtocolSessionOptions, run_protocol_session_with_io_async,
@@ -21,6 +28,10 @@ use super::protocol::{
 use super::session::CapabilityPolicy;
 use super::{ExecMode, ExecRequest};
 use crate::error::PodbotError;
+
+/// Container identifier used by ACP masking and observability tests so
+/// structured log assertions can recognise the field value.
+pub(super) const TEST_CONTAINER_ID: &str = "acp-masking-test-container";
 
 /// Recording writer that captures every byte written to it and tracks
 /// whether `poll_shutdown` was observed.
@@ -227,6 +238,98 @@ where
 
 #[path = "acp_adversarial_support.rs"]
 mod adversarial_support;
+
+/// Thread-safe in-memory writer that captures `tracing` output for a scoped
+/// subscriber without installing any process-global subscriber.
+#[derive(Clone, Default)]
+pub(super) struct SharedLogBuffer {
+    buffer: Arc<Mutex<Vec<u8>>>,
+}
+
+impl SharedLogBuffer {
+    /// Create an empty log buffer.
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Return the captured log output as UTF-8 text.
+    #[must_use]
+    pub(super) fn contents(&self) -> String {
+        let bytes = self
+            .buffer
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+}
+
+impl<'writer> MakeWriter<'writer> for SharedLogBuffer {
+    type Writer = SharedLogWriter;
+
+    fn make_writer(&'writer self) -> Self::Writer {
+        SharedLogWriter {
+            buffer: Arc::clone(&self.buffer),
+        }
+    }
+}
+
+/// Writer handed out by [`SharedLogBuffer`] for each tracing format call.
+pub(super) struct SharedLogWriter {
+    buffer: Arc<Mutex<Vec<u8>>>,
+}
+
+impl io::Write for SharedLogWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.buffer
+            .lock()
+            .map_err(|error| io::Error::other(format!("log buffer poisoned: {error}")))?
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Build a DEBUG-level `tracing` dispatch that writes to `log_buffer` without
+/// ANSI colour or timestamps and includes span names and fields.
+pub(super) fn debug_tracing_dispatch(log_buffer: SharedLogBuffer) -> tracing::Dispatch {
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .without_time()
+        .with_span_events(FmtSpan::NEW | FmtSpan::CLOSE)
+        .with_writer(log_buffer)
+        .finish();
+    tracing::Dispatch::new(subscriber)
+}
+
+/// Attach `dispatch` to every poll of `future`.
+pub(super) fn with_debug_tracing<F>(
+    future: F,
+    dispatch: tracing::Dispatch,
+) -> impl Future<Output = F::Output>
+where
+    F: Future,
+{
+    future.with_subscriber(dispatch)
+}
+
+/// Record metrics into `recorder` on every poll of `future`.
+pub(super) fn with_recorded_metrics<F>(
+    future: F,
+    recorder: RecordingMetrics,
+) -> impl Future<Output = F::Output>
+where
+    F: Future,
+{
+    let mut pinned = Box::pin(future);
+    std::future::poll_fn(move |cx| {
+        metrics::with_local_recorder(&recorder, || pinned.as_mut().poll(cx))
+    })
+}
 
 pub(super) use self::adversarial_support::{
     AdversarialWriter, ObservedReader, ScriptedReader, ScriptedStep, WriterMode, WriterProbe,

@@ -5,6 +5,7 @@
 
 mod acp_frame;
 mod acp_helpers;
+mod acp_metrics;
 mod acp_policy;
 mod acp_runtime;
 #[cfg(test)]

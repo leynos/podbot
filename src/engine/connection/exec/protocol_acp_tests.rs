@@ -12,7 +12,7 @@ use crate::engine::connection::exec::acp_helpers::{
     forward_initial_acp_frame_async, mask_acp_initialize_frame, split_frame_line_ending,
 };
 use crate::engine::connection::exec::acp_test_support::{
-    RecordingWriter as RecordingInputWriter, build_host_stdin,
+    RecordingWriter as RecordingInputWriter, TEST_CONTAINER_ID, build_host_stdin,
 };
 
 fn initialize_frame_with_capabilities(
@@ -150,6 +150,7 @@ fn run_forwarding_with_rewrite(
         host_stdin,
         Box::pin(container_input),
         rewrite_acp_initialize,
+        String::from(TEST_CONTAINER_ID),
     ))?;
 
     Ok((recorder.snapshot(), recorder.shutdown_observed()))
@@ -205,3 +206,6 @@ mod bdd_tests;
 
 #[path = "protocol_acp_cancellation_tests.rs"]
 mod cancellation_tests;
+
+#[path = "protocol_acp_observability_tests.rs"]
+mod observability_tests;
