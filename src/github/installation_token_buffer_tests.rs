@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use proptest::prelude::*;
 use rstest::rstest;
 
-use super::super::installation_token_guard::{ensure_expiry_outside_buffer, post_request_now};
+use super::super::expiry::{ensure_expiry_outside_buffer, post_request_now};
 use super::super::*;
 use super::{FIXTURE_TOKEN, acquired_at, expiry_buffer};
 
@@ -200,22 +200,29 @@ pub(super) fn timestamp_after(acquired_at: SystemTime, offset_secs: i64) -> Syst
 }
 
 #[rstest]
-#[case::monotonic_later_including_pre_acquisition_delay(Duration::from_secs(42), 1_i64, 42_i64)]
-#[case::wall_later(Duration::from_secs(1), 60_i64, 60_i64)]
+#[case::monotonic_later_including_pre_acquisition_delay(
+    Duration::from_secs(42),
+    1_i64,
+    Duration::from_secs(10),
+    42_i64
+)]
+#[case::wall_later(Duration::from_secs(1), 60_i64, Duration::ZERO, 60_i64)]
+#[case::advanced_wall_later(Duration::from_secs(1), 60_i64, Duration::from_secs(10), 70_i64)]
 fn post_request_now_takes_later_sample(
-    acquired_at: SystemTime,
-    #[case] elapsed: Duration,
+    #[case] guard_elapsed: Duration,
     #[case] wall_offset_secs: i64,
+    #[case] wall_elapsed: Duration,
     #[case] expected_offset_secs: i64,
 ) {
+    let acquired_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
     let wall_now = timestamp_after(acquired_at, wall_offset_secs);
-    let now = post_request_now(acquired_at, elapsed, wall_now)
+    let now = post_request_now(acquired_at, guard_elapsed, wall_now, wall_elapsed)
         .expect("clock samples should be representable");
 
     assert_eq!(
         now,
         timestamp_after(acquired_at, expected_offset_secs),
-        "the later of the monotonic estimate and wall-clock sample must win",
+        "the later of the monotonic estimate and advanced wall-clock sample must win",
     );
 }
 
@@ -223,29 +230,58 @@ fn post_request_now_takes_later_sample(
 #[case::backwards_clock_adjustment(
     Duration::from_secs(1),
     -1_i64,
+    Duration::ZERO,
     Duration::from_secs(3_600),
 )]
-#[case::forward_clock_adjustment(Duration::from_secs(1), 3_600_i64, Duration::from_secs(300))]
+#[case::forward_clock_adjustment(
+    Duration::from_secs(1),
+    3_600_i64,
+    Duration::ZERO,
+    Duration::from_secs(300)
+)]
 #[case::delay_and_backwards_clock_between_samples(
     Duration::from_secs(401),
     -499_i64,
+    Duration::from_secs(1),
     Duration::from_secs(3_300),
 )]
+#[case::forward_adjustment_followed_by_delay(
+    Duration::from_secs(201),
+    3_500_i64,
+    Duration::from_secs(200),
+    Duration::from_secs(50)
+)]
 fn rejects_one_hour_token_after_clock_adjustment(
-    acquired_at: SystemTime,
-    #[case] elapsed: Duration,
+    #[case] guard_elapsed: Duration,
     #[case] wall_offset_secs: i64,
+    #[case] wall_elapsed: Duration,
     #[case] buffer: Duration,
 ) {
+    let acquired_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
     let expires_at = timestamp_after(acquired_at, 3_600);
     let wall_now = timestamp_after(acquired_at, wall_offset_secs);
-    let now = post_request_now(acquired_at, elapsed, wall_now)
+    let now = post_request_now(acquired_at, guard_elapsed, wall_now, wall_elapsed)
         .expect("clock samples should be representable");
     let result = ensure_expiry_outside_buffer(now, expires_at, buffer);
 
     assert!(
         matches!(result, Err(GitHubError::TokenExpired)),
-        "elapsed={elapsed:?}, wall_offset_secs={wall_offset_secs}, \
-         buffer={buffer:?} must reject: {result:?}",
+        "guard_elapsed={guard_elapsed:?}, wall_offset_secs={wall_offset_secs}, \
+         wall_elapsed={wall_elapsed:?}, buffer={buffer:?} must reject: {result:?}",
+    );
+}
+
+#[rstest]
+fn post_request_now_rejects_elapsed_overflow(acquired_at: SystemTime) {
+    let guard_overflow = post_request_now(acquired_at, Duration::MAX, acquired_at, Duration::ZERO);
+    assert!(
+        matches!(guard_overflow, Err(GitHubError::TokenExpired)),
+        "guard elapsed overflow must reject the token: {guard_overflow:?}",
+    );
+
+    let wall_overflow = post_request_now(acquired_at, Duration::ZERO, acquired_at, Duration::MAX);
+    assert!(
+        matches!(wall_overflow, Err(GitHubError::TokenExpired)),
+        "wall elapsed overflow must reject the token: {wall_overflow:?}",
     );
 }

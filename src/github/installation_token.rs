@@ -10,15 +10,19 @@ use std::fmt;
 use std::time::{Duration, SystemTime};
 
 use octocrab::Octocrab;
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::error::GitHubError;
-use crate::github::classify::classify_github_api_error;
 
-#[path = "installation_token_guard.rs"]
-mod installation_token_guard;
+#[path = "installation_token_acquisition.rs"]
+mod acquisition;
+#[path = "installation_token_expiry.rs"]
+mod expiry;
+#[path = "installation_token_observability.rs"]
+mod observability;
 
-use installation_token_guard::{SystemClock, acquire_with_clock};
+use acquisition::{SystemClock, acquire_with_clock};
+use observability::finish_acquisition;
 
 const GITHUB_INSTALLATION_TOKEN_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
@@ -182,99 +186,13 @@ pub(super) async fn acquire_with_octocrab_installation(
     installation_id: u64,
     expiry_buffer: Duration,
 ) -> Result<InstallationAccessToken, GitHubError> {
-    acquire_with_clock(
-        &SystemClock,
-        installation_id,
-        expiry_buffer,
-        |chrono_buffer| async move {
-            installation
-                .installation_token_with_buffer(chrono_buffer)
-                .await
-        },
-    )
-    .await
-}
-
-fn record_token_acquisition_metrics(status: &'static str, elapsed: Duration) {
-    metrics::counter!(
-        "podbot.github.installation_token.acquisitions.total",
-        "operation" => "installation_token",
-        "status" => status,
-    )
-    .increment(1);
-    metrics::histogram!(
-        "podbot.github.installation_token.latency_seconds",
-        "operation" => "installation_token",
-        "status" => status,
-    )
-    .record(elapsed.as_secs_f64());
-}
-
-fn warn_token_acquisition_failure(
-    installation_id: u64,
-    expiry_buffer: Duration,
-    elapsed: Duration,
-    error: &octocrab::Error,
-) {
-    let is_timeout = is_timeout_error(error);
-    if is_timeout {
-        metrics::counter!(
-            "podbot.github.installation_token.timeout_failures.total",
-            "operation" => "installation_token",
-        )
-        .increment(1);
-    }
-    warn!(
-        installation_id,
-        expiry_buffer_seconds = expiry_buffer.as_secs(),
-        elapsed_seconds = elapsed.as_secs_f64(),
-        is_timeout,
-        error = %error,
-        "failed to acquire GitHub App installation token"
-    );
-}
-
-fn is_timeout_error(error: &octocrab::Error) -> bool {
-    match error {
-        octocrab::Error::Service { source, .. } => source
-            .downcast_ref::<std::io::Error>()
-            .is_some_and(|io_error| io_error.kind() == std::io::ErrorKind::TimedOut),
-        _ => false,
-    }
-}
-
-/// Classifies an Octocrab error produced while acquiring an installation token.
-///
-/// GitHub API rejections receive a `GitHub rejected installation token
-/// acquisition` prefix. Other failures use the message from
-/// [`classify_github_api_error`]. The original error is borrowed, so callers
-/// can still inspect it for timeout handling or diagnostics.
-///
-/// # Returns
-///
-/// A [`GitHubError::TokenAcquisitionFailed`] containing the classified message.
-///
-/// # Examples
-///
-/// ```ignore
-/// let classified = classify_token_error(&error);
-/// assert!(matches!(
-///     classified,
-///     GitHubError::TokenAcquisitionFailed { .. }
-/// ));
-/// // `error` remains available for subsequent diagnostics.
-/// ```
-fn classify_token_error(error: &octocrab::Error) -> GitHubError {
-    let is_github_response = matches!(error, octocrab::Error::GitHub { .. });
-    let message = classify_github_api_error(error).to_string();
-
-    if is_github_response {
-        GitHubError::TokenAcquisitionFailed {
-            message: format!("GitHub rejected installation token acquisition: {message}"),
-        }
-    } else {
-        GitHubError::TokenAcquisitionFailed { message }
-    }
+    let outcome = acquire_with_clock(&SystemClock, expiry_buffer, |chrono_buffer| async move {
+        installation
+            .installation_token_with_buffer(chrono_buffer)
+            .await
+    })
+    .await;
+    finish_acquisition(outcome, installation_id, expiry_buffer)
 }
 
 #[cfg(test)]

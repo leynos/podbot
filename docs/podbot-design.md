@@ -419,9 +419,12 @@ refresh before acquisition. Acquisition also rejects a token with
 `GitHubError::TokenExpired` when `expires_at <= now + expiry_buffer`. The
 effective `now` is the later of the pre-request clock sample plus monotonic
 elapsed time (measured from no later than the acquisition sample) and a fresh
-post-request wall-clock sample, so neither backwards nor forwards wall-clock
-adjustments can overstate the token's remaining lifetime; the rule is strict,
-so an expiry exactly equal to `now + expiry_buffer` is rejected.
+post-request wall-clock sample advanced by the monotonic time from a mark taken
+before that sample to the guard decision, so neither backwards nor forwards
+wall-clock adjustments nor a delay before the decision can overstate the
+token's remaining lifetime; the rule is strict, so an expiry exactly equal to
+`now + expiry_buffer` is rejected. A rejection emits a warning with non-secret
+timing fields and increments the expiry-rejection metric.
 
 Token values must not be logged, included in formatted errors, or exposed in
 debug output. Logs may include only the installation ID, acquisition time,

@@ -368,6 +368,8 @@ Common token acquisition errors:
   network failed.
 - `"invalid token expiry buffer"`: the configured buffer could not be converted
   for the GitHub client. Use a smaller positive buffer.
+- `"installation token expired"`: the acquired token's expiry was at or within
+  the configured buffer of the post-request time. Use a smaller buffer.
 
 ### Environment variables
 
