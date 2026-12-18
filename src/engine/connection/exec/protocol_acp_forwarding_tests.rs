@@ -3,6 +3,7 @@
 use tokio::io::AsyncWriteExt;
 
 use super::*;
+use crate::engine::connection::exec::acp_metrics::record_initial_frame_outcome;
 
 #[test]
 fn forwarding_leaves_initialize_unchanged_when_acp_rewrite_is_disabled() {
@@ -75,6 +76,7 @@ fn forwarding_does_not_wait_indefinitely_for_oversized_initial_frame() {
                     &mut buffered_stdin,
                     &mut container_input,
                     TEST_CONTAINER_ID,
+                    record_initial_frame_outcome,
                 ),
             )
             .await

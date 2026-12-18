@@ -16,6 +16,13 @@ use crate::engine::connection::exec::acp_test_support::{
 };
 use crate::engine::connection::exec::session::CapabilityPolicy;
 
+fn partial_script_steps(script: PartialScript) -> Vec<ScriptedStep> {
+    partial_chunks(script)
+        .into_iter()
+        .map(ScriptedStep::Data)
+        .collect()
+}
+
 #[rstest]
 #[case::empty(PartialScript::Empty)]
 #[case::one_chunk(PartialScript::OneChunk)]
@@ -194,7 +201,7 @@ async fn aborting_one_forwarding_task_does_not_affect_concurrent_session() {
         .expect("task b must not panic")
         .expect("task b should forward successfully");
 
-    let mut expected_b = mask_acp_initialize_frame(&initialize_bytes(), TEST_CONTAINER_ID);
+    let mut expected_b = mask_acp_initialize_frame(&initialize_bytes()).bytes;
     expected_b.extend_from_slice(&trailing);
     assert_eq!(probe_b.bytes(), expected_b);
     assert!(probe_b.shutdown_observed());

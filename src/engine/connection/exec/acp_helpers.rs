@@ -13,27 +13,17 @@
 use std::io;
 use std::pin::Pin;
 
-use ortho_config::serde_json::{self, Value};
+use ortho_config::serde_json;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt};
 
-use super::acp_metrics::{self, InitialFrameOutcome};
+use super::acp_mask::{MaskDecision, MaskFailure, mask_acp_initialize_frame};
+use super::acp_metrics::InitialFrameOutcome;
 use super::protocol::STDIN_BUFFER_CAPACITY;
 
 /// Upper bound on the number of bytes buffered while searching for the first
 /// ACP frame. Frames that exceed this limit are forwarded as-is without
 /// attempting JSON rewriting.
 pub(super) const MAX_FIRST_FRAME_BYTES: usize = STDIN_BUFFER_CAPACITY;
-/// The JSON-RPC `method` value that identifies an ACP initialization request.
-pub(super) const ACP_INITIALIZE_METHOD: &str = "initialize";
-/// The `params` field that carries the client's advertised ACP capabilities.
-pub(super) const ACP_CLIENT_CAPABILITIES_FIELD: &str = "clientCapabilities";
-/// The `clientCapabilities` key for filesystem capability advertisements,
-/// which are masked before the frame is forwarded to the container.
-pub(super) const ACP_FILE_SYSTEM_CAPABILITY: &str = "fs";
-/// The `clientCapabilities` key for terminal capability advertisements,
-/// which are masked before the frame is forwarded to the container.
-pub(super) const ACP_TERMINAL_CAPABILITY: &str = "terminal";
-
 /// Decision produced by each iteration of the first-frame scanning loop.
 enum InitialFrameAction {
     /// Keep reading; the complete first frame has not yet been buffered.
@@ -54,12 +44,29 @@ enum ForwardUnchangedReason {
     EofBeforeNewline,
 }
 
+/// Callback invoked once for each inspected first-frame decision.
+///
+/// Production passes [`super::acp_metrics::record_initial_frame_outcome`], and
+/// tests pass the same function while a scoped local recorder is active.
+pub(super) type OutcomeRecorder = fn(InitialFrameOutcome);
+
+impl ForwardUnchangedReason {
+    /// Return the bounded metric outcome for this unchanged-frame reason.
+    const fn outcome(self) -> InitialFrameOutcome {
+        match self {
+            Self::MaximumSizeReached => InitialFrameOutcome::Oversized,
+            Self::EofBeforeNewline => InitialFrameOutcome::EofBeforeNewline,
+        }
+    }
+}
+
 /// Reads the first newline-delimited ACP frame from `buffered_stdin`, rewrites
 /// it by removing masked capabilities, and writes the result to `input`.
 ///
 /// `container_id` identifies the target container in masking diagnostics.
-/// If [`MAX_FIRST_FRAME_BYTES`] bytes are buffered without a newline, or if EOF
-/// is reached first, the buffered bytes are forwarded unchanged.
+/// `record_outcome` receives the single decision made while inspecting the
+/// frame. If [`MAX_FIRST_FRAME_BYTES`] bytes are buffered without a newline,
+/// or if EOF is reached first, the buffered bytes are forwarded unchanged.
 #[tracing::instrument(
     name = "acp_initial_frame",
     level = "debug",
@@ -70,27 +77,31 @@ pub(super) async fn forward_initial_acp_frame_async<HostStdin>(
     buffered_stdin: &mut tokio::io::BufReader<HostStdin>,
     input: &mut Pin<Box<dyn AsyncWrite + Send>>,
     container_id: &str,
+    record_outcome: OutcomeRecorder,
 ) -> io::Result<()>
 where
     HostStdin: AsyncRead + Unpin,
 {
-    let bytes = read_and_mask_initial_acp_frame(buffered_stdin, container_id).await?;
-    input.write_all(&bytes).await
+    let decision = read_and_mask_initial_acp_frame(buffered_stdin, container_id).await?;
+    record_outcome(decision.outcome);
+    input.write_all(&decision.bytes).await
 }
 
 /// Reads the first newline-delimited ACP frame from `buffered_stdin` and
-/// returns the bytes that the protocol session should forward to the
-/// container, applying capability masking when the frame is a recognized
-/// `initialize` request.
+/// returns the decision describing the bytes that the protocol session should
+/// forward to the container, applying capability masking when the frame is a
+/// recognized `initialize` request.
 ///
-/// `container_id` identifies the target container in masking diagnostics.
+/// `container_id` identifies the target container in masking diagnostics. The
+/// pure masker decides the outcome; this boundary emits its debug diagnostic
+/// and returns the decision for the forwarding caller to count.
 /// If [`MAX_FIRST_FRAME_BYTES`] bytes are buffered without a newline, or if EOF
 /// is reached first, the buffered bytes are returned unchanged so the caller
 /// can forward them verbatim.
 pub(super) async fn read_and_mask_initial_acp_frame<HostStdin>(
     buffered_stdin: &mut tokio::io::BufReader<HostStdin>,
     container_id: &str,
-) -> io::Result<Vec<u8>>
+) -> io::Result<MaskDecision>
 where
     HostStdin: AsyncRead + Unpin,
 {
@@ -100,11 +111,12 @@ where
             InitialFrameAction::Continue => {}
             InitialFrameAction::ForwardUnchanged(reason) => {
                 log_unmodified_forwarding(reason, first_frame.len(), container_id);
-                return Ok(first_frame);
+                return Ok(MaskDecision::unchanged(first_frame, reason.outcome()));
             }
             InitialFrameAction::ForwardMasked => {
-                let masked = mask_acp_initialize_frame(&first_frame, container_id);
-                return Ok(masked);
+                let decision = mask_acp_initialize_frame(&first_frame);
+                log_masking_decision(&decision, &first_frame, container_id);
+                return Ok(decision);
             }
         }
     }
@@ -144,11 +156,9 @@ fn log_unmodified_forwarding(reason: ForwardUnchangedReason, bytes: usize, conta
     match reason {
         ForwardUnchangedReason::MaximumSizeReached => {
             log_maximum_size_reached(bytes, container_id);
-            report_outcome(InitialFrameOutcome::Oversized);
         }
         ForwardUnchangedReason::EofBeforeNewline => {
             log_eof_before_newline(bytes, container_id);
-            report_outcome(InitialFrameOutcome::EofBeforeNewline);
         }
     }
 }
@@ -171,9 +181,27 @@ fn log_eof_before_newline(bytes: usize, container_id: &str) {
     );
 }
 
-/// Increment the bounded first-frame counter for a decision already logged.
-fn report_outcome(outcome: InitialFrameOutcome) {
-    acp_metrics::record_initial_frame_outcome(outcome);
+/// Emit the pure-logging diagnostic corresponding to a masking decision.
+fn log_masking_decision(decision: &MaskDecision, first_frame: &[u8], container_id: &str) {
+    match (&decision.failure, decision.outcome) {
+        (Some(MaskFailure::Deserialization(error)), _) => {
+            log_frame_deserialization_failure(error, container_id);
+        }
+        (Some(MaskFailure::Serialization(error)), _) => {
+            log_frame_serialization_failure(error, container_id);
+        }
+        (None, InitialFrameOutcome::NotMaskable) => log_unmaskable_frame(container_id),
+        (None, InitialFrameOutcome::Masked) => {
+            log_masked_frame_forwarded(&decision.bytes, first_frame, container_id);
+        }
+        (
+            None,
+            InitialFrameOutcome::DeserializationFailed
+            | InitialFrameOutcome::SerializationFailed
+            | InitialFrameOutcome::Oversized
+            | InitialFrameOutcome::EofBeforeNewline,
+        ) => {}
+    }
 }
 
 /// Emit a debug trace when the first frame was masked before forwarding.
@@ -215,78 +243,6 @@ where
     Ok((bytes_to_consume, newline_offset.is_some()))
 }
 
-/// Rewrites an ACP `initialize` frame by removing `terminal` and `fs` from
-/// `params.clientCapabilities`, then re-serializes the JSON preserving the
-/// original line ending. Returns the original frame unchanged on any parse or
-/// serialization failure, or if no capabilities were removed. `container_id`
-/// identifies the target container in diagnostics.
-pub(super) fn mask_acp_initialize_frame(frame: &[u8], container_id: &str) -> Vec<u8> {
-    mask_acp_initialize_frame_with_serializer(frame, container_id, serde_json::to_vec::<Value>)
-}
-
-/// Rewrites an ACP `initialize` frame using the supplied JSON serializer.
-///
-/// `serialize` is a narrow seam so tests can exercise the defensive
-/// serialization-failure branch while production passes `serde_json::to_vec`.
-/// For example, a serializer returning an error leaves `frame` byte-exact,
-/// including whitespace and line endings. `container_id` identifies the target
-/// container in diagnostics.
-pub(super) fn mask_acp_initialize_frame_with_serializer<F>(
-    frame: &[u8],
-    container_id: &str,
-    serialize: F,
-) -> Vec<u8>
-where
-    F: FnOnce(&Value) -> Result<Vec<u8>, serde_json::Error>,
-{
-    let (payload, line_ending) = split_frame_line_ending(frame);
-
-    let Some(mut message) = parse_masked_frame_payload(payload, container_id) else {
-        return frame.to_vec();
-    };
-
-    if !remove_masked_acp_capabilities(&mut message) {
-        log_unmaskable_frame(container_id);
-        report_outcome(InitialFrameOutcome::NotMaskable);
-        return frame.to_vec();
-    }
-
-    let Some(mut serialized) = serialize_masked_message(&message, container_id, serialize) else {
-        return frame.to_vec();
-    };
-    serialized.extend_from_slice(line_ending);
-    report_outcome(InitialFrameOutcome::Masked);
-    log_masked_frame_forwarded(&serialized, frame, container_id);
-    serialized
-}
-
-/// Parse a first-frame JSON payload, reporting and counting a failure.
-fn parse_masked_frame_payload(payload: &[u8], container_id: &str) -> Option<Value> {
-    match serde_json::from_slice(payload) {
-        Ok(value) => Some(value),
-        Err(error) => {
-            log_frame_deserialization_failure(&error, container_id);
-            report_outcome(InitialFrameOutcome::DeserializationFailed);
-            None
-        }
-    }
-}
-
-/// Serialize a masked message, reporting and counting a failure.
-fn serialize_masked_message<F>(message: &Value, container_id: &str, serialize: F) -> Option<Vec<u8>>
-where
-    F: FnOnce(&Value) -> Result<Vec<u8>, serde_json::Error>,
-{
-    match serialize(message) {
-        Ok(serialized) => Some(serialized),
-        Err(error) => {
-            log_frame_serialization_failure(&error, container_id);
-            report_outcome(InitialFrameOutcome::SerializationFailed);
-            None
-        }
-    }
-}
-
 /// Records why JSON parsing left a frame unchanged, including the parse error.
 /// For example, call `log_frame_deserialization_failure(&error, "ctr")` after
 /// parsing an incomplete object fails. A subscriber admitting this module's
@@ -322,55 +278,4 @@ pub(super) fn log_frame_serialization_failure(error: &serde_json::Error, contain
         error = %error,
         "ACP frame JSON serialization failed after masking; forwarding unchanged"
     );
-}
-
-/// Splits a newline-delimited frame into its JSON payload and trailing line
-/// ending bytes (`\n` or `\r\n`). Returns the original slice as the payload
-/// with an empty line-ending slice when no recognized line ending is present.
-pub(super) fn split_frame_line_ending(frame: &[u8]) -> (&[u8], &[u8]) {
-    if let Some(stripped) = frame.strip_suffix(b"\r\n") {
-        return (stripped, b"\r\n");
-    }
-
-    if let Some(stripped) = frame.strip_suffix(b"\n") {
-        return (stripped, b"\n");
-    }
-
-    (frame, b"")
-}
-
-/// Remove `terminal` and `fs` from `params.clientCapabilities` in an ACP
-/// `initialize` message. Returns `true` when at least one capability was
-/// removed.
-fn remove_masked_acp_capabilities(message: &mut Value) -> bool {
-    if message.get("method").and_then(Value::as_str) != Some(ACP_INITIALIZE_METHOD) {
-        return false;
-    }
-
-    let Some(params) = message.get_mut("params").and_then(Value::as_object_mut) else {
-        return false;
-    };
-
-    let Some(client_capabilities) = params
-        .get_mut(ACP_CLIENT_CAPABILITIES_FIELD)
-        .and_then(Value::as_object_mut)
-    else {
-        return false;
-    };
-
-    let removed_terminal = client_capabilities
-        .remove(ACP_TERMINAL_CAPABILITY)
-        .is_some();
-    let removed_fs = client_capabilities
-        .remove(ACP_FILE_SYSTEM_CAPABILITY)
-        .is_some();
-    if !removed_terminal && !removed_fs {
-        return false;
-    }
-
-    if client_capabilities.is_empty() {
-        params.remove(ACP_CLIENT_CAPABILITIES_FIELD);
-    }
-
-    true
 }
