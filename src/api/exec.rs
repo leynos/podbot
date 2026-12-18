@@ -7,10 +7,14 @@
 //! connection can create an [`ExecContext`] and call [`ExecContext::exec`].
 
 use bollard::Docker;
+use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecOptions};
 use serde::{Deserialize, Serialize};
 
 use crate::config::AppConfig;
-use crate::engine::{ContainerExecClient, EngineConnector, SocketResolver};
+use crate::engine::{
+    ContainerExecClient, CreateExecFuture, EngineConnector, InspectExecFuture, ResizeExecFuture,
+    SocketResolver, StartExecFuture,
+};
 use crate::error::{ConfigError, PodbotError, Result as PodbotResult};
 
 use super::CommandOutcome;
@@ -186,10 +190,52 @@ const fn normalized_tty(mode: ExecMode, tty: bool) -> bool {
     matches!(mode, ExecMode::Attached) && tty
 }
 
-/// Reusable exec context for embedders that want to cache engine state.
+/// Engine client owned by [`ExecContext`]; test builds may inject a client.
+enum ExecBackend {
+    /// Real container engine connection resolved by [`ExecContext::connect`].
+    Docker(Docker),
+    /// Test-only injected client used by [`ExecContext::with_client_for_tests`].
+    #[cfg(any(feature = "internal", test))]
+    Injected(Box<dyn ContainerExecClient + Send + Sync>),
+}
+
+impl ContainerExecClient for ExecBackend {
+    fn create_exec(&self, id: &str, options: CreateExecOptions<String>) -> CreateExecFuture<'_> {
+        match self {
+            Self::Docker(docker) => ContainerExecClient::create_exec(docker, id, options),
+            #[cfg(any(feature = "internal", test))]
+            Self::Injected(client) => client.create_exec(id, options),
+        }
+    }
+    fn start_exec(&self, id: &str, options: Option<StartExecOptions>) -> StartExecFuture<'_> {
+        match self {
+            Self::Docker(docker) => ContainerExecClient::start_exec(docker, id, options),
+            #[cfg(any(feature = "internal", test))]
+            Self::Injected(client) => client.start_exec(id, options),
+        }
+    }
+    fn inspect_exec(&self, id: &str) -> InspectExecFuture<'_> {
+        match self {
+            Self::Docker(docker) => ContainerExecClient::inspect_exec(docker, id),
+            #[cfg(any(feature = "internal", test))]
+            Self::Injected(client) => client.inspect_exec(id),
+        }
+    }
+    fn resize_exec(&self, id: &str, options: ResizeExecOptions) -> ResizeExecFuture<'_> {
+        match self {
+            Self::Docker(docker) => ContainerExecClient::resize_exec(docker, id, options),
+            #[cfg(any(feature = "internal", test))]
+            Self::Injected(client) => client.resize_exec(id, options),
+        }
+    }
+}
+
+/// Reusable exec context for embedders that want to cache engine state;
+/// clones the runtime handle without owning it, and `exec` blocks until
+/// completion. The context is the reusable path for repeated execution.
 pub struct ExecContext {
-    /// Reusable engine connection so callers avoid reconnecting for each command.
-    connector: Docker,
+    /// Reusable engine backend so callers avoid reconnecting for each command.
+    backend: ExecBackend,
     /// Caller-owned runtime handle used to drive asynchronous engine operations.
     runtime_handle: tokio::runtime::Handle,
 }
@@ -210,18 +256,37 @@ impl ExecContext {
             EngineConnector::connect_with_fallback(config.engine_socket.as_deref(), &resolver)?;
 
         Ok(Self {
-            connector,
+            backend: ExecBackend::Docker(connector),
             runtime_handle: runtime_handle.clone(),
         })
     }
 
-    /// Execute a validated request using the cached connector and runtime.
+    /// Build a behavioural-test context around an injected client.
+    /// Not stable API; exists for behavioural tests and exercises real request
+    /// conversion, outcome mapping, and blocking dispatch through
+    /// [`ExecContext::exec`], but not [`ExecContext::connect`] or real Docker
+    /// connectivity. For example,
+    /// `ExecContext::with_client_for_tests(mock_client, runtime.handle())`.
+    #[cfg(any(feature = "internal", test))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_client_for_tests<C>(client: C, runtime_handle: &tokio::runtime::Handle) -> Self
+    where
+        C: ContainerExecClient + Send + Sync + 'static,
+    {
+        Self {
+            backend: ExecBackend::Injected(Box::new(client)),
+            runtime_handle: runtime_handle.clone(),
+        }
+    }
+
+    /// Execute a validated request using the cached backend and runtime.
     ///
     /// # Errors
     ///
     /// Returns the same engine execution errors as [`exec`].
     pub fn exec(&self, request: &ExecRequest) -> PodbotResult<CommandOutcome> {
-        exec_with_client(&self.connector, &self.runtime_handle, request)
+        exec_with_client(&self.backend, &self.runtime_handle, request)
     }
 }
 

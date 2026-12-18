@@ -26,7 +26,8 @@ pub use connection::{
 };
 #[cfg(not(any(feature = "internal", test)))]
 pub(crate) use connection::{
-    ContainerExecClient, EngineConnector, ExecMode, ExecRequest, SocketResolver,
+    ContainerExecClient, CreateExecFuture, EngineConnector, ExecMode, ExecRequest,
+    InspectExecFuture, ResizeExecFuture, SocketResolver, StartExecFuture,
 };
 
 #[cfg(test)]

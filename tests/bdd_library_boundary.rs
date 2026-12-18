@@ -43,6 +43,14 @@ fn library_exec_failure(library_boundary_state: LibraryBoundaryState) {
 
 #[scenario(
     path = "tests/features/library_boundary.feature",
+    name = "Library consumer reuses one exec context for repeated commands"
+)]
+fn library_reuses_exec_context(library_boundary_state: LibraryBoundaryState) {
+    let _ = library_boundary_state;
+}
+
+#[scenario(
+    path = "tests/features/library_boundary.feature",
     name = "Stub orchestration functions return success"
 )]
 #[cfg(feature = "experimental")]

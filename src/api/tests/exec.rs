@@ -6,12 +6,13 @@
 //! port.
 
 use bollard::container::LogOutput;
+use bollard::exec::StartExecOptions;
 use futures_util::stream;
 use mockall::mock;
 use rstest::{fixture, rstest};
 
 use super::super::exec::exec_with_client;
-use super::super::{CommandOutcome, ExecMode, ExecRequest};
+use super::super::{CommandOutcome, ExecContext, ExecMode, ExecRequest};
 use crate::engine::{
     ContainerExecClient, CreateExecFuture, ExecMode as EngineExecMode, InspectExecFuture,
     ResizeExecFuture, StartExecFuture,
@@ -151,6 +152,56 @@ fn exec_with_client_maps_exit_code_to_outcome(
 }
 
 #[rstest]
+#[case::attached_success(ExecMode::Attached, 0, CommandOutcome::Success)]
+#[case::attached_non_zero(ExecMode::Attached, 7, CommandOutcome::CommandExit { code: 7 })]
+#[case::detached_success(ExecMode::Detached, 0, CommandOutcome::Success)]
+#[case::detached_non_zero(ExecMode::Detached, 42, CommandOutcome::CommandExit { code: 42 })]
+fn exec_context_exec_maps_exit_code_to_outcome(
+    #[case] mode: ExecMode,
+    #[case] exit_code: i64,
+    #[case] expected: CommandOutcome,
+) {
+    let request = ExecRequest::new("sandbox", vec![String::from("echo"), String::from("ok")])
+        .expect("request should be valid")
+        .with_mode(mode)
+        .with_tty(false);
+    let runtime = tokio::runtime::Runtime::new().expect("runtime should be created");
+    let mut client = MockApiExecClient::new();
+    configure_context_exec_client(&mut client, mode, exit_code, 1);
+
+    let context = ExecContext::with_client_for_tests(client, runtime.handle());
+    let outcome = context
+        .exec(&request)
+        .expect("exit code should map to a command outcome");
+
+    assert_eq!(outcome, expected);
+}
+
+#[rstest]
+fn exec_context_reuses_injected_client_across_executions() {
+    let request = ExecRequest::new("sandbox", vec![String::from("echo"), String::from("ok")])
+        .expect("request should be valid")
+        .with_mode(ExecMode::Attached)
+        .with_tty(false);
+    let runtime = tokio::runtime::Runtime::new().expect("runtime should be created");
+    let mut client = MockApiExecClient::new();
+    configure_context_exec_client(&mut client, ExecMode::Attached, 0, 2);
+    let context = ExecContext::with_client_for_tests(client, runtime.handle());
+
+    let first = context.exec(&request).expect("first exec should succeed");
+    let second = context.exec(&request).expect("second exec should succeed");
+
+    assert_eq!(first, CommandOutcome::Success);
+    assert_eq!(second, CommandOutcome::Success);
+}
+
+#[rstest]
+fn exec_context_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<ExecContext>();
+}
+
+#[rstest]
 #[case(r#"{"container":"   ","command":["echo"]}"#, "container")]
 #[case(r#"{"container":"sandbox","command":[]}"#, "command")]
 #[case(r#"{"container":"sandbox","command":["   "]}"#, "command[0]")]
@@ -239,4 +290,83 @@ fn configure_exec_client(client: &mut MockApiExecClient, mode: ExecMode, exit_co
         };
         Box::pin(async move { Ok(inspect) })
     });
+}
+
+/// Configure a mock client for `ExecContext` expectations on `expected_calls`.
+///
+/// The matchers pin the translated request options and exec id so a wiring
+/// regression fails the mock rather than passing through silently.
+fn configure_context_exec_client(
+    client: &mut MockApiExecClient,
+    mode: ExecMode,
+    exit_code: i64,
+    expected_calls: usize,
+) {
+    let attached = matches!(mode, ExecMode::Attached);
+
+    client
+        .expect_create_exec()
+        .times(expected_calls)
+        .withf(move |container_id, options| {
+            container_id == "sandbox"
+                && options.cmd == Some(vec![String::from("echo"), String::from("ok")])
+                && options.tty == Some(false)
+                && options.attach_stdin == Some(attached)
+                && options.attach_stdout == Some(attached)
+                && options.attach_stderr == Some(attached)
+        })
+        .returning(|_, _| {
+            Box::pin(async {
+                Ok(bollard::exec::CreateExecResults {
+                    id: String::from("api-exec-id"),
+                })
+            })
+        });
+
+    let expected_start = StartExecOptions {
+        detach: !attached,
+        tty: false,
+        output_capacity: None,
+    };
+    client
+        .expect_start_exec()
+        .times(expected_calls)
+        .withf(move |exec_id, options| exec_id == "api-exec-id" && *options == Some(expected_start))
+        .returning(move |_, _| {
+            Box::pin(async move {
+                Ok(if attached {
+                    let output_stream = stream::iter(vec![Ok(LogOutput::StdOut {
+                        message: Vec::from(&b"api output"[..]).into(),
+                    })]);
+                    bollard::exec::StartExecResults::Attached {
+                        output: Box::pin(output_stream),
+                        input: Box::pin(tokio::io::sink()),
+                    }
+                } else {
+                    bollard::exec::StartExecResults::Detached
+                })
+            })
+        });
+
+    if attached {
+        client
+            .expect_resize_exec()
+            .times(0..)
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+    } else {
+        client.expect_resize_exec().never();
+    }
+
+    client
+        .expect_inspect_exec()
+        .times(expected_calls)
+        .withf(|exec_id| exec_id == "api-exec-id")
+        .returning(move |_| {
+            let inspect = bollard::models::ExecInspectResponse {
+                running: Some(false),
+                exit_code: Some(exit_code),
+                ..bollard::models::ExecInspectResponse::default()
+            };
+            Box::pin(async move { Ok(inspect) })
+        });
 }
