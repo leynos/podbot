@@ -206,8 +206,12 @@ pub(super) async fn acquire_with_octocrab_installation(
     };
     let token = secret.expose_secret().to_owned();
     let access_token = InstallationAccessToken::new(token, acquired_at, expiry_buffer)?;
+    // Sample the wall clock first, then the monotonic elapsed time, so any
+    // scheduling delay between the two samples is included in the guard's
+    // conservative estimate rather than omitted from it.
     let wall_now = SystemTime::now();
-    let now = post_request_now(acquired_at, elapsed, wall_now)?;
+    let guard_elapsed = started_at.elapsed();
+    let now = post_request_now(acquired_at, guard_elapsed, wall_now)?;
     ensure_expiry_outside_buffer(now, access_token.expires_at(), expiry_buffer)?;
     access_token.log_timing(installation_id, expiry_buffer);
     Ok(access_token)

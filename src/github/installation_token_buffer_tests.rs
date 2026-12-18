@@ -190,84 +190,61 @@ fn rejects_one_hour_buffer_and_new_rejects_larger(acquired_at: SystemTime) {
     );
 }
 
+/// Offsets `acquired_at` by a signed whole-second count.
+fn timestamp_after(acquired_at: SystemTime, offset_secs: i64) -> SystemTime {
+    let offset_nanos = i128::from(offset_secs)
+        .checked_mul(1_000_000_000)
+        .expect("whole-second offset in nanoseconds should fit i128");
+    offset_timestamp(acquired_at, offset_nanos)
+}
+
 #[rstest]
-fn post_request_now_tracks_monotonic_elapsed(acquired_at: SystemTime) {
-    let elapsed = Duration::from_secs(42);
-    let wall_now = acquired_at
-        .checked_add(Duration::from_secs(1))
-        .expect("one second after acquisition should be representable");
+#[case::monotonic_later_including_pre_acquisition_delay(Duration::from_secs(42), 1_i64, 42_i64)]
+#[case::wall_later(Duration::from_secs(1), 60_i64, 60_i64)]
+fn post_request_now_takes_later_sample(
+    acquired_at: SystemTime,
+    #[case] elapsed: Duration,
+    #[case] wall_offset_secs: i64,
+    #[case] expected_offset_secs: i64,
+) {
+    let wall_now = timestamp_after(acquired_at, wall_offset_secs);
     let now = post_request_now(acquired_at, elapsed, wall_now)
-        .expect("acquiring a timestamp 42 seconds later should be representable");
-    let expected = acquired_at
-        .checked_add(elapsed)
-        .expect("expected timestamp should be representable");
+        .expect("clock samples should be representable");
 
     assert_eq!(
-        now, expected,
-        "post-request clock must advance by the monotonic elapsed time",
+        now,
+        timestamp_after(acquired_at, expected_offset_secs),
+        "the later of the monotonic estimate and wall-clock sample must win",
     );
 }
 
 #[rstest]
-fn one_hour_buffer_rejects_after_backwards_clock_adjustment(acquired_at: SystemTime) {
-    let one_hour = Duration::from_secs(3_600);
-    let expires_at = acquired_at
-        .checked_add(one_hour)
-        .expect("one-hour expiry should be representable");
-    let wall_now = acquired_at
-        .checked_sub(Duration::from_secs(1))
-        .expect("one second before acquisition should be representable");
-    // The monotonic estimate keeps `now` at or after `acquired_at` even
-    // though the fresh wall-clock sample moved backwards during the request.
-    let now = post_request_now(acquired_at, Duration::from_secs(1), wall_now)
-        .expect("one-second request should be representable");
-    let result = ensure_expiry_outside_buffer(now, expires_at, one_hour);
+#[case::backwards_clock_adjustment(
+    Duration::from_secs(1),
+    -1_i64,
+    Duration::from_secs(3_600),
+)]
+#[case::forward_clock_adjustment(Duration::from_secs(1), 3_600_i64, Duration::from_secs(300))]
+#[case::delay_and_backwards_clock_between_samples(
+    Duration::from_secs(401),
+    -499_i64,
+    Duration::from_secs(3_300),
+)]
+fn rejects_one_hour_token_after_clock_adjustment(
+    acquired_at: SystemTime,
+    #[case] elapsed: Duration,
+    #[case] wall_offset_secs: i64,
+    #[case] buffer: Duration,
+) {
+    let expires_at = timestamp_after(acquired_at, 3_600);
+    let wall_now = timestamp_after(acquired_at, wall_offset_secs);
+    let now = post_request_now(acquired_at, elapsed, wall_now)
+        .expect("clock samples should be representable");
+    let result = ensure_expiry_outside_buffer(now, expires_at, buffer);
 
     assert!(
         matches!(result, Err(GitHubError::TokenExpired)),
-        "a one-hour buffer must reject a one-hour token despite a backwards clock adjustment, \
-         got: {result:?}",
-    );
-}
-
-#[rstest]
-fn one_hour_buffer_rejects_after_forward_clock_adjustment(acquired_at: SystemTime) {
-    let one_hour = Duration::from_secs(3_600);
-    let expires_at = acquired_at
-        .checked_add(one_hour)
-        .expect("one-hour expiry should be representable");
-    let wall_now = acquired_at
-        .checked_add(one_hour)
-        .expect("one-hour clock jump should be representable");
-    // A forward wall-clock jump makes the token look older than the monotonic
-    // estimate; the later wall-clock sample must be used by the guard.
-    let now = post_request_now(acquired_at, Duration::from_secs(1), wall_now)
-        .expect("one-second request should be representable");
-    let result = ensure_expiry_outside_buffer(now, expires_at, Duration::from_secs(300));
-
-    assert!(
-        matches!(result, Err(GitHubError::TokenExpired)),
-        "a forward clock adjustment must reject a token the wall clock already expired, \
-         got: {result:?}",
-    );
-}
-
-#[rstest]
-fn post_request_now_includes_pre_acquisition_delay(acquired_at: SystemTime) {
-    // The monotonic timer starts no later than `acquired_at`, so elapsed time
-    // may exceed the fresh wall-clock difference and must remain conservative.
-    let elapsed = Duration::from_secs(5);
-    let wall_now = acquired_at
-        .checked_add(Duration::from_secs(1))
-        .expect("one second after acquisition should be representable");
-    let now = post_request_now(acquired_at, elapsed, wall_now)
-        .expect("five-second elapsed time should be representable");
-    let expected = acquired_at
-        .checked_add(elapsed)
-        .expect("five seconds after acquisition should be representable");
-
-    assert_eq!(
-        now, expected,
-        "elapsed time measured from before acquisition must be preserved",
+        "elapsed={elapsed:?}, wall_offset_secs={wall_offset_secs}, \
+         buffer={buffer:?} must reject: {result:?}",
     );
 }
