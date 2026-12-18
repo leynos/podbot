@@ -1,4 +1,11 @@
 //! BDD scenario wiring for ACP capability masking tests.
+//!
+//! Holds the `rstest-bdd` step definitions and scenario entry points bound to
+//! `tests/features/acp_capability_masking.feature`. Each scenario builds
+//! `ExecSessionOptions` (with `CapabilityPolicy::MaskOnly` or default options),
+//! drives the session through `run_session_with_options` from
+//! `acp_test_support`, and asserts the exact bytes written to container stdin
+//! against `CapturedSessionIo`.
 
 use rstest_bdd::Slot;
 use rstest_bdd_macros::{ScenarioState, given, scenario, then, when};
