@@ -969,6 +969,12 @@ Reusable integration-test support has explicit ownership boundaries:
   tests compose `run_policy_session` with their policy and input/output frames,
   then assert on the returned captured streams. Keep policy-session setup in
   this harness and keep scenario-specific assertions in the calling test module.
+- `src/engine/connection/exec/acp_adversarial_support.rs` owns the scripted
+  stdin reader, observed reader wrapper, probe writer, single-poll helper, and
+  bounded eventual-drop wait used by ACP cancellation, IO-failure, and
+  shutdown-race tests. These doubles are for deterministic suspension,
+  checkpoint ordering, and resource observation only; use the session harness
+  for wiring production coordinator paths.
 
 These helpers are test seams, not additional production APIs. New shared
 helpers should be added to the narrowest owning support module and composed by

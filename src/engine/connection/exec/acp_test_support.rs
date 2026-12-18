@@ -10,15 +10,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use bollard::container::LogOutput;
-use futures_util::stream;
+use bollard::errors::Error as BollardError;
+use futures_util::{Stream, stream};
 use serde_json::Value;
-use tokio::io::{AsyncWrite, AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream};
 
 use super::protocol::{
     ProtocolProxyIo, ProtocolSessionOptions, run_protocol_session_with_io_async,
 };
 use super::session::CapabilityPolicy;
 use super::{ExecMode, ExecRequest};
+use crate::error::PodbotError;
 
 /// Recording writer that captures every byte written to it and tracks
 /// whether `poll_shutdown` was observed.
@@ -173,3 +175,60 @@ pub(super) fn run_policy_session(
         container_stdin: container_stdin_recorder.snapshot(),
     })
 }
+
+/// Result of running one protocol session with an injected host-stdin reader.
+pub(super) struct CapturedSessionRun {
+    /// Session outcome returned by the protocol coordinator.
+    pub(super) result: Result<(), PodbotError>,
+    /// Host stdout bytes captured during the session.
+    pub(super) host_stdout: Vec<u8>,
+    /// Probe observing the accepting container-input writer.
+    pub(super) container_input: WriterProbe,
+}
+
+/// Drives one protocol session under `policy` using `host_stdin` and
+/// `output`, returning the session outcome and captured IO probes.
+///
+/// The accepting container-input writer is owned by the session and observed
+/// through the returned probe, so callers can verify bytes and eventual drop.
+pub(super) async fn run_policy_session_async<HostStdin, Output>(
+    container_id: &str,
+    policy: CapabilityPolicy,
+    host_stdin: HostStdin,
+    output: Output,
+) -> io::Result<CapturedSessionRun>
+where
+    HostStdin: AsyncRead + Send + Unpin + 'static,
+    Output: Stream<Item = Result<LogOutput, BollardError>> + Send + 'static,
+{
+    let request = ExecRequest::new(
+        container_id,
+        vec![String::from("codex"), String::from("app-server")],
+        ExecMode::Protocol,
+    )
+    .map_err(io::Error::other)?;
+    let host_stdout = RecordingWriter::new();
+    let host_stdout_recorder = host_stdout.clone();
+    let host_stderr = RecordingWriter::new();
+    let (container_input, container_input_probe) = AdversarialWriter::boxed(WriterMode::Accepting);
+    let pinned_output = Box::pin(output);
+    let stdio = ProtocolProxyIo::new(host_stdin, host_stdout, host_stderr)
+        .with_options(ProtocolSessionOptions::new().with_capability_policy(policy));
+
+    let result =
+        run_protocol_session_with_io_async(&request, pinned_output, container_input, stdio).await;
+
+    Ok(CapturedSessionRun {
+        result,
+        host_stdout: host_stdout_recorder.snapshot(),
+        container_input: container_input_probe,
+    })
+}
+
+#[path = "acp_adversarial_support.rs"]
+mod adversarial_support;
+
+pub(super) use self::adversarial_support::{
+    AdversarialWriter, ObservedReader, ScriptedReader, ScriptedStep, WriterMode, WriterProbe,
+    poll_once, wait_for_writer_drop,
+};

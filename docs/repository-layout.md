@@ -98,6 +98,21 @@ rather than split by technical layer.
 - `src/bin_tests/` contains support code used by binary-facing tests.
 - `src/error.rs` defines the project error boundary and domain error types.
 
+### Container exec test support
+
+Test-only modules under `src/engine/connection/exec/` stay colocated with the
+exec code they exercise:
+
+- `acp_test_support.rs` owns the ACP session harness, recording writer, frame
+  builders, and async policy-session helper.
+- `acp_adversarial_support.rs` owns the scripted stdin reader, observed reader
+  wrapper, probe writer, single-poll helper, and bounded eventual-drop wait
+  used by cancellation, IO-failure, and shutdown-race tests.
+- `protocol_acp_cancellation_tests.rs` owns cancellation and IO-failure tests
+  for first-frame buffering.
+- `protocol_acp_cancellation_task_tests.rs` owns task-abort, coordinator-race,
+  and per-session isolation tests.
+
 ## Test layout
 
 Repository-level tests live under `tests/` and are grouped by observable

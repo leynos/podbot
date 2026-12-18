@@ -202,3 +202,6 @@ mod policy_integration_tests;
 
 #[path = "protocol_acp_bdd_tests.rs"]
 mod bdd_tests;
+
+#[path = "protocol_acp_cancellation_tests.rs"]
+mod cancellation_tests;
