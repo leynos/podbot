@@ -37,6 +37,11 @@ impl ScriptedReaderHandle {
         &self.checkpoint
     }
 
+    /// Return an owned handle to the stall checkpoint for async gates.
+    pub(in crate::engine::connection::exec) fn checkpoint_owned(&self) -> Arc<Notify> {
+        Arc::clone(&self.checkpoint)
+    }
+
     /// Return `true` once the scripted reader has been dropped.
     pub(in crate::engine::connection::exec) fn dropped(&self) -> bool {
         self.dropped.load(Ordering::SeqCst)
@@ -135,6 +140,56 @@ impl Drop for ScriptedReader {
     }
 }
 
+/// Async reader wrapper that signals once it stalls after yielding data.
+///
+/// Tests use this to confirm a forwarding task has buffered a partial frame
+/// before aborting another task or closing the container input writer. The
+/// returned [`Notify`] fires on the first pending read after data arrives.
+pub(in crate::engine::connection::exec) struct ObservedReader<R> {
+    inner: R,
+    checkpoint: Arc<Notify>,
+    has_data: bool,
+}
+
+impl<R> ObservedReader<R> {
+    /// Wrap `inner` and return the post-read stall checkpoint.
+    pub(in crate::engine::connection::exec) fn new(inner: R) -> (Self, Arc<Notify>) {
+        let checkpoint = Arc::new(Notify::new());
+        let reader = Self {
+            inner,
+            checkpoint: Arc::clone(&checkpoint),
+            has_data: false,
+        };
+        (reader, checkpoint)
+    }
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for ObservedReader<R> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        match Pin::new(&mut this.inner).poll_read(cx, buf) {
+            Poll::Ready(Ok(())) => {
+                if buf.filled().len() > before {
+                    this.has_data = true;
+                }
+                Poll::Ready(Ok(()))
+            }
+            Poll::Pending => {
+                if this.has_data {
+                    this.checkpoint.notify_one();
+                }
+                Poll::Pending
+            }
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+        }
+    }
+}
+
 /// Whether an [`AdversarialWriter`] accepts writes or suspends them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::engine::connection::exec) enum WriterMode {
@@ -142,6 +197,8 @@ pub(in crate::engine::connection::exec) enum WriterMode {
     Accepting,
     /// Record write polls and remain pending without accepting bytes.
     Pending,
+    /// Accept at most the given prefix length, then suspend like `Pending`.
+    PrefixThenPending(usize),
 }
 
 struct AdversarialWriterState {
@@ -260,6 +317,18 @@ impl AsyncWrite for AdversarialWriter {
                 state.pending_waker = Some(cx.waker().clone());
                 Poll::Pending
             }
+            WriterMode::PrefixThenPending(limit) => {
+                let remaining = limit.saturating_sub(state.bytes.len());
+                if remaining == 0 || buf.is_empty() {
+                    state.pending_waker = Some(cx.waker().clone());
+                    Poll::Pending
+                } else {
+                    let take = buf.len().min(remaining);
+                    let prefix = buf.get(..take).unwrap_or(buf);
+                    state.bytes.extend_from_slice(prefix);
+                    Poll::Ready(Ok(take))
+                }
+            }
         }
     }
 
@@ -270,7 +339,7 @@ impl AsyncWrite for AdversarialWriter {
         }
         match state.mode {
             WriterMode::Accepting => Poll::Ready(Ok(())),
-            WriterMode::Pending => {
+            WriterMode::Pending | WriterMode::PrefixThenPending(_) => {
                 state.pending_waker = Some(cx.waker().clone());
                 Poll::Pending
             }

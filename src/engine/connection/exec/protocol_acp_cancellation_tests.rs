@@ -271,6 +271,47 @@ async fn cancellation_at_write_all_leaves_writer_untouched(#[case] exit: WriteEx
     }
 }
 
+/// Characterization: a writer that accepts a prefix before suspending leaves
+/// those bytes in container input when `write_all` is cancelled.
+#[tokio::test]
+async fn cancellation_after_short_write_leaves_accepted_prefix() {
+    const ACCEPTED_PREFIX: usize = 8;
+    let BufferedStdinHarness {
+        mut host_writer,
+        mut buffered_stdin,
+        mut container_input,
+        probe,
+    } = BufferedStdinHarness::new(WriterMode::PrefixThenPending(ACCEPTED_PREFIX));
+    let input = initialize_bytes();
+    host_writer.write_all(&input).await.expect("stdin write");
+    let expected = mask_acp_initialize_frame(&input);
+    {
+        let mut future = std::pin::pin!(forward_initial_acp_frame_async(
+            &mut buffered_stdin,
+            &mut container_input,
+        ));
+        assert!(matches!(
+            timeout(DEADLOCK_GUARD, poll_once(future.as_mut()))
+                .await
+                .expect("poll should not hang"),
+            Poll::Pending
+        ));
+    }
+    let expected_prefix = expected
+        .get(..ACCEPTED_PREFIX)
+        .expect("masked frame longer than prefix");
+    assert_eq!(
+        probe.bytes(),
+        expected_prefix,
+        "accepted prefix remains written after cancellation"
+    );
+    assert!(
+        probe.poll_write_count() >= 2,
+        "write_all must poll past the accepted prefix"
+    );
+    assert!(!probe.shutdown_observed());
+}
+
 #[rstest]
 #[case::first_read(ErrorPosition::FirstRead)]
 #[case::after_one_chunk(ErrorPosition::AfterOneChunk)]
@@ -350,33 +391,6 @@ async fn closing_container_input_while_buffering_propagates_broken_pipe(
         .await
         .expect("closed input must not deadlock")
         .expect_err("closed input must fail");
-    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-    assert_eq!(probe.bytes(), Vec::<u8>::new());
-    assert!(!probe.shutdown_observed());
-}
-
-#[tokio::test]
-async fn spawned_direct_task_reports_broken_pipe_in_join_result() {
-    let (mut host_writer, host_reader) = tokio::io::duplex(DUPLEX_CAPACITY);
-    let (first, second, tail) = initialize_parts();
-    let mut prefix = first;
-    prefix.extend_from_slice(&second);
-    host_writer.write_all(&prefix).await.expect("prefix write");
-    let (container_input, probe) = AdversarialWriter::boxed(WriterMode::Accepting);
-    let task = tokio::spawn(forward_host_stdin_to_exec_async(
-        host_reader,
-        container_input,
-        true,
-    ));
-    tokio::task::yield_now().await;
-
-    probe.close();
-    host_writer.write_all(&tail).await.expect("tail write");
-    let joined = timeout(DEADLOCK_GUARD, task)
-        .await
-        .expect("spawned task must not hang")
-        .expect("task must not panic");
-    let error = joined.expect_err("closed input must fail");
     assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     assert_eq!(probe.bytes(), Vec::<u8>::new());
     assert!(!probe.shutdown_observed());

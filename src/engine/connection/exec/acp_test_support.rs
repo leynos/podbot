@@ -11,7 +11,7 @@ use std::task::{Context, Poll};
 
 use bollard::container::LogOutput;
 use bollard::errors::Error as BollardError;
-use futures_util::stream;
+use futures_util::{Stream, stream};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream};
 
@@ -187,18 +187,19 @@ pub(super) struct CapturedSessionRun {
 }
 
 /// Drives one protocol session under `policy` using `host_stdin` and
-/// `output_chunks`, returning the session outcome and captured IO probes.
+/// `output`, returning the session outcome and captured IO probes.
 ///
 /// The accepting container-input writer is owned by the session and observed
 /// through the returned probe, so callers can verify bytes and eventual drop.
-pub(super) async fn run_policy_session_async<HostStdin>(
+pub(super) async fn run_policy_session_async<HostStdin, Output>(
     container_id: &str,
     policy: CapabilityPolicy,
     host_stdin: HostStdin,
-    output_chunks: Vec<Result<LogOutput, BollardError>>,
+    output: Output,
 ) -> io::Result<CapturedSessionRun>
 where
     HostStdin: AsyncRead + Send + Unpin + 'static,
+    Output: Stream<Item = Result<LogOutput, BollardError>> + Send + 'static,
 {
     let request = ExecRequest::new(
         container_id,
@@ -210,13 +211,12 @@ where
     let host_stdout_recorder = host_stdout.clone();
     let host_stderr = RecordingWriter::new();
     let (container_input, container_input_probe) = AdversarialWriter::boxed(WriterMode::Accepting);
-    let output = stream::iter(output_chunks);
+    let pinned_output = Box::pin(output);
     let stdio = ProtocolProxyIo::new(host_stdin, host_stdout, host_stderr)
         .with_options(ProtocolSessionOptions::new().with_capability_policy(policy));
 
     let result =
-        run_protocol_session_with_io_async(&request, Box::pin(output), container_input, stdio)
-            .await;
+        run_protocol_session_with_io_async(&request, pinned_output, container_input, stdio).await;
 
     Ok(CapturedSessionRun {
         result,
@@ -229,6 +229,6 @@ where
 mod adversarial_support;
 
 pub(super) use self::adversarial_support::{
-    AdversarialWriter, ScriptedReader, ScriptedStep, WriterMode, WriterProbe, poll_once,
-    wait_for_writer_drop,
+    AdversarialWriter, ObservedReader, ScriptedReader, ScriptedStep, WriterMode, WriterProbe,
+    poll_once, wait_for_writer_drop,
 };

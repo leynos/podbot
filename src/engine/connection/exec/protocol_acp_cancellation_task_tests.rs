@@ -1,6 +1,8 @@
 //! Task-abort, coordinator-race, and session-isolation tests for ACP buffering.
 
 use bollard::container::LogOutput;
+use bollard::errors::Error as BollardError;
+use futures_util::stream;
 use rstest::rstest;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
@@ -9,7 +11,7 @@ use tokio::time::timeout;
 use super::*;
 use crate::engine::connection::exec::acp_runtime::{SINK_CHANNEL_CAPACITY, WriteCmd};
 use crate::engine::connection::exec::acp_test_support::{
-    AdversarialWriter, ScriptedReader, ScriptedStep, WriterMode, jsonrpc_frame,
+    AdversarialWriter, ObservedReader, ScriptedReader, ScriptedStep, WriterMode, jsonrpc_frame,
     run_policy_session_async, wait_for_writer_drop,
 };
 use crate::engine::connection::exec::session::CapabilityPolicy;
@@ -78,13 +80,20 @@ async fn output_loop_shutdown_racing_first_frame_buffering_terminates(
     #[case] policy: CapabilityPolicy,
 ) {
     let (first, _second, _tail) = initialize_parts();
-    let (reader, _reader_handle) = ScriptedReader::new(vec![ScriptedStep::Data(first)]);
+    let (reader, reader_handle) = ScriptedReader::new(vec![ScriptedStep::Data(first)]);
     let output_frame = jsonrpc_frame(Some(&serde_json::json!(1)), "session/new", b"\n")
         .expect("output frame should serialize");
     let chunk = LogOutput::StdOut {
         message: output_frame.clone().into(),
     };
-    let session = run_policy_session_async("race-sandbox", policy, reader, vec![Ok(chunk)]);
+    let checkpoint = reader_handle.checkpoint_owned();
+    let output = stream::once(async move {
+        timeout(DEADLOCK_GUARD, checkpoint.notified())
+            .await
+            .expect("stdin task should reach its stall checkpoint before output completes");
+        Ok::<LogOutput, BollardError>(chunk)
+    });
+    let session = run_policy_session_async("race-sandbox", policy, reader, output);
     let run = timeout(DEADLOCK_GUARD, session)
         .await
         .expect("session must not deadlock")
@@ -105,7 +114,8 @@ async fn output_loop_shutdown_racing_first_frame_buffering_terminates(
 #[tokio::test]
 async fn stdin_read_error_surfaces_to_session_caller(#[case] policy: CapabilityPolicy) {
     let (reader, _reader_handle) = ScriptedReader::new(error_script(ErrorPosition::AfterOneChunk));
-    let session = run_policy_session_async("error-sandbox", policy, reader, Vec::new());
+    let output = stream::empty::<Result<LogOutput, BollardError>>();
+    let session = run_policy_session_async("error-sandbox", policy, reader, output);
     let run = timeout(DEADLOCK_GUARD, session)
         .await
         .expect("session must not hang")
@@ -134,17 +144,16 @@ async fn aborting_one_forwarding_task_does_not_affect_concurrent_session() {
         .write_all(&partial_b)
         .await
         .expect("partial b write");
+    let (observed_b, checkpoint_b) = ObservedReader::new(host_reader_b);
     let (writer_b, probe_b) = AdversarialWriter::boxed(WriterMode::Accepting);
-    let task_b = tokio::spawn(forward_host_stdin_to_exec_async(
-        host_reader_b,
-        writer_b,
-        true,
-    ));
-    tokio::task::yield_now().await;
+    let task_b = tokio::spawn(forward_host_stdin_to_exec_async(observed_b, writer_b, true));
 
     timeout(DEADLOCK_GUARD, reader_a_handle.checkpoint().notified())
         .await
         .expect("task a should reach stall checkpoint");
+    timeout(DEADLOCK_GUARD, checkpoint_b.notified())
+        .await
+        .expect("task b should buffer its partial frame before task a is aborted");
     task_a.abort();
     let joined_a = timeout(DEADLOCK_GUARD, task_a)
         .await
@@ -179,4 +188,34 @@ async fn aborting_one_forwarding_task_does_not_affect_concurrent_session() {
     );
     assert!(!probe_a.shutdown_observed());
     assert!(probe_a.dropped());
+}
+
+#[tokio::test]
+async fn spawned_direct_task_reports_broken_pipe_in_join_result() {
+    let (mut host_writer, host_reader) = tokio::io::duplex(DUPLEX_CAPACITY);
+    let (first, second, tail) = initialize_parts();
+    let mut prefix = first;
+    prefix.extend_from_slice(&second);
+    host_writer.write_all(&prefix).await.expect("prefix write");
+    let (container_input, probe) = AdversarialWriter::boxed(WriterMode::Accepting);
+    let (observed_reader, checkpoint) = ObservedReader::new(host_reader);
+    let task = tokio::spawn(forward_host_stdin_to_exec_async(
+        observed_reader,
+        container_input,
+        true,
+    ));
+    timeout(DEADLOCK_GUARD, checkpoint.notified())
+        .await
+        .expect("task should buffer its partial frame before the writer closes");
+
+    probe.close();
+    host_writer.write_all(&tail).await.expect("tail write");
+    let joined = timeout(DEADLOCK_GUARD, task)
+        .await
+        .expect("spawned task must not hang")
+        .expect("task must not panic");
+    let error = joined.expect_err("closed input must fail");
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(probe.bytes(), Vec::<u8>::new());
+    assert!(!probe.shutdown_observed());
 }
