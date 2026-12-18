@@ -1354,7 +1354,10 @@ Installation-token acquisition emits two additional metric shapes in
 `src/github/installation_token.rs`:
 
 - `podbot.github.installation_token.acquisitions.total` — counter labelled
-  `operation = "installation_token"`, `status = "success" | "failure"`.
+  `operation = "installation_token"`, `status = "success" | "failure"`. The
+  status reflects the outcome of the Octocrab acquisition call; post-call
+  metadata or expiry-buffer rejections are reported through the returned error,
+  not retroactively counted as call failures.
 - `podbot.github.installation_token.latency_seconds` — histogram labelled
   identically, recording the wall-clock duration of the Octocrab call.
 - `podbot.github.installation_token.timeout_failures.total` — counter
