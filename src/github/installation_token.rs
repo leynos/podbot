@@ -10,7 +10,6 @@ use std::fmt;
 use std::time::{Duration, SystemTime};
 
 use octocrab::Octocrab;
-use secrecy::ExposeSecret;
 use tracing::{info, warn};
 
 use crate::error::GitHubError;
@@ -191,7 +190,6 @@ pub(super) async fn acquire_with_octocrab_installation(
             installation
                 .installation_token_with_buffer(chrono_buffer)
                 .await
-                .map(|secret| secret.expose_secret().to_owned())
         },
     )
     .await

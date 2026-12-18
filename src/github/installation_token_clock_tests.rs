@@ -5,10 +5,11 @@
 //! wall-clock adjustment behaviour are validated through the adapter path.
 
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use rstest::rstest;
+use secrecy::{ExposeSecret, SecretString};
 
 use super::super::installation_token_guard::{AcquisitionClock, acquire_with_clock};
 use super::super::*;
@@ -26,6 +27,7 @@ enum ClockEvent {
     Mark,
     WallNow,
     Elapsed,
+    ExposeSecret,
 }
 
 /// Scripted clock state for adapter sampling-order tests.
@@ -39,7 +41,7 @@ struct FakeClockState {
 
 /// Clock returning scripted wall-clock and monotonic samples.
 struct FakeClock {
-    state: Mutex<FakeClockState>,
+    state: Arc<Mutex<FakeClockState>>,
 }
 
 impl FakeClock {
@@ -48,14 +50,18 @@ impl FakeClock {
         elapsed_by_mark: impl IntoIterator<Item = Duration>,
     ) -> Self {
         Self {
-            state: Mutex::new(FakeClockState {
+            state: Arc::new(Mutex::new(FakeClockState {
                 wall_samples: wall_samples.into_iter().collect(),
                 elapsed_by_mark: elapsed_by_mark.into_iter().collect(),
                 marks: Vec::new(),
                 events: Vec::new(),
                 next_mark_id: 1,
-            }),
+            })),
         }
+    }
+
+    fn shared_state(&self) -> Arc<Mutex<FakeClockState>> {
+        Arc::clone(&self.state)
     }
 
     fn events(&self) -> Vec<ClockEvent> {
@@ -112,6 +118,23 @@ impl AcquisitionClock for FakeClock {
     }
 }
 
+/// Secret that records when the adapter exposes it for conversion.
+struct ProbeSecret {
+    value: String,
+    state: Arc<Mutex<FakeClockState>>,
+}
+
+impl ExposeSecret<str> for ProbeSecret {
+    fn expose_secret(&self) -> &str {
+        self.state
+            .lock()
+            .expect("fake clock state lock should succeed")
+            .events
+            .push(ClockEvent::ExposeSecret);
+        &self.value
+    }
+}
+
 fn run_scripted_acquisition(
     clock: &FakeClock,
     buffer: Duration,
@@ -124,7 +147,7 @@ fn run_scripted_acquisition(
         clock,
         INSTALLATION_ID,
         buffer,
-        |_chrono_buffer| async { Ok(String::from(FIXTURE_TOKEN)) },
+        |_chrono_buffer| async { Ok(SecretString::from(String::from(FIXTURE_TOKEN))) },
     ))
 }
 
@@ -145,7 +168,13 @@ fn adapter_sampling_rejects_delay_and_backwards_clock_adjustment(acquired_at: Sy
             &clock,
             INSTALLATION_ID,
             Duration::from_secs(3_300),
-            |_chrono_buffer| async { Ok(String::from(FIXTURE_TOKEN)) },
+            |_chrono_buffer| {
+                let secret = ProbeSecret {
+                    value: String::from(FIXTURE_TOKEN),
+                    state: clock.shared_state(),
+                };
+                async move { Ok(secret) }
+            },
         ))
     });
 
@@ -160,10 +189,11 @@ fn adapter_sampling_rejects_delay_and_backwards_clock_adjustment(acquired_at: Sy
             ClockEvent::WallNow,
             ClockEvent::Mark,
             ClockEvent::Elapsed,
+            ClockEvent::ExposeSecret,
             ClockEvent::WallNow,
             ClockEvent::Elapsed,
         ],
-        "adapter must start the guard timer first and sample wall clock before guard elapsed",
+        "request latency must be sampled before secret conversion, and wall clock before guard elapsed",
     );
     let histograms = recorder.histogram_events();
     let latency = histograms

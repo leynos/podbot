@@ -9,6 +9,8 @@
 use std::future::Future;
 use std::time::{Duration, Instant, SystemTime};
 
+use secrecy::ExposeSecret;
+
 use crate::error::GitHubError;
 
 use super::{
@@ -58,7 +60,8 @@ impl AcquisitionClock for SystemClock {
 /// The guard's monotonic timer starts before the wall-clock acquisition
 /// sample, and its elapsed time is sampled after the post-request wall-clock
 /// sample. Request-latency metrics use their own timer started immediately
-/// before the request.
+/// before the request and are sampled before the secret is converted to an
+/// owned `String`.
 ///
 /// # Errors
 ///
@@ -66,7 +69,7 @@ impl AcquisitionClock for SystemClock {
 /// token request fails, and [`GitHubError::TokenExpired`] when the token's
 /// expiry falls at or within the configured buffer of the effective
 /// post-request clock.
-pub(super) async fn acquire_with_clock<C, F, Fut>(
+pub(super) async fn acquire_with_clock<C, F, Fut, S>(
     clock: &C,
     installation_id: u64,
     expiry_buffer: Duration,
@@ -75,7 +78,8 @@ pub(super) async fn acquire_with_clock<C, F, Fut>(
 where
     C: AcquisitionClock,
     F: FnOnce(chrono::Duration) -> Fut,
-    Fut: Future<Output = Result<String, octocrab::Error>>,
+    Fut: Future<Output = Result<S, octocrab::Error>>,
+    S: ExposeSecret<str>,
 {
     let guard_started = clock.mark();
     let acquired_at = clock.wall_now();
@@ -89,9 +93,9 @@ where
     let secret_result = request_token(chrono_buffer).await;
     let elapsed = clock.elapsed_since(&request_started);
     let token = match secret_result {
-        Ok(token) => {
+        Ok(secret) => {
             record_token_acquisition_metrics("success", elapsed);
-            token
+            secret.expose_secret().to_owned()
         }
         Err(error) => {
             record_token_acquisition_metrics("failure", elapsed);
