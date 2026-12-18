@@ -1328,13 +1328,17 @@ The clock sampling order is:
 2. Start a separate request-latency timer immediately before the Octocrab
    request, and sample its elapsed time before exposing and copying the
    `SecretString`.
-3. Take a monotonic mark before the post-request wall-clock sample. After the
-   sample, read both elapsed values: the time since the wall mark
-   (`wall_elapsed`) and the time since the guard start (`guard_elapsed`).
+3. Take a monotonic mark before the post-request wall-clock sample, then one
+   final mark after the sample. Derive both elapsed values from that same final
+   mark: the time since the wall mark (`wall_elapsed`) and the time since the
+   guard start (`guard_elapsed`). `AcquisitionClock::elapsed_between` measures
+   each pair of marks so no pause between separate elapsed reads can leave
+   either estimate stale.
 4. Pass `acquired_at`, `guard_elapsed`, `wall_now`, and `wall_elapsed` to
    `post_request_now`. It advances `wall_now` by `wall_elapsed` using checked
    arithmetic and returns the later of that value and
-   `acquired_at + guard_elapsed`.
+   `acquired_at + guard_elapsed`. The result is a final sampled time; a pause
+   after the final mark remains possible.
 
 This advances the post-request wall sample past any delay between its read and
 the guard decision, while the pre-request monotonic estimate covers backward
@@ -1356,10 +1360,14 @@ original error for timeout handling and diagnostics and no
 End-to-end coverage lives in `tests/github_installation_token_expiry.rs`. It
 drives `OctocrabAppClient::acquire_installation_token` against a local
 `TcpListener` HTTP stub: a 3,600-second buffer rejects the acquired token with
-`GitHubError::TokenExpired`, while a 300-second buffer accepts it. A local
-`TcpListener` stub was chosen over adding an HTTP mocking dev-dependency
-because the test needs only one installation access-token endpoint and the
-existing crate has no HTTP mocking dependency.
+`GitHubError::TokenExpired`, while a 300-second buffer accepts it. Each stub
+response derives its JSON `expires_at` from the current time, within the buffer
+for the rejecting case and beyond it for the accepting case; Octocrab's public
+`installation_token_with_buffer` returns only the secret, so the guard
+evaluates Podbot's one-hour expiry derived from the acquisition sample rather
+than that response field. A local `TcpListener` stub was chosen over adding an
+HTTP mocking dev-dependency because the test needs only one installation
+access-token endpoint and the existing crate has no HTTP mocking dependency.
 
 Keep this section consistent with the Rustdoc on those helpers.
 

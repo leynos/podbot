@@ -25,13 +25,23 @@ pub(super) trait AcquisitionClock {
     #[must_use]
     fn wall_now(&self) -> SystemTime;
 
-    /// Starts a monotonic measurement.
+    /// Takes a monotonic mark.
     #[must_use]
     fn mark(&self) -> Self::Mark;
 
-    /// Returns the monotonic duration elapsed since `mark`.
+    /// Returns the monotonic duration elapsed between `earlier` and `later`.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// let clock = SystemClock;
+    /// let started = clock.mark();
+    /// let finished = clock.mark();
+    /// let elapsed = clock.elapsed_between(&started, &finished);
+    /// assert!(elapsed <= Duration::from_secs(1));
+    /// ```
     #[must_use]
-    fn elapsed_since(&self, mark: &Self::Mark) -> Duration;
+    fn elapsed_between(&self, earlier: &Self::Mark, later: &Self::Mark) -> Duration;
 }
 
 /// Production clock backed by [`SystemTime::now`] and [`Instant::now`].
@@ -48,8 +58,8 @@ impl AcquisitionClock for SystemClock {
         Instant::now()
     }
 
-    fn elapsed_since(&self, mark: &Self::Mark) -> Duration {
-        mark.elapsed()
+    fn elapsed_between(&self, earlier: &Self::Mark, later: &Self::Mark) -> Duration {
+        later.saturating_duration_since(*earlier)
     }
 }
 
@@ -102,9 +112,13 @@ pub(super) enum AcquisitionOutcome {
 /// sample. Request-latency timing uses its own timer started immediately
 /// before the request and is sampled before the secret is converted into an
 /// owned string. After the request, a monotonic mark is taken before the
-/// post-request wall-clock sample; elapsed time since that mark advances the
-/// wall sample to the guard decision, and the later of that value and the
-/// pre-request monotonic estimate is used for the expiry decision.
+/// post-request wall-clock sample, and one final monotonic mark is taken after
+/// that sample. Both the time since the guard start and the time since the wall
+/// mark are measured to that final mark, so a pause between the two elapsed
+/// reads cannot leave the wall estimate stale. The later of the advanced wall
+/// sample and the pre-request monotonic estimate is used for the expiry
+/// decision. The result is a final sampled time: a pause after the final
+/// monotonic sample remains possible.
 ///
 /// # Examples
 ///
@@ -142,7 +156,8 @@ where
 
     let request_started = clock.mark();
     let secret_result = request_token(chrono_buffer).await;
-    let request_elapsed = clock.elapsed_since(&request_started);
+    let request_finished = clock.mark();
+    let request_elapsed = clock.elapsed_between(&request_started, &request_finished);
     let token = match secret_result {
         Ok(secret) => secret.expose_secret().to_owned(),
         Err(error) => {
@@ -196,8 +211,9 @@ fn sample_post_request<C: AcquisitionClock>(
 ) -> PostRequestSamples {
     let wall_mark = clock.mark();
     let wall_now = clock.wall_now();
-    let wall_elapsed = clock.elapsed_since(&wall_mark);
-    let guard_elapsed = clock.elapsed_since(guard_started);
+    let decision_mark = clock.mark();
+    let guard_elapsed = clock.elapsed_between(guard_started, &decision_mark);
+    let wall_elapsed = clock.elapsed_between(&wall_mark, &decision_mark);
     PostRequestSamples {
         guard_elapsed,
         wall_now,

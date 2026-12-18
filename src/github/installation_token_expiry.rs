@@ -27,10 +27,13 @@ pub(super) struct ExpiryRejection {
 /// otherwise inflate the token's remaining lifetime. A fresh wall-clock
 /// `wall_now` sample covers the opposite direction, a forward clock adjustment
 /// during the request, while `wall_elapsed` advances that sample from a
-/// monotonic mark taken before the wall-clock read to the guard decision.
-/// Taking the later of the monotonic estimate and the advanced wall-clock
-/// sample keeps the guard on the conservative side for both directions and
-/// across a delay between the wall-clock read and the decision.
+/// monotonic mark taken before the wall-clock read to the same final monotonic
+/// mark as `guard_elapsed`. Callers must derive both elapsed durations from one
+/// final monotonic mark so a pause between reads cannot leave the wall estimate
+/// stale. Taking the later of the monotonic estimate and the advanced
+/// wall-clock sample keeps the guard on the conservative side for both
+/// directions and across a delay before the final sample. The result is a final
+/// sampled time; a pause after that sample remains possible.
 ///
 /// # Errors
 ///

@@ -1,9 +1,7 @@
 //! Adapter-level clock sampling tests for installation-token acquisition.
 //!
-//! These tests exercise [`acquire_with_clock`] with a scripted clock so the
-//! guard and request-latency timer sampling order, delay handling,
-//! wall-clock adjustment behaviour, and rejection observability are validated
-//! through the orchestration seam.
+//! Exercise [`acquire_with_clock`] with a scripted clock to validate sampling
+//! order, delay handling, wall-clock adjustments, and rejection observability.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -35,7 +33,7 @@ enum ClockEvent {
 /// Scripted clock state for adapter sampling-order tests.
 struct FakeClockState {
     wall_samples: VecDeque<SystemTime>,
-    elapsed_by_mark: VecDeque<Duration>,
+    mark_times: VecDeque<Duration>,
     marks: Vec<(u64, Duration)>,
     events: Vec<ClockEvent>,
     next_mark_id: u64,
@@ -49,12 +47,12 @@ struct FakeClock {
 impl FakeClock {
     fn new(
         wall_samples: impl IntoIterator<Item = SystemTime>,
-        elapsed_by_mark: impl IntoIterator<Item = Duration>,
+        mark_times: impl IntoIterator<Item = Duration>,
     ) -> Self {
         Self {
             state: Arc::new(Mutex::new(FakeClockState {
                 wall_samples: wall_samples.into_iter().collect(),
-                elapsed_by_mark: elapsed_by_mark.into_iter().collect(),
+                mark_times: mark_times.into_iter().collect(),
                 marks: Vec::new(),
                 events: Vec::new(),
                 next_mark_id: 1,
@@ -97,26 +95,34 @@ impl AcquisitionClock for FakeClock {
             .expect("fake clock state lock should succeed");
         let id = state.next_mark_id;
         state.next_mark_id += 1;
-        let elapsed = state
-            .elapsed_by_mark
+        let time = state
+            .mark_times
             .pop_front()
-            .expect("scripted elapsed duration should exist");
-        state.marks.push((id, elapsed));
+            .expect("scripted mark time should exist");
+        state.marks.push((id, time));
         state.events.push(ClockEvent::Mark);
         FakeMark(id)
     }
 
-    fn elapsed_since(&self, mark: &FakeMark) -> Duration {
+    fn elapsed_between(&self, earlier: &FakeMark, later: &FakeMark) -> Duration {
         let mut state = self
             .state
             .lock()
             .expect("fake clock state lock should succeed");
         state.events.push(ClockEvent::Elapsed);
-        state
+        let earlier_time = state
             .marks
             .iter()
-            .find_map(|(id, elapsed)| (*id == mark.0).then_some(*elapsed))
-            .expect("mark should have a scripted elapsed duration")
+            .find_map(|(id, time)| (*id == earlier.0).then_some(*time))
+            .expect("earlier mark should have a scripted time");
+        let later_time = state
+            .marks
+            .iter()
+            .find_map(|(id, time)| (*id == later.0).then_some(*time))
+            .expect("later mark should have a scripted time");
+        later_time
+            .checked_sub(earlier_time)
+            .expect("later mark time should not precede earlier mark time")
     }
 }
 
@@ -156,9 +162,11 @@ fn adapter_sampling_rejects_delay_and_backwards_clock_adjustment(acquired_at: Sy
     let clock = FakeClock::new(
         [acquired_at, wall_post],
         [
+            Duration::from_secs(0),
+            Duration::from_secs(1),
+            Duration::from_secs(2),
+            Duration::from_secs(400),
             Duration::from_secs(401),
-            Duration::from_secs(1),
-            Duration::from_secs(1),
         ],
     );
     let runtime = current_thread_runtime();
@@ -188,14 +196,16 @@ fn adapter_sampling_rejects_delay_and_backwards_clock_adjustment(acquired_at: Sy
             ClockEvent::Mark,
             ClockEvent::WallNow,
             ClockEvent::Mark,
+            ClockEvent::Mark,
             ClockEvent::Elapsed,
             ClockEvent::ExposeSecret,
             ClockEvent::Mark,
             ClockEvent::WallNow,
+            ClockEvent::Mark,
             ClockEvent::Elapsed,
             ClockEvent::Elapsed,
         ],
-        "request latency must be sampled before secret conversion, and wall clock before anchor elapsed",
+        "request latency must be sampled before secret conversion, and both post-request elapsed durations must share one final mark",
     );
     let histograms = recorder.histogram_events();
     let latency = histograms
@@ -214,9 +224,11 @@ fn adapter_sampling_rejects_forward_clock_adjustment(acquired_at: SystemTime) {
     let clock = FakeClock::new(
         [acquired_at, timestamp_after(acquired_at, 3_600)],
         [
+            Duration::from_secs(0),
+            Duration::from_secs(0),
             Duration::from_secs(1),
             Duration::from_secs(1),
-            Duration::ZERO,
+            Duration::from_secs(1),
         ],
     );
 
@@ -233,9 +245,11 @@ fn adapter_sampling_rejects_forward_adjustment_followed_by_delay(acquired_at: Sy
     let clock = FakeClock::new(
         [acquired_at, timestamp_after(acquired_at, 3_500)],
         [
-            Duration::from_secs(201),
+            Duration::from_secs(0),
+            Duration::from_secs(0),
             Duration::from_secs(1),
-            Duration::from_secs(200),
+            Duration::from_secs(1),
+            Duration::from_secs(201),
         ],
     );
 
@@ -254,13 +268,74 @@ fn adapter_sampling_rejects_forward_adjustment_followed_by_delay(acquired_at: Sy
 }
 
 #[rstest]
+fn adapter_sampling_rejects_backwards_adjustment_with_pause_before_final_mark(
+    acquired_at: SystemTime,
+) {
+    let clock = FakeClock::new(
+        [acquired_at, timestamp_after(acquired_at, -499)],
+        [
+            Duration::from_secs(0),
+            Duration::from_secs(1),
+            Duration::from_secs(2),
+            Duration::from_secs(200),
+            Duration::from_secs(401),
+        ],
+    );
+
+    let outcome = run_scripted_acquisition(&clock, Duration::from_secs(3_300));
+
+    match outcome {
+        AcquisitionOutcome::Expired { rejection, .. } => {
+            assert_eq!(
+                rejection.now,
+                Some(timestamp_after(acquired_at, 401)),
+                "the monotonic estimate must include a pause before the shared final mark",
+            );
+        }
+        other => panic!("backwards adjustment with a pause must reject: {other:?}"),
+    }
+}
+
+#[rstest]
+fn adapter_sampling_rejects_pause_after_wall_sample(acquired_at: SystemTime) {
+    // A pause after the wall sample would have left wall_elapsed at zero when
+    // the old separate elapsed reads ran before the pause; sharing one final
+    // mark advances the wall estimate by the whole pause and rejects the token.
+    let clock = FakeClock::new(
+        [acquired_at, timestamp_after(acquired_at, 3_400)],
+        [
+            Duration::from_secs(0),
+            Duration::from_secs(0),
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+            Duration::from_secs(201),
+        ],
+    );
+
+    let outcome = run_scripted_acquisition(&clock, Duration::from_secs(50));
+
+    match outcome {
+        AcquisitionOutcome::Expired { rejection, .. } => {
+            assert_eq!(
+                rejection.now,
+                Some(timestamp_after(acquired_at, 3_600)),
+                "a pause after the wall sample must advance the wall estimate through the same final mark",
+            );
+        }
+        other => panic!("a pause before the final mark must reject: {other:?}"),
+    }
+}
+
+#[rstest]
 fn adapter_sampling_accepts_token_beyond_buffer(acquired_at: SystemTime, expiry_buffer: Duration) {
     let clock = FakeClock::new(
         [acquired_at, timestamp_after(acquired_at, 1)],
         [
+            Duration::from_secs(0),
+            Duration::from_secs(0),
             Duration::from_secs(1),
             Duration::from_secs(1),
-            Duration::ZERO,
+            Duration::from_secs(1),
         ],
     );
 
@@ -278,7 +353,13 @@ fn expiry_rejection_emits_warning_and_counter() {
     let acquired_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
     let clock = FakeClock::new(
         [acquired_at, acquired_at],
-        [Duration::ZERO, Duration::ZERO, Duration::ZERO],
+        [
+            Duration::from_secs(0),
+            Duration::from_secs(0),
+            Duration::from_secs(0),
+            Duration::from_secs(0),
+            Duration::from_secs(0),
+        ],
     );
     let buffer = Duration::from_secs(3_600);
     let outcome = run_scripted_acquisition(&clock, buffer);

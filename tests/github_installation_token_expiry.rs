@@ -4,6 +4,12 @@
 //! `TcpListener` HTTP stub. The stub avoids adding an HTTP mocking dependency
 //! for a single token endpoint; the choice is recorded in
 //! `docs/developers-guide.md` section 12.5.
+//!
+//! Each case returns a current-time response `expires_at`: within the
+//! configured buffer for the rejecting case and beyond it for the accepting
+//! case. Octocrab's public `installation_token_with_buffer` returns only the
+//! secret, so Podbot's guard evaluates the one-hour expiry derived from the
+//! acquisition sample rather than this response field.
 
 #![cfg(feature = "internal")]
 
@@ -22,7 +28,7 @@ use rstest::rstest;
 const INSTALLATION_ID: u64 = 42;
 const FIXTURE_TOKEN: &str = "ghs_installation_token_fixture";
 
-fn spawn_token_stub() -> (SocketAddr, JoinHandle<()>) {
+fn spawn_token_stub(expires_at: String) -> (SocketAddr, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("stub listener should bind");
     let address = listener
         .local_addr()
@@ -36,10 +42,10 @@ fn spawn_token_stub() -> (SocketAddr, JoinHandle<()>) {
         );
         let body = format!(
             concat!(
-                r#"{{"token":"{}","expires_at":"2030-01-01T00:00:00Z","#,
+                r#"{{"token":"{}","expires_at":"{}","#,
                 r#""permissions":{{}},"repository_selection":"all"}}"#
             ),
-            FIXTURE_TOKEN,
+            FIXTURE_TOKEN, expires_at,
         );
         let response = format!(
             concat!(
@@ -91,14 +97,17 @@ fn app_client(base_url: &str) -> OctocrabAppClient {
 }
 
 #[rstest]
-#[case::within_buffer(Duration::from_secs(3_600), true)]
-#[case::beyond_buffer(Duration::from_secs(300), false)]
+#[case::within_buffer(Duration::from_secs(3_600), 600_i64, true)]
+#[case::beyond_buffer(Duration::from_secs(300), 3_600_i64, false)]
 #[tokio::test]
 async fn octocrab_adapter_enforces_expiry_buffer(
     #[case] expiry_buffer: Duration,
+    #[case] response_lifetime_secs: i64,
     #[case] expect_rejected: bool,
 ) {
-    let (address, handle) = spawn_token_stub();
+    let expires_at = (chrono::Utc::now() + chrono::Duration::seconds(response_lifetime_secs))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let (address, handle) = spawn_token_stub(expires_at);
     let client = app_client(&format!("http://{address}"));
     let result = client
         .acquire_installation_token(INSTALLATION_ID, expiry_buffer)

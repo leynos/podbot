@@ -1,4 +1,15 @@
 //! Unit tests for GitHub App installation-token acquisition.
+//!
+//! These tests own the shared `acquired_at` and `expiry_buffer` fixtures,
+//! token metadata construction and debug redaction, and the mock client path
+//! through `acquire_installation_token_with_client`.
+//!
+//! The included `buffer_tests` submodule (`installation_token_buffer_tests.rs`)
+//! validates the pure expiry-buffer rule with Proptest properties and
+//! deterministic boundary cases. The `clock_tests` submodule
+//! (`installation_token_clock_tests.rs`) drives `acquire_with_clock` with a
+//! scripted `AcquisitionClock` to cover sampling order, clock adjustments, and
+//! rejection observability.
 
 use std::time::{Duration, SystemTime};
 
