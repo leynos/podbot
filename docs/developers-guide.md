@@ -937,9 +937,10 @@ Both async initial-frame entry points, `forward_initial_acp_frame_async` and
 `skip_all` and declares `fields(container_id = %container_id)`. `skip_all`
 keeps byte buffers and I/O handles out of span fields and avoids adding `Debug`
 bounds; the span is attached on each poll by the instrument macro rather than
-through manual `Span::enter()` guards. `acp_test_support.rs` provides a
-mutex-backed `MakeWriter`, a DEBUG fmt dispatch without ANSI colour or
-timestamps using `FmtSpan::NEW | FmtSpan::CLOSE`, a future wrapper built on
+through manual `Span::enter()` guards. `acp_observability_support.rs`
+(re-exported by `acp_test_support.rs`) provides a mutex-backed `MakeWriter`, a
+DEBUG fmt dispatch without ANSI colour or timestamps using
+`FmtSpan::NEW | FmtSpan::CLOSE`, a future wrapper built on
 `WithSubscriber::with_subscriber`, and an every-poll
 `metrics::with_local_recorder` wrapper over the shared `RecordingMetrics`.
 Helper-level observability tests await wrapped futures directly. Session-level
@@ -1080,6 +1081,10 @@ Reusable integration-test support has explicit ownership boundaries:
   that need full `ExecSessionOptions` compose `run_session_with_options`
   instead; `run_policy_session` delegates to it. Keep policy-session setup in
   this harness and keep scenario-specific assertions in the calling test module.
+- `src/engine/connection/exec/acp_observability_support.rs` owns the scoped
+  tracing and metrics capture helpers (log buffer writer, dispatch builders,
+  metrics wrapper, and field assertions). `acp_test_support.rs` re-exports them
+  so observability tests keep one import surface.
 - `src/engine/connection/exec/acp_adversarial_support.rs` owns the scripted
   stdin reader, observed reader wrapper, probe writer, single-poll helper, and
   bounded eventual-drop wait used by ACP cancellation, IO-failure, and
