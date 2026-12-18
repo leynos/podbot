@@ -11,6 +11,8 @@ use crate::github::{MockGitHubInstallationTokenClient, acquire_installation_toke
 
 #[path = "installation_token_buffer_tests.rs"]
 mod buffer_tests;
+#[path = "installation_token_clock_tests.rs"]
+mod clock_tests;
 
 const FIXTURE_TOKEN: &str = "ghs_secret_fixture_token";
 const INSTALLATION_ID: u64 = 42;

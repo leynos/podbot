@@ -7,7 +7,7 @@
 //! refresh scheduling.
 
 use std::fmt;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use octocrab::Octocrab;
 use secrecy::ExposeSecret;
@@ -15,6 +15,11 @@ use tracing::{info, warn};
 
 use crate::error::GitHubError;
 use crate::github::classify::classify_github_api_error;
+
+#[path = "installation_token_guard.rs"]
+mod installation_token_guard;
+
+use installation_token_guard::{SystemClock, acquire_with_clock};
 
 const GITHUB_INSTALLATION_TOKEN_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
@@ -178,102 +183,18 @@ pub(super) async fn acquire_with_octocrab_installation(
     installation_id: u64,
     expiry_buffer: Duration,
 ) -> Result<InstallationAccessToken, GitHubError> {
-    // Start the monotonic timer no later than the wall-clock sample so any
-    // scheduling delay before the request is included in the guard's elapsed
-    // time.
-    let started_at = Instant::now();
-    let acquired_at = SystemTime::now();
-    let chrono_buffer = chrono::Duration::from_std(expiry_buffer).map_err(|error| {
-        GitHubError::TokenAcquisitionFailed {
-            message: format!("invalid token expiry buffer: {error}"),
-        }
-    })?;
-
-    let secret_result = installation
-        .installation_token_with_buffer(chrono_buffer)
-        .await;
-    let elapsed = started_at.elapsed();
-    let secret = match secret_result {
-        Ok(secret) => {
-            record_token_acquisition_metrics("success", elapsed);
-            secret
-        }
-        Err(error) => {
-            record_token_acquisition_metrics("failure", elapsed);
-            warn_token_acquisition_failure(installation_id, expiry_buffer, elapsed, &error);
-            return Err(classify_token_error(&error));
-        }
-    };
-    let token = secret.expose_secret().to_owned();
-    let access_token = InstallationAccessToken::new(token, acquired_at, expiry_buffer)?;
-    // Sample the wall clock first, then the monotonic elapsed time, so any
-    // scheduling delay between the two samples is included in the guard's
-    // conservative estimate rather than omitted from it.
-    let wall_now = SystemTime::now();
-    let guard_elapsed = started_at.elapsed();
-    let now = post_request_now(acquired_at, guard_elapsed, wall_now)?;
-    ensure_expiry_outside_buffer(now, access_token.expires_at(), expiry_buffer)?;
-    access_token.log_timing(installation_id, expiry_buffer);
-    Ok(access_token)
-}
-
-/// Computes the effective post-request `now` for the expiry guard.
-///
-/// `acquired_at` plus monotonic `elapsed` is the request's minimum elapsed
-/// wall-clock time: it survives a backwards clock adjustment, which would
-/// otherwise inflate the token's remaining lifetime. A fresh wall-clock
-/// `wall_now` sample covers the opposite direction, a forward clock adjustment
-/// during the request. Taking the later of the two keeps the guard on the
-/// conservative side for both directions.
-///
-/// # Errors
-///
-/// Returns [`GitHubError::TokenExpired`] when adding `elapsed` to
-/// `acquired_at` would overflow the clock.
-fn post_request_now(
-    acquired_at: SystemTime,
-    elapsed: Duration,
-    wall_now: SystemTime,
-) -> Result<SystemTime, GitHubError> {
-    let monotonic_now = acquired_at
-        .checked_add(elapsed)
-        .ok_or(GitHubError::TokenExpired)?;
-    Ok(monotonic_now.max(wall_now))
-}
-
-/// Ensures a token's expiry lies strictly beyond `now + expiry_buffer`.
-///
-/// The rule is strict: an expiry equal to `now + expiry_buffer` is rejected
-/// with [`GitHubError::TokenExpired`], as is any expiry before `now` or after
-/// it by less than the buffer. Comparing the remaining lifetime against the
-/// buffer avoids adding the buffer to `now`, so arbitrarily large buffers
-/// cannot overflow the clock and nanosecond precision is preserved.
-///
-/// # Errors
-///
-/// Returns [`GitHubError::TokenExpired`] whenever
-/// `expires_at <= now + expiry_buffer`.
-///
-/// # Examples
-///
-/// ```ignore
-/// let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
-/// let expires_at = now + Duration::from_secs(300);
-/// let result = ensure_expiry_outside_buffer(now, expires_at, Duration::from_secs(300));
-/// assert!(matches!(result, Err(GitHubError::TokenExpired)));
-/// ```
-fn ensure_expiry_outside_buffer(
-    now: SystemTime,
-    expires_at: SystemTime,
-    expiry_buffer: Duration,
-) -> Result<(), GitHubError> {
-    let remaining = expires_at
-        .duration_since(now)
-        .map_err(|_| GitHubError::TokenExpired)?;
-    if remaining <= expiry_buffer {
-        return Err(GitHubError::TokenExpired);
-    }
-    Ok(())
+    acquire_with_clock(
+        &SystemClock,
+        installation_id,
+        expiry_buffer,
+        |chrono_buffer| async move {
+            installation
+                .installation_token_with_buffer(chrono_buffer)
+                .await
+                .map(|secret| secret.expose_secret().to_owned())
+        },
+    )
+    .await
 }
 
 fn record_token_acquisition_metrics(status: &'static str, elapsed: Duration) {

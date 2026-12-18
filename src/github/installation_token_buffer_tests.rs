@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime};
 use proptest::prelude::*;
 use rstest::rstest;
 
+use super::super::installation_token_guard::{ensure_expiry_outside_buffer, post_request_now};
 use super::super::*;
 use super::{FIXTURE_TOKEN, acquired_at, expiry_buffer};
 
@@ -191,7 +192,7 @@ fn rejects_one_hour_buffer_and_new_rejects_larger(acquired_at: SystemTime) {
 }
 
 /// Offsets `acquired_at` by a signed whole-second count.
-fn timestamp_after(acquired_at: SystemTime, offset_secs: i64) -> SystemTime {
+pub(super) fn timestamp_after(acquired_at: SystemTime, offset_secs: i64) -> SystemTime {
     let offset_nanos = i128::from(offset_secs)
         .checked_mul(1_000_000_000)
         .expect("whole-second offset in nanoseconds should fit i128");
