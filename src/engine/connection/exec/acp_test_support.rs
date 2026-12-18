@@ -30,7 +30,7 @@ use super::{ExecMode, ExecRequest};
 use crate::error::PodbotError;
 
 /// Container identifier used by ACP masking and observability tests so
-/// structured log assertions can recognise the field value.
+/// structured log assertions can recognize the field value.
 pub(super) const TEST_CONTAINER_ID: &str = "acp-masking-test-container";
 
 /// Recording writer that captures every byte written to it and tracks
