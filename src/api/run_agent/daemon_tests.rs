@@ -8,34 +8,11 @@ use rstest::rstest;
 
 use std::time::Duration;
 
-use super::run_tests::{expect_create_and_start, run_config, run_request};
+use super::run_tests::{
+    clone_run_config, expect_create_and_start, expect_token_mount, run_request,
+};
 use super::tests::support::{Harness, MockTokenClient, server_error};
 use super::*;
-
-/// A token store in a fresh temporary directory, with an already-expired
-/// token written so the daemon refreshes immediately.
-/// Expect a clone-workspace run's mount check to pass and the agent exec to
-/// complete with `exit_code`.
-/// Expect a container whose token directory is mounted, so the mount check
-/// succeeds.
-fn expect_token_mount(harness: &mut Harness) {
-    harness
-        .lifecycle
-        .expect_inspect_container()
-        .times(1)
-        .returning(|_| {
-            Box::pin(async {
-                Ok(bollard::models::ContainerInspectResponse {
-                    id: Some(String::from("ctr")),
-                    mounts: Some(vec![bollard::models::MountPoint {
-                        destination: Some(String::from(crate::github::CONTAINER_TOKEN_DIR)),
-                        ..bollard::models::MountPoint::default()
-                    }]),
-                    ..bollard::models::ContainerInspectResponse::default()
-                })
-            })
-        });
-}
 
 /// Expect the exec sessions of a clone run. Clone and branch-verification
 /// commands complete at once under their own identifiers, while only the
@@ -160,18 +137,6 @@ fn failing_refresh_client(
             })
         });
     client
-}
-
-/// A configuration that needs a GitHub token and clones into the workspace.
-fn clone_run_config() -> AppConfig {
-    let mut config = run_config();
-    config.workspace.source = crate::config::WorkspaceSource::GithubClone;
-    config.github = crate::config::GitHubConfig {
-        app_id: Some(1),
-        installation_id: Some(42),
-        private_key_path: Some(camino::Utf8PathBuf::from("/keys/app.pem")),
-    };
-    config
 }
 
 #[rstest]

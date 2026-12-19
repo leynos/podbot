@@ -46,7 +46,9 @@ impl BindMount {
     /// # Errors
     ///
     /// Returns `ConfigError::InvalidValue` when either path is empty, relative,
-    /// or carries surrounding whitespace.
+    /// carries surrounding whitespace, or contains a NUL byte. The reason
+    /// distinguishes surrounding whitespace from NUL bytes and an absolute-path
+    /// failure.
     pub fn new(
         source: impl Into<Utf8PathBuf>,
         target: impl Into<Utf8PathBuf>,
@@ -73,8 +75,8 @@ impl BindMount {
     ///
     /// # Errors
     ///
-    /// Returns `ConfigError::InvalidValue` when either path is empty or
-    /// relative.
+    /// Returns `ConfigError::InvalidValue` when either path is empty, relative,
+    /// carries surrounding whitespace, or contains a NUL byte.
     pub fn read_only(
         source: impl Into<Utf8PathBuf>,
         target: impl Into<Utf8PathBuf>,
@@ -93,8 +95,8 @@ impl BindMount {
     ///
     /// # Errors
     ///
-    /// Returns `ConfigError::InvalidValue` when either path is empty or
-    /// relative.
+    /// Returns `ConfigError::InvalidValue` when either path is empty, relative,
+    /// carries surrounding whitespace, or contains a NUL byte.
     pub fn read_write(
         source: impl Into<Utf8PathBuf>,
         target: impl Into<Utf8PathBuf>,
@@ -140,22 +142,133 @@ fn validate_absolute_path(
     field: &'static str,
 ) -> Result<Utf8PathBuf, PodbotError> {
     let value = path.as_str();
+    let trimmed = value.trim();
 
-    if value.trim().is_empty() || !value.starts_with('/') {
-        return Err(ConfigError::InvalidValue {
-            field: String::from(field),
-            reason: String::from("expected an absolute path"),
-        }
-        .into());
+    if trimmed.is_empty() {
+        return Err(invalid_path(field, "expected an absolute path"));
     }
-
-    if value != value.trim() || value.contains('\0') {
-        return Err(ConfigError::InvalidValue {
-            field: String::from(field),
-            reason: String::from("expected a path without surrounding whitespace"),
-        }
-        .into());
+    if value != trimmed {
+        return Err(invalid_path(
+            field,
+            "expected a path without surrounding whitespace",
+        ));
+    }
+    if value.contains('\0') {
+        return Err(invalid_path(field, "expected a path without NUL bytes"));
+    }
+    if !value.starts_with('/') {
+        return Err(invalid_path(field, "expected an absolute path"));
     }
 
     Ok(Utf8PathBuf::from(value))
+}
+
+/// Build the validation failure for one mount path field.
+fn invalid_path(field: &'static str, reason: &'static str) -> PodbotError {
+    ConfigError::InvalidValue {
+        field: String::from(field),
+        reason: String::from(reason),
+    }
+    .into()
+}
+
+#[cfg(test)]
+mod tests {
+    //! Unit tests for bind-mount path validation and constructors.
+
+    use super::*;
+    use crate::error::{ConfigError, PodbotError};
+    use rstest::rstest;
+
+    fn assert_invalid(
+        result: &Result<BindMount, PodbotError>,
+        expected_field: &str,
+        expected_reason: &str,
+    ) {
+        assert!(
+            matches!(
+                result,
+                Err(PodbotError::Config(ConfigError::InvalidValue {
+                    field,
+                    reason,
+                })) if field == expected_field && reason == expected_reason
+            ),
+            "expected InvalidValue({expected_field}, {expected_reason}), got {result:?}"
+        );
+    }
+
+    #[rstest]
+    #[case::empty_source("", "/run/secrets/podbot", "mount.source", "expected an absolute path")]
+    #[case::empty_target("/srv/session", "", "mount.target", "expected an absolute path")]
+    #[case::relative_source(
+        "srv/session",
+        "/run/secrets/podbot",
+        "mount.source",
+        "expected an absolute path"
+    )]
+    #[case::relative_target(
+        "/srv/session",
+        "run/secrets/podbot",
+        "mount.target",
+        "expected an absolute path"
+    )]
+    #[case::leading_whitespace(
+        " /srv/session",
+        "/run/secrets/podbot",
+        "mount.source",
+        "expected a path without surrounding whitespace"
+    )]
+    #[case::trailing_whitespace(
+        "/srv/session ",
+        "/run/secrets/podbot",
+        "mount.source",
+        "expected a path without surrounding whitespace"
+    )]
+    #[case::nul_source(
+        "/srv/\0session",
+        "/run/secrets/podbot",
+        "mount.source",
+        "expected a path without NUL bytes"
+    )]
+    #[case::nul_target(
+        "/srv/session",
+        "/run/secrets\0/podbot",
+        "mount.target",
+        "expected a path without NUL bytes"
+    )]
+    fn invalid_paths_are_rejected(
+        #[case] source: &str,
+        #[case] target: &str,
+        #[case] expected_field: &str,
+        #[case] expected_reason: &str,
+    ) {
+        let result = BindMount::new(source, target, false);
+
+        assert_invalid(&result, expected_field, expected_reason);
+    }
+
+    #[rstest]
+    #[case::read_only(true)]
+    #[case::read_write(false)]
+    fn constructors_preserve_paths_and_access_mode(#[case] read_only: bool) {
+        let mount = if read_only {
+            BindMount::read_only("/srv/session", "/run/secrets/podbot")
+        } else {
+            BindMount::read_write("/srv/session", "/run/secrets/podbot")
+        }
+        .expect("valid paths should build a mount");
+
+        assert_eq!(mount.source().as_str(), "/srv/session");
+        assert_eq!(mount.target().as_str(), "/run/secrets/podbot");
+        assert_eq!(mount.is_read_only(), read_only);
+    }
+
+    #[rstest]
+    fn constructors_validate_their_paths() {
+        let source_failure = BindMount::read_only("relative", "/run/secrets/podbot");
+        assert_invalid(&source_failure, "mount.source", "expected an absolute path");
+
+        let target_failure = BindMount::read_write("/srv/session", "relative");
+        assert_invalid(&target_failure, "mount.target", "expected an absolute path");
+    }
 }

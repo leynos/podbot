@@ -57,6 +57,20 @@ pub fn clone_repository_into_workspace<C: ContainerExecClient + Sync>(
 /// failure must release a pending clone or branch verification rather than
 /// leaving the caller to wait for Git to finish on its own.
 ///
+/// Cancellation releases only the host-side wait: dropping the engine call
+/// does not establish that the in-container Git process has stopped.
+///
+/// # Parameters
+/// - `runtime`: Handle of the runtime that drives the blocking exec calls.
+/// - `client`: Exec port used to run the clone and branch verification.
+/// - `request`: Validated clone coordinates and container identifier.
+/// - `cancel`: Optional cancellation token. `None` preserves the uncancellable
+///   execution behaviour of [`clone_repository_into_workspace`].
+///
+/// # Returns
+/// The workspace path and the branch verified as checked out once both Git
+/// commands exit successfully.
+///
 /// # Errors
 ///
 /// Returns the same errors as [`clone_repository_into_workspace`], plus

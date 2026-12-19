@@ -389,6 +389,7 @@ src/engine/connection/exec/
 +-- mod.rs               # Dispatch, ExecRequest/ExecResult types,
 |                        #   ContainerExecClient trait, ExecMode enum,
 |                        #   PROTOCOL_OUTPUT_CAPACITY constant
++-- cancel.rs            # CancelToken and cancellation-aware exec_with_cancel
 +-- protocol.rs          # Protocol proxy loops, stdin forwarding,
 |                        #   Stdout Purity Contract, STDIN_BUFFER_CAPACITY,
 |                        #   STDIN_SETTLE_TIMEOUT, ProtocolProxyIo
@@ -432,12 +433,16 @@ src/engine/connection/exec/
 |                        #   override once; ACP enforcement policy selection
 |                        #   via with_capability_policy(CapabilityPolicy))
 +-- runtime_helpers.rs   # Blocking runtime helpers for synchronous exec
-|                        #   wrappers; block_on_runtime detects nested
-|                        #   Tokio contexts and routes to block_in_place
-|                        #   (multi-thread) or a scoped thread (current-
-|                        #   thread) to avoid block_on panics; exec_failed
-|                        #   constructs ContainerError::ExecFailed with
-|                        #   container ID and message
+|                        #   wrappers; block_on_runtime drives the supplied
+|                        #   handle directly outside a runtime, uses
+|                        #   block_in_place only when both caller and handle
+|                        #   are multi-thread, and otherwise polls on a fresh
+|                        #   current-thread runtime on a scoped thread; that
+|                        #   runtime shuts down in the background so an
+|                        #   abandoned blocking stdout write cannot hold the
+|                        #   caller; exec_failed constructs
+|                        #   ContainerError::ExecFailed with container ID
+|                        #   and message
 +-- tests.rs             # Test module root
 +-- tests/
     +-- protocol_proxy_bdd.rs         # BDD Gherkin scenarios
@@ -1155,6 +1160,119 @@ test harness's stdin and stdout. The container lifecycle, token store, and
 teardown paths are exercised through the injected `ContainerLifecycleClient`,
 `ContainerExecClient`, and `GitHubInstallationTokenClient` doubles instead.
 
+The run-level suite is split by responsibility: `run_tests.rs` maps the outcome
+and teardown on success, start failure, and non-zero exit;
+`token_mount_tests.rs` covers a missing, empty, and unrelated token mount
+(`ConfigError::MissingRequired` for `container.token_mount`, no exec, one
+teardown, store removed); `daemon_tests.rs` covers a daemon failure, stop
+recovery, and store cleanup; and `daemon_success_tests.rs` covers the live
+daemon success path within a bounded wait, the initial token write before
+container start, non-zero exit mapping, and an initial acquisition failure
+before any container exists.
+
+At the binary boundary, `tests/fake_engine_e2e.rs` runs the real `podbot`
+executable against a Unix-socket Docker API double in
+`tests/fake_engine_helpers/`. It exercises `podbot ps` (managed ordering and
+empty state), `podbot stop` (managed stop and unmanaged refusal), `podbot run`
+on a host-mounted workspace with credential copying disabled (create, start,
+attached exec over an HTTP upgrade, exec inspection, and teardown, plus
+non-zero exit-code propagation), and the token daemon's unmanaged and
+missing-mount refusal paths. A full token refresh or cleanup cycle through the
+binary still needs a GitHub transport double because Octocrab's base URI is
+fixed in the production client.
+
+### 9.2. Orchestration support types and ports
+
+The experimental orchestration paths share the internal support types below.
+They are crate-visible engine or GitHub surfaces rather than stable library
+API; their Cargo feature gates follow §10.
+
+#### Cancellation
+
+- **`CancelToken`** (`src/engine/connection/exec/cancel.rs`) is a clone-able,
+  one-shot cancellation request built from an `Arc<AtomicBool>` and an
+  `Arc<Notify>`. `CancelToken::new` and `CancelToken::cancel` are gated by
+  `#[cfg(any(feature = "internal", feature = "experimental", test))]`;
+  `is_cancelled` and the async `cancelled` method stay ungated because the
+  internal exec helpers hold them.
+- **`ExecSessionOptions::with_cancel_token(Option<CancelToken>)`**
+  (`src/engine/connection/exec/session.rs`, same gate) attaches the token to an
+  exec session. Every stallable await in the session — create, start, initial
+  terminal resize, attached host output writes, and exit inspection — races the
+  token, so cancellation returns `ContainerError::ExecFailed` without waiting
+  for the engine. A host write that Tokio already moved onto the blocking pool
+  cannot hold the caller because the bridging runtime shuts down in the
+  background.
+- **`EngineConnector::exec_with_cancel(runtime, client, request, cancel)`**
+  (`exec/cancel.rs`, same gate) is the synchronous entry point that wraps
+  `exec_async_with_options` with the token attached.
+- **`clone_repository_into_workspace_with_cancel(runtime, client, request, cancel)`**
+  (`src/engine/connection/repository_clone/mod.rs`) runs the clone and branch
+  verification with that cancellation. Passing `cancel: None` preserves the
+  uncancellable `clone_repository_into_workspace` behaviour. Cancellation
+  releases only the host-side wait; it does not establish that the in-container
+  Git process has stopped. Both functions are re-exported from `crate::engine`
+  under `#[cfg(any(feature = "internal", test))]` and from the
+  `experimental`-only re-export block.
+
+#### Container creation and bind mounts
+
+- **`CreateContainerRequest`**
+  (`src/engine/connection/create_container/request.rs`) is the validated
+  builder for one container creation: image, optional name, command,
+  environment entries in `KEY=value` form, ordered labels, bind mounts, working
+  directory, and `ContainerSecurityOptions`. Its image must be non-blank;
+  `with_working_dir` requires an absolute path without surrounding whitespace
+  or NUL bytes. `Debug` redacts the environment entries because they can carry
+  credentials. `CreateContainerRequest::from_app_config` sources the image and
+  sandbox security profile from `AppConfig`.
+- The module split keeps `request.rs` for builder validation,
+  `bind_mount.rs` for mount value validation, `body.rs` for translating the
+  request into a Bollard `ContainerCreateBody` and create options, and `mod.rs`
+  for the `ContainerCreator` port and connector helpers.
+- **`BindMount`** (`create_container/bind_mount.rs`) pairs an absolute host
+  `source` and container `target` with a read-only flag. `new`, `read_only`, and
+  `read_write` reject empty, relative, whitespace-padded, or NUL-containing
+  paths with `ConfigError::InvalidValue` on `mount.source` or `mount.target`;
+  the reason distinguishes an absolute-path failure, surrounding whitespace,
+  and NUL bytes. Valid paths are preserved exactly.
+
+#### Ownership labels
+
+`src/engine/connection/labels.rs` defines the label contract shared by
+creation, listing, and stop:
+
+- `MANAGED_LABEL_KEY` = `io.podbot.managed`, `MANAGED_LABEL_VALUE` = `true`
+- `SESSION_LABEL_KEY` = `io.podbot.session`
+- `REPOSITORY_LABEL_KEY` = `io.podbot.repository`
+- `BRANCH_LABEL_KEY` = `io.podbot.branch`
+- `ownership_labels(session_id, repository, branch)` returns the managed pair
+  followed by the session, repository, and branch pairs in that fixed order.
+- `is_managed(labels)` requires the managed key to carry exactly `true`;
+  `label_value(labels, key)` reads one value; `managed_label()` returns the
+  managed pair; and `managed_label_filter()` renders the engine list filter
+  string `io.podbot.managed=true`.
+
+#### Token store and daemon shutdown
+
+- **`TokenStore`** (`src/github/token_store/mod.rs`) owns the host-side layout
+  `<XDG_RUNTIME_DIR>/podbot/<session_id>/ghapp_token`.
+  `from_env(env, session_id)` resolves the runtime directory and validates the
+  session identifier as one safe path segment; `at_mounted_dir(env, mounted)`
+  adopts a directory only when it is an absolute direct child of
+  `<XDG_RUNTIME_DIR>/podbot` with a safe session name; `write_token(token)`
+  stages to a temporary file with mode `0600` inside a `0700` session directory
+  and renames it atomically; and `cleanup()` removes the session directory
+  recursively, treating a missing store as success. Token values are never
+  logged.
+- **`DaemonShutdown`** (`src/github/token_daemon/mod.rs`) is a clone-able,
+  watch-backed handle. `subscribe()` yields a `DaemonShutdownSignal` awaited by
+  `run_daemon`, `run_daemon_with_watcher`, and `run_daemon_with_token`;
+  `shutdown()` ends the refresh loop promptly, including during a retry wait or
+  an in-flight token request, and `is_shutdown()` reports the state. The CLI
+  adapter owns signal handling and calls `shutdown()` on `SIGINT` and
+  `SIGTERM`; the library installs no signal listener of its own.
+
 ## 10. Cargo feature gating
 
 The `cli` feature (enabled by default) gates the `podbot::cli` module and the
@@ -1183,12 +1301,21 @@ It enables experimental API entry points such as `podbot::api::run_agent`,
 `podbot::api::run_token_daemon`, together with the matching CLI command paths
 that delegate to those APIs.
 
+Within the engine, `experimental` also compiles and re-exports the
+create-container, git-identity, ownership-label, lifecycle, repository-clone,
+and credential-upload modules, along with `CancelToken`,
+`ExecSessionOptions::with_cancel_token`, `EngineConnector::exec_with_cancel`,
+`clone_repository_into_workspace_with_cancel`, and the blocking runtime handle
+used by the API. The `health_check` module remains limited to `internal` and
+test builds, and `src/engine` stays a hidden compatibility boundary rather than
+part of the stable API.
+
 ### 10.1. Feature matrix
 
-| Feature        | Default | Enables                                                                                    |
-| -------------- | ------- | ------------------------------------------------------------------------------------------ |
-| `cli`          | Yes     | `clap` and optional `tracing-subscriber` dependencies; `podbot::cli`; `PODBOT_LOG` (§10.5) |
-| `experimental` | No      | Experimental orchestration API and matching CLI command paths                              |
+| Feature        | Default | Enables                                                                                                                                                                                               |
+| -------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cli`          | Yes     | `clap` and optional `tracing-subscriber` dependencies; `podbot::cli`; `PODBOT_LOG` (§10.5)                                                                                                            |
+| `experimental` | No      | Experimental orchestration API and CLI command paths; engine create-container, git-identity, labels, lifecycle, repository-clone, and upload-credentials modules with their cancellable-clone support |
 
 ### 10.2. Adding a new feature-gated item
 
@@ -1732,24 +1859,39 @@ and must be labelled as contract-level (see §16.2).
 ### 16.1.1. Exemptions owned by this repository
 
 The standard above applies to behavioural slices whose production path executes
-or inspects a container. Three surfaces are exempt, each for a stated reason:
+or inspects a container. Three surfaces are exempt from a live testcontainers
+scenario, each for a stated reason; the binary-level fake-engine suite in
+`tests/fake_engine_e2e.rs` covers their engine and CLI wiring where a Unix
+socket double suffices:
 
 - **Live `run_agent`.** The production entry point reads `HOME` and attaches
   the calling terminal, so a live scenario would copy operator credentials into
   a test container and bind the harness's streams. The lifecycle is covered by
-  contract tests with every port injected (`src/api/run_agent/run_tests.rs`);
-  see the live end-to-end coverage note in §10.
+  contract tests with every port injected (`src/api/run_agent/run_tests.rs`)
+  and by the host-mount binary run in `tests/fake_engine_e2e.rs`; see the live
+  end-to-end coverage note in §9.1.
 - **`list_containers` and `stop_container`.** `podbot ps` and `podbot stop`
   are exercised by contract tests through the injected
-  `ContainerLifecycleClient` (`src/api/containers/tests.rs`) and by the
-  orchestration BDD scenarios in `tests/features/orchestration.feature`. The
-  behaviour under test — managed filtering, ownership refusal, already-stopped
-  handling — is decided entirely by values the client returns, so a live
-  container adds no observable contract. A real-container scenario belongs to
-  `run_agent`'s sandbox lifecycle, not to these two listing and stop adapters.
+  `ContainerLifecycleClient` (`src/api/containers/tests.rs`), by the
+  orchestration BDD scenarios in `tests/features/orchestration.feature`, and
+  end to end through the binary against the Unix-socket Docker API double
+  (`tests/fake_engine_e2e.rs`). The behaviour under test — managed filtering,
+  ownership refusal, already-stopped handling — is decided entirely by values
+  the client returns, so a live container adds no observable contract. A
+  real-container scenario belongs to `run_agent`'s sandbox lifecycle, not to
+  these two listing and stop adapters.
+- **Full `run_token_daemon` refresh cycle.** The daemon's unmanaged and
+  missing-mount refusals run through the binary against the fake engine
+  (`tests/fake_engine_e2e.rs`). A refresh or cleanup cycle needs a GitHub App
+  token over HTTPS through Octocrab; the public boundary has no
+  transport-injection seam for that client, so a fake engine alone cannot
+  complete the cycle. The refresh loop, presence poller, and cleanup policy are
+  covered by unit and run-level tests instead.
 
 New behaviour that makes these paths depend on a live engine must add a
-testcontainers suite; these exemptions cover the current contracts only.
+testcontainers suite; these exemptions cover the current contracts only. Any
+container-touching behaviour that can be exercised against a real engine stays
+under the testcontainers standard in §16.1.
 
 Required structure for testcontainers-backed BDD suites:
 
@@ -2045,7 +2187,14 @@ tests/
   `engine::clone_repository_into_workspace(runtime, client, request)` in
   `src/engine/connection/repository_clone/mod.rs`. This function is internal
   and receives the container exec client, runtime handle, target container,
-  repository segments, branch, workspace path, and askpass helper path.
+  repository segments, branch, workspace path, and askpass helper path. The
+  cancellable companion
+  `clone_repository_into_workspace_with_cancel(runtime, client, request,
+  cancel)`
+  runs the same two commands while sharing a `CancelToken` with the token
+  daemon; `None` preserves the uncancellable behaviour. Cancellation releases
+  the host wait only and does not establish that in-container Git stopped (see
+  §9.2).
 - **Error boundary**: malformed repository, branch, and workspace values fail
   before exec with configuration errors. Clone or branch-verification failures
   cross the boundary as `PodbotError::Container(ContainerError::ExecFailed)`.

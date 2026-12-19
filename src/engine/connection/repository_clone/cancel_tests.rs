@@ -9,9 +9,13 @@ use crate::api::{AskpassPath, BranchName, RepositoryRef, WorkspacePath};
 use crate::engine::{
     CancelToken, CreateExecFuture, InspectExecFuture, ResizeExecFuture, StartExecFuture,
 };
+use crate::error::{ContainerError, PodbotError};
 use bollard::exec::{CreateExecOptions, ResizeExecOptions, StartExecOptions};
+use bollard::models::ExecInspectResponse;
 use mockall::mock;
 use rstest::rstest;
+use std::sync::mpsc;
+use std::time::Duration;
 
 mock! {
     ExecClient {}
@@ -148,4 +152,144 @@ fn an_uncancelled_clone_still_completes() {
     let completed = result.expect("an uncancelled clone should succeed");
     assert_eq!(completed.workspace_path, "/work");
     assert_eq!(completed.checked_out_branch, "main");
+}
+
+/// Which Git command's exit inspection is held pending when cancellation
+/// arrives.
+#[derive(Clone, Copy, Debug)]
+enum PendingInspection {
+    /// The clone is still waiting for its exit code.
+    Clone,
+    /// Branch verification is waiting for its exit code.
+    VerifyBranch,
+}
+
+/// A completed exec inspection result.
+fn completed_inspection() -> ExecInspectResponse {
+    ExecInspectResponse {
+        exit_code: Some(0),
+        running: Some(false),
+        ..ExecInspectResponse::default()
+    }
+}
+
+/// Spawn a thread that cancels `cancel` as soon as the pending inspection
+/// announces that it has been entered.
+fn cancel_on_entry(
+    cancel: &CancelToken,
+    entered: mpsc::Receiver<()>,
+) -> std::thread::JoinHandle<bool> {
+    let token = cancel.clone();
+    std::thread::spawn(move || {
+        if entered.recv_timeout(Duration::from_secs(5)).is_err() {
+            return false;
+        }
+        token.cancel();
+        true
+    })
+}
+
+/// Cancelling a live token while a Git command's inspection is pending releases
+/// the host wait without waiting for Git to exit.
+///
+/// The clone case also proves branch verification never starts once the clone
+/// is interrupted, because the client only expects the clone session.
+#[rstest]
+#[case::clone(PendingInspection::Clone)]
+#[case::branch_verification(PendingInspection::VerifyBranch)]
+fn cancelling_a_pending_git_inspection_releases_preparation(#[case] pending: PendingInspection) {
+    let (runtime, repository, branch, workspace, askpass) =
+        fixtures().expect("fixtures should build");
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let mut client = MockExecClient::new();
+
+    match pending {
+        PendingInspection::Clone => {
+            client.expect_create_exec().times(1).returning(|_, _| {
+                Box::pin(async {
+                    Ok(bollard::exec::CreateExecResults {
+                        id: String::from("clone-exec"),
+                    })
+                })
+            });
+            client.expect_start_exec().times(1).returning(|_, _| {
+                Box::pin(async { Ok(bollard::exec::StartExecResults::Detached) })
+            });
+            client.expect_inspect_exec().times(1).returning(move |_| {
+                entered_tx
+                    .send(())
+                    .expect("the cancelling receiver should still be waiting");
+                Box::pin(std::future::pending::<
+                    Result<ExecInspectResponse, bollard::errors::Error>,
+                >())
+            });
+        }
+        PendingInspection::VerifyBranch => {
+            client
+                .expect_create_exec()
+                .times(2)
+                .returning(|_, options| {
+                    let executable = options
+                        .cmd
+                        .as_ref()
+                        .and_then(|command| command.first())
+                        .map_or("clone-exec", String::as_str);
+                    let exec_id = if executable == "sh" {
+                        String::from("verify-exec")
+                    } else {
+                        String::from("clone-exec")
+                    };
+                    Box::pin(async move { Ok(bollard::exec::CreateExecResults { id: exec_id }) })
+                });
+            client.expect_start_exec().times(2).returning(|_, _| {
+                Box::pin(async { Ok(bollard::exec::StartExecResults::Detached) })
+            });
+            client
+                .expect_inspect_exec()
+                .times(2)
+                .returning(move |exec_id| {
+                    if exec_id == "verify-exec" {
+                        entered_tx
+                            .send(())
+                            .expect("the cancelling receiver should still be waiting");
+                        return Box::pin(std::future::pending::<
+                            Result<ExecInspectResponse, bollard::errors::Error>,
+                        >());
+                    }
+                    Box::pin(async { Ok(completed_inspection()) })
+                });
+        }
+    }
+
+    let cancel = CancelToken::new();
+    let canceller = cancel_on_entry(&cancel, entered_rx);
+    let clone_request = RepositoryCloneRequest {
+        container_id: "sandbox-clone",
+        repository: &repository,
+        branch: &branch,
+        workspace_base_dir: &workspace,
+        askpass_path: &askpass,
+    };
+
+    let result = clone_repository_into_workspace_with_cancel(
+        runtime.handle(),
+        &client,
+        &clone_request,
+        Some(&cancel),
+    );
+
+    assert!(
+        canceller
+            .join()
+            .expect("the canceller thread should not panic"),
+        "the pending inspection must be entered before cancellation"
+    );
+    assert!(
+        matches!(
+            &result,
+            Err(PodbotError::Container(ContainerError::ExecFailed { message, .. }))
+                if message.contains("cancelled")
+        ),
+        "a pending Git command cancelled during inspection must fail closed, got {result:?}"
+    );
 }

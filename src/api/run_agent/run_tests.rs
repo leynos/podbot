@@ -37,6 +37,39 @@ pub(super) fn run_request() -> RunRequest {
     RunRequest::new("owner/name", "main").expect("run request should be valid")
 }
 
+/// A configuration that needs a GitHub token and clones into the workspace.
+pub(super) fn clone_run_config() -> AppConfig {
+    let mut config = run_config();
+    config.workspace.source = crate::config::WorkspaceSource::GithubClone;
+    config.github = crate::config::GitHubConfig {
+        app_id: Some(1),
+        installation_id: Some(42),
+        private_key_path: Some(camino::Utf8PathBuf::from("/keys/app.pem")),
+    };
+    config
+}
+
+/// Expect a container whose token directory is mounted, so the mount check
+/// succeeds.
+pub(super) fn expect_token_mount(harness: &mut Harness) {
+    harness
+        .lifecycle
+        .expect_inspect_container()
+        .times(1)
+        .returning(|_| {
+            Box::pin(async {
+                Ok(bollard::models::ContainerInspectResponse {
+                    id: Some(String::from("ctr")),
+                    mounts: Some(vec![bollard::models::MountPoint {
+                        destination: Some(String::from(crate::github::CONTAINER_TOKEN_DIR)),
+                        ..bollard::models::MountPoint::default()
+                    }]),
+                    ..bollard::models::ContainerInspectResponse::default()
+                })
+            })
+        });
+}
+
 /// Expect container creation followed by a successful start.
 pub(super) fn expect_create_and_start(harness: &mut Harness) {
     harness

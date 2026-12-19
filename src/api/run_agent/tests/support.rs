@@ -230,3 +230,16 @@ pub fn created_response() -> ContainerCreateResponse {
         warnings: Vec::new(),
     }
 }
+
+/// Return whether no session token store remains under `runtime_path`.
+pub fn token_store_is_empty(runtime_path: &camino::Utf8Path) -> bool {
+    let Ok(root) =
+        cap_std::fs_utf8::Dir::open_ambient_dir(runtime_path, cap_std::ambient_authority())
+    else {
+        return true;
+    };
+    match root.read_dir("podbot") {
+        Ok(entries) => entries.count() == 0,
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}

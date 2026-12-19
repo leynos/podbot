@@ -11,6 +11,8 @@
 
 mod daemon;
 #[cfg(test)]
+mod daemon_success_tests;
+#[cfg(test)]
 mod daemon_tests;
 mod entry;
 mod lifecycle;
@@ -19,6 +21,8 @@ mod request;
 mod run_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod token_mount_tests;
 
 use mockable::{Clock, Env};
 
@@ -29,7 +33,7 @@ use crate::engine::{
     CredentialUploadRequest, EngineConnector, ExecMode, HostCommandRunner, RepositoryCloneRequest,
     block_on_runtime_handle, clone_repository_into_workspace_with_cancel,
 };
-use crate::error::{ConfigError, PodbotError, Result as PodbotResult};
+use crate::error::{PodbotError, Result as PodbotResult};
 use crate::github::{
     DEFAULT_EXPIRY_BUFFER, DaemonShutdown, GitHubInstallationTokenClient, InstallationAccessToken,
     RefreshContext, TokenStore,
@@ -123,7 +127,7 @@ where
             container_name = %plan.container_name,
             "starting agent sandbox"
         );
-        let initial_token = self.prepare_token(config, plan)?;
+        let initial_token = self.prepare_token(plan)?;
         let container_id = self.create_and_start(plan)?;
         if let Err(error) = self.verify_token_mount(plan, &container_id) {
             let teardown = self.teardown(&container_id);
@@ -150,15 +154,11 @@ where
     }
 
     /// Acquire and persist the first installation token before container start.
-    fn prepare_token(
-        &self,
-        config: &AppConfig,
-        plan: &RunPlan,
-    ) -> PodbotResult<Option<InstallationAccessToken>> {
+    fn prepare_token(&self, plan: &RunPlan) -> PodbotResult<Option<InstallationAccessToken>> {
         let (Some(client), Some(store)) = (self.token_client, plan.token_store.as_ref()) else {
             return Ok(None);
         };
-        let installation_id = installation_id(config)?;
+        let installation_id = installation_id_from_plan(plan)?;
         let token = block_on_runtime_handle(self.runtime, async {
             client
                 .acquire_installation_token(installation_id, DEFAULT_EXPIRY_BUFFER)
@@ -361,18 +361,12 @@ where
     }
 
     /// Stop and remove the container, tolerating an already-absent container.
+    ///
+    /// Teardown builds its own private runtime, so the runner's runtime handle
+    /// is not a dependency here.
     fn teardown(&self, container_id: &str) -> PodbotResult<()> {
-        lifecycle::teardown(self.runtime, self.lifecycle, container_id)
+        lifecycle::teardown(self.lifecycle, container_id)
     }
-}
-
-fn installation_id(config: &AppConfig) -> PodbotResult<u64> {
-    config.github.installation_id.ok_or_else(|| {
-        ConfigError::MissingRequired {
-            field: String::from("github.installation_id"),
-        }
-        .into()
-    })
 }
 
 /// Preserve the primary result while reporting a secondary failure.

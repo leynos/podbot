@@ -370,13 +370,14 @@ The token strategy works as follows:
 <!-- markdownlint-disable MD029 -->
 
 1. On container creation, the host process establishes a runtime directory at
-   `$XDG_RUNTIME_DIR/podbot/<container_id>/`.
+   `$XDG_RUNTIME_DIR/podbot/<session_id>/`.
 
 2. The host process writes the initial token to `ghapp_token` within this
    directory, with mode `0600` and directory mode `0700`.
 
-3. The container receives a read-only bind mount:
-   `<token_path>:/run/secrets/ghapp_token:ro`.
+3. The container receives the session directory as a read-only bind mount:
+   `<session_dir>:/run/secrets:ro`, placing `ghapp_token` at
+   `/run/secrets/ghapp_token`.
 
 4. The token daemon refreshes the token with a time buffer using Octocrab's
    `installation_token_with_buffer` method,[^2] writing atomically via rename
@@ -384,6 +385,10 @@ The token strategy works as follows:
 
 5. Inside the container, `GIT_ASKPASS` reads the mounted file, ensuring Git
    operations continue working after token refresh.
+
+The session identifier is the key for the token store: it combines the process
+ID, clock nanoseconds, and a process-local counter, so two runs never share a
+directory, and the container name and session label derive from the same value.
 
 <!-- markdownlint-enable MD029 -->
 

@@ -132,6 +132,28 @@ fn list_maps_engine_records_newest_first(runtime: tokio::runtime::Runtime) {
 }
 
 #[rstest]
+fn list_orders_equal_creation_times_by_identifier(runtime: tokio::runtime::Runtime) {
+    let mut client = MockLifecycleClient::new();
+    client.expect_list_containers().times(1).returning(|_| {
+        Box::pin(async {
+            Ok(vec![
+                engine_summary("beta", "podbot-beta", 20),
+                engine_summary("alpha", "podbot-alpha", 20),
+            ])
+        })
+    });
+
+    let containers =
+        list_containers_with_client(&client, runtime.handle()).expect("listing should succeed");
+
+    let ids: Vec<&str> = containers
+        .iter()
+        .map(|container| container.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["alpha", "beta"]);
+}
+
+#[rstest]
 fn list_returns_empty_when_no_managed_containers_exist(runtime: tokio::runtime::Runtime) {
     let mut client = MockLifecycleClient::new();
     client

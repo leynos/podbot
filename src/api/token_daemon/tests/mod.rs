@@ -12,7 +12,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::config::{GitHubConfig, SandboxConfig};
-use crate::error::GitHubError;
+use crate::error::{ContainerError, GitHubError};
 
 #[test]
 fn blank_container_id_is_rejected() {

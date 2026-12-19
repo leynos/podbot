@@ -123,11 +123,11 @@ const DEFAULT_SOCKET: &str = "npipe:////./pipe/docker_engine";
 ///     println!("Found socket: {}", socket);
 /// }
 /// ```
-pub struct SocketResolver<'a, E: mockable::Env> {
+pub struct SocketResolver<'a, E: mockable::Env + ?Sized> {
     env: &'a E,
 }
 
-impl<'a, E: mockable::Env> SocketResolver<'a, E> {
+impl<'a, E: mockable::Env + ?Sized> SocketResolver<'a, E> {
     /// Creates a new socket resolver with the given environment provider.
     #[must_use]
     pub const fn new(env: &'a E) -> Self {
@@ -297,7 +297,7 @@ impl EngineConnector {
     /// `ContainerError::PermissionDenied`, or
     /// `ContainerError::ConnectionFailed`) if the connection cannot be
     /// established.
-    pub fn connect_with_fallback<S: AsRef<str> + ?Sized, E: mockable::Env>(
+    pub fn connect_with_fallback<S: AsRef<str> + ?Sized, E: mockable::Env + ?Sized>(
         config_socket: Option<&S>,
         resolver: &SocketResolver<'_, E>,
     ) -> Result<Docker, PodbotError> {
@@ -316,7 +316,7 @@ impl EngineConnector {
     /// 2. `DOCKER_HOST`, `CONTAINER_HOST`, `PODMAN_HOST` (via resolver)
     /// 3. Platform default socket
     #[must_use]
-    pub fn resolve_socket<S: AsRef<str> + ?Sized, E: mockable::Env>(
+    pub fn resolve_socket<S: AsRef<str> + ?Sized, E: mockable::Env + ?Sized>(
         config_socket: Option<&S>,
         resolver: &SocketResolver<'_, E>,
     ) -> String {

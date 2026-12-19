@@ -51,10 +51,11 @@ const TEARDOWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60)
 
 /// Stop and remove the container, tolerating an already-absent container.
 ///
-/// Both calls run on a private runtime under [`TEARDOWN_TIMEOUT`], so a stalled
-/// engine cannot hold the caller after a daemon failure.
+/// Both calls run on the private current-thread runtime that
+/// [`bounded_teardown`] builds, under [`TEARDOWN_TIMEOUT`], so a stalled engine
+/// cannot hold the caller after a daemon failure. No caller-owned runtime
+/// handle is involved.
 pub(super) fn teardown<L: ContainerLifecycleClient + Sync>(
-    _runtime: &tokio::runtime::Handle,
     lifecycle: &L,
     container_id: &str,
 ) -> PodbotResult<()> {
