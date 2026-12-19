@@ -53,6 +53,8 @@ pub use exec::{
 #[cfg(not(any(feature = "internal", test)))]
 pub(crate) use exec::{ContainerExecClient, ExecMode, ExecRequest};
 #[cfg(any(feature = "internal", feature = "experimental", test))]
+pub(crate) use git_identity::GitIdentityExecutor;
+#[cfg(any(feature = "internal", feature = "experimental", test))]
 pub use git_identity::{
     GitIdentityResult, HostCommandRunner, HostGitIdentity, SystemCommandRunner,
     configure_git_identity, read_host_git_identity,

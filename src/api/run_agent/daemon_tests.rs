@@ -6,12 +6,13 @@
 
 use rstest::rstest;
 
-use std::time::Duration;
-
 use super::run_tests::{
     clone_run_config, expect_create_and_start, expect_token_mount, run_request,
 };
-use super::tests::support::{Harness, MockTokenClient, server_error};
+use super::tests::support::{
+    Harness, completed_exec, expect_daemon_stop_then_teardown, failing_refresh_client,
+    server_error, wait_for_flag,
+};
 use super::*;
 
 /// Expect the exec sessions of a clone run. Clone and branch-verification
@@ -62,81 +63,6 @@ fn expect_exec_until_stopped(
                 Ok(completed_exec())
             })
         });
-}
-
-/// Block until `flag` is set.
-async fn wait_for_flag(flag: &std::sync::atomic::AtomicBool) {
-    while !flag.load(std::sync::atomic::Ordering::SeqCst) {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-}
-
-/// A completed exec inspection result.
-fn completed_exec() -> bollard::models::ExecInspectResponse {
-    bollard::models::ExecInspectResponse {
-        exit_code: Some(0),
-        running: Some(false),
-        ..bollard::models::ExecInspectResponse::default()
-    }
-}
-
-/// Expect the daemon stop that releases the work, then teardown's stop and
-/// removal.
-fn expect_daemon_stop_then_teardown(
-    harness: &mut Harness,
-    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) {
-    harness
-        .lifecycle
-        .expect_stop_container()
-        .times(2)
-        .returning(move |_, _| {
-            stopped.store(true, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async { Ok(()) })
-        });
-    harness
-        .lifecycle
-        .expect_remove_container()
-        .times(1)
-        .returning(|_, _| Box::pin(async { Ok(()) }));
-}
-
-/// A token client that returns an already-expired first token, then fails
-/// every later refresh once `agent_started` is set.
-///
-/// Gating the failures keeps the daemon alive while the clone and branch
-/// verification run, so the failure lands after the agent exec is pending
-/// rather than before it starts.
-fn failing_refresh_client(
-    agent_started: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> MockTokenClient {
-    let mut client = MockTokenClient::new();
-    client
-        .expect_acquire_installation_token()
-        .times(1)
-        .returning(|_, _| {
-            let now = std::time::SystemTime::now();
-            Box::pin(async move {
-                crate::github::InstallationAccessToken::from_metadata(
-                    String::from("initial"),
-                    now - Duration::from_secs(7200),
-                    now - Duration::from_secs(3600),
-                    Duration::from_secs(60),
-                )
-            })
-        });
-    client
-        .expect_acquire_installation_token()
-        .returning(move |_, _| {
-            let started = std::sync::Arc::clone(&agent_started);
-            Box::pin(async move {
-                wait_for_flag(&started).await;
-                Err(crate::error::GitHubError::TokenAcquisitionFailed {
-                    message: String::from("github unavailable"),
-                })
-            })
-        });
-    client
 }
 
 #[rstest]

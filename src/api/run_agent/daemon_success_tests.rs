@@ -6,14 +6,16 @@
 //! before the container started, and the store is removed. A second group
 //! covers an initial token acquisition failure before any container exists.
 
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rstest::rstest;
 
 use super::lifecycle::TEARDOWN_GRACE_SECONDS;
 use super::run_tests::{clone_run_config, expect_token_mount, run_request};
-use super::tests::support::{Harness, MockTokenClient, created_response, token_store_is_empty};
+use super::tests::support::{
+    Harness, MockTokenClient, created_response, run_bounded, token_store_is_empty,
+};
 use super::*;
 use crate::error::{GitHubError, PodbotError};
 
@@ -123,26 +125,6 @@ fn expect_clone_execs(harness: &mut Harness, agent_exit: i64) {
                 })
             })
         });
-}
-
-/// Run `operation` on a worker thread and fail if it does not return in time.
-fn run_bounded<T: Send + 'static>(
-    limit: Duration,
-    operation: impl FnOnce() -> T + Send + 'static,
-) -> T {
-    let (sender, receiver) = mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        let value = operation();
-        assert!(
-            sender.send(value).is_ok(),
-            "the test receiver should still be listening"
-        );
-    });
-    let value = receiver
-        .recv_timeout(limit)
-        .expect("the run must return within the bound");
-    worker.join().expect("the run worker should not panic");
-    value
 }
 
 /// A successful agent run with a live daemon returns bounded, keeps the

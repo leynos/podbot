@@ -33,6 +33,8 @@ mod token_daemon;
 
 #[cfg(feature = "experimental")]
 pub use crate::github::DaemonShutdown;
+#[cfg(feature = "experimental")]
+pub(crate) use configure_git_identity::configure_container_git_identity_with_cancel;
 #[cfg(any(feature = "experimental", feature = "internal", test))]
 pub use configure_git_identity::{GitIdentityParams, configure_container_git_identity};
 #[cfg(any(feature = "experimental", feature = "internal"))]

@@ -1095,7 +1095,9 @@ CLI or Clap types.
    before returning the error.
 5. Inside the container, the runner uploads allowlisted host credentials,
    configures the Git identity, and clones the repository when
-   `workspace.source` is `GithubClone`.
+   `workspace.source` is `GithubClone`. Each preparation step honours the token
+   daemon's cancellation token, so a refresh failure releases a pending upload,
+   `git config`, clone, or branch-verification request.
 6. The agent command is executed with an attached TTY. Exit code 0 maps to
    `CommandOutcome::Success`; any other code maps to
    `CommandOutcome::CommandExit { code }`.
@@ -1214,6 +1216,16 @@ API; their Cargo feature gates follow §10.
   Git process has stopped. Both functions are re-exported from `crate::engine`
   under `#[cfg(any(feature = "internal", test))]` and from the
   `experimental`-only re-export block.
+- **`EngineConnector::upload_credentials_async_with_cancel`**
+  (`src/engine/connection/upload_credentials/mod.rs`, same gate) races a
+  pending daemon upload against the token and returns
+  `ContainerError::UploadFailed` with a cancellation message. The existing
+  uncancellable upload helpers are unchanged.
+- **`GitIdentityExecutor::with_cancel`**
+  (`src/engine/connection/git_identity/container_configurator.rs`, same gate)
+  attaches the token to each `git config` exec. The crate-internal
+  `api::configure_container_git_identity_with_cancel` exposes the same choice to
+  `run_agent`; a live token preserves the uncancelled configuration path.
 
 #### Container creation and bind mounts
 
@@ -1312,10 +1324,10 @@ part of the stable API.
 
 ### 10.1. Feature matrix
 
-| Feature        | Default | Enables                                                                                                                                                                                               |
-| -------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cli`          | Yes     | `clap` and optional `tracing-subscriber` dependencies; `podbot::cli`; `PODBOT_LOG` (§10.5)                                                                                                            |
-| `experimental` | No      | Experimental orchestration API and CLI command paths; engine create-container, git-identity, labels, lifecycle, repository-clone, and upload-credentials modules with their cancellable-clone support |
+| Feature        | Default | Enables                                                                                                                                                                                          |
+| -------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `cli`          | Yes     | `clap` and optional `tracing-subscriber` dependencies; `podbot::cli`; `PODBOT_LOG` (§10.5)                                                                                                       |
+| `experimental` | No      | Experimental orchestration API and CLI command paths; engine create-container, git-identity, labels, lifecycle, repository-clone, and upload-credentials modules with their cancellation support |
 
 ### 10.2. Adding a new feature-gated item
 
@@ -2061,8 +2073,8 @@ and delegates to the appropriate configuration path.
 
 ```mermaid
 flowchart TD
-    A["configure_container_git_identity(params)"] --> B["read_host_git_identity(host_runner)"]
-    B --> C["configure_git_identity(runtime, client, container_id, identity)"]
+    A["configure_container_git_identity_with_cancel(params, cancel)"] --> B["read_host_git_identity(host_runner)"]
+    B --> C["GitIdentityExecutor::configure(identity)"]
     C --> D["classify_identity(identity)"]
     D -->|Complete| E["configure_complete_identity"]
     D -->|Partial| F["configure_partial_identity"]
@@ -2081,13 +2093,16 @@ _Figure 3: Git identity configuration execution flow._
 The subsystem integrates with the rest of podbot at these boundaries:
 
 - **Container exec subsystem**: `set_git_config` builds an `ExecRequest` with
-  `ExecMode::Detached` and delegates to `EngineConnector::exec`. That keeps Git
-  configuration on the same execution path as other container commands and
-  centralizes exit-code handling.
+  `ExecMode::Detached` and delegates to `EngineConnector::exec`, or to
+  `EngineConnector::exec_with_cancel` when the executor carries a cancellation
+  token. That keeps Git configuration on the same execution path as other
+  container commands and centralizes exit-code and cancellation handling.
 - **API orchestration layer**: `configure_container_git_identity` composes the
-  host-reading and container-writing halves. This keeps the public call surface
-  small and prevents library callers from manually stitching together the
-  engine pieces.
+  host-reading and container-writing halves.
+  `configure_container_git_identity_with_cancel` passes the daemon's
+  cancellation token through `GitIdentityExecutor`. This keeps the public call
+  surface small and prevents library callers from manually stitching together
+  the engine pieces.
 - **Repository orchestration sequence**: callers should invoke the subsystem
   after the target container exists and before repository operations need to
   create commits. The subsystem does not clone repositories or configure

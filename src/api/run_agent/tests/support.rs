@@ -6,6 +6,11 @@
 
 use std::io;
 use std::process::Output;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::time::Duration;
 
 use bollard::models::ContainerCreateResponse;
@@ -192,6 +197,19 @@ pub fn runtime_env_at(path: &str) -> MockEnv {
     env
 }
 
+/// Environment with both a runtime directory and a host `HOME` directory.
+pub fn runtime_env_with_home(runtime_dir: &str, home: &str) -> MockEnv {
+    let runtime = String::from(runtime_dir);
+    let home_dir = String::from(home);
+    let mut env = MockEnv::new();
+    env.expect_string().returning(move |key| match key {
+        "XDG_RUNTIME_DIR" => Some(runtime.clone()),
+        "HOME" => Some(home_dir.clone()),
+        _ => None,
+    });
+    env
+}
+
 #[fixture]
 pub fn harness() -> Harness {
     Harness::new()
@@ -242,4 +260,93 @@ pub fn token_store_is_empty(runtime_path: &camino::Utf8Path) -> bool {
         Ok(entries) => entries.count() == 0,
         Err(error) => error.kind() == io::ErrorKind::NotFound,
     }
+}
+
+/// Run `operation` on a worker thread and fail if it does not return in time.
+pub fn run_bounded<T: Send + 'static>(
+    limit: Duration,
+    operation: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (sender, receiver) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let value = operation();
+        assert!(
+            sender.send(value).is_ok(),
+            "the test receiver should still be listening"
+        );
+    });
+    let value = receiver
+        .recv_timeout(limit)
+        .expect("the run must return within the bound");
+    worker.join().expect("the run worker should not panic");
+    value
+}
+
+/// Block until `flag` is set.
+pub async fn wait_for_flag(flag: &AtomicBool) {
+    while !flag.load(Ordering::SeqCst) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// A completed exec inspection result.
+pub fn completed_exec() -> bollard::models::ExecInspectResponse {
+    bollard::models::ExecInspectResponse {
+        exit_code: Some(0),
+        running: Some(false),
+        ..bollard::models::ExecInspectResponse::default()
+    }
+}
+
+/// Expect the daemon stop that releases the work, then teardown's stop and
+/// removal, storing `true` in `stopped` when the daemon stop runs.
+pub fn expect_daemon_stop_then_teardown(harness: &mut Harness, stopped: Arc<AtomicBool>) {
+    harness
+        .lifecycle
+        .expect_stop_container()
+        .times(2)
+        .returning(move |_, _| {
+            stopped.store(true, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        });
+    harness
+        .lifecycle
+        .expect_remove_container()
+        .times(1)
+        .returning(|_, _| Box::pin(async { Ok(()) }));
+}
+
+/// A token client that returns an already-expired first token, then fails
+/// every later refresh once `trigger` is set.
+///
+/// Gating the failures keeps the daemon alive while preparation runs, so the
+/// failure lands after the pending request has started rather than before it.
+pub fn failing_refresh_client(trigger: Arc<AtomicBool>) -> MockTokenClient {
+    let mut client = MockTokenClient::new();
+    client
+        .expect_acquire_installation_token()
+        .times(1)
+        .returning(|_, _| {
+            let now = std::time::SystemTime::now();
+            Box::pin(async move {
+                crate::github::InstallationAccessToken::from_metadata(
+                    String::from("initial"),
+                    now - Duration::from_secs(7200),
+                    now - Duration::from_secs(3600),
+                    Duration::from_secs(60),
+                )
+            })
+        });
+    client
+        .expect_acquire_installation_token()
+        .returning(move |_, _| {
+            let started = Arc::clone(&trigger);
+            Box::pin(async move {
+                wait_for_flag(&started).await;
+                Err(GitHubError::TokenAcquisitionFailed {
+                    message: String::from("github unavailable"),
+                })
+            })
+        });
+    client
 }

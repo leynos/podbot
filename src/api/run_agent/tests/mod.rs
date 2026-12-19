@@ -5,6 +5,7 @@
 //! and the token-daemon failure path. Every port is a `mockall` double, so no
 //! container, GitHub client, or host command is touched.
 
+mod preparation_cancel_tests;
 pub(super) mod support;
 
 use support::*;
@@ -116,7 +117,13 @@ fn credential_copy_is_a_noop_when_both_toggles_are_disabled(mut harness: Harness
 
     harness
         .runner()
-        .upload_credentials(&config, "ctr")
+        .upload_credentials(
+            &config,
+            Target {
+                container_id: "ctr",
+                cancel: None,
+            },
+        )
         .expect("disabled credential copying should succeed without HOME");
 }
 

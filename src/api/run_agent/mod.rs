@@ -26,7 +26,9 @@ mod token_mount_tests;
 
 use mockable::{Clock, Env};
 
-use crate::api::{CommandOutcome, GitIdentityParams, RunRequest, configure_container_git_identity};
+use crate::api::{
+    CommandOutcome, GitIdentityParams, RunRequest, configure_container_git_identity_with_cancel,
+};
 use crate::config::{AppConfig, WorkspaceSource};
 use crate::engine::{
     ContainerCreator, ContainerExecClient, ContainerLifecycleClient, ContainerUploader,
@@ -86,7 +88,7 @@ where
 struct Target<'a> {
     /// Engine container identifier the step acts on.
     container_id: &'a str,
-    /// Cancellation that stops the attached agent exec when it fires.
+    /// Cancellation honoured by preparation steps and the agent exec.
     cancel: Option<&'a crate::engine::CancelToken>,
 }
 
@@ -198,8 +200,8 @@ where
         plan: &RunPlan,
         target: Target<'_>,
     ) -> PodbotResult<CommandOutcome> {
-        self.upload_credentials(config, target.container_id)?;
-        self.configure_git(target.container_id)?;
+        self.upload_credentials(config, target)?;
+        self.configure_git(target)?;
         self.clone_workspace(config, plan, target)?;
         self.exec_agent(config, plan, target)
     }
@@ -209,25 +211,36 @@ where
     /// Disabling both credential families is a successful no-op, so the host
     /// home directory is not resolved in that case: a host without `HOME`
     /// must not fail a run that copies nothing.
-    fn upload_credentials(&self, config: &AppConfig, container_id: &str) -> PodbotResult<()> {
+    fn upload_credentials(&self, config: &AppConfig, target: Target<'_>) -> PodbotResult<()> {
         if !config.creds.copy_claude && !config.creds.copy_codex {
             return Ok(());
         }
         let home = host_home_dir(self.env)?;
-        let request = CredentialUploadRequest::from_app_config(container_id, home, config);
-        EngineConnector::upload_credentials(self.runtime, self.uploader, &request)?;
+        let request = CredentialUploadRequest::from_app_config(target.container_id, home, config);
+        if let Some(token) = target.cancel {
+            block_on_runtime_handle(
+                self.runtime,
+                EngineConnector::upload_credentials_async_with_cancel(
+                    self.uploader,
+                    &request,
+                    token,
+                ),
+            )?;
+        } else {
+            EngineConnector::upload_credentials(self.runtime, self.uploader, &request)?;
+        }
         Ok(())
     }
 
     /// Copy the host Git identity into the container.
-    fn configure_git(&self, container_id: &str) -> PodbotResult<()> {
+    fn configure_git(&self, target: Target<'_>) -> PodbotResult<()> {
         let params = GitIdentityParams {
             client: self.exec,
             host_runner: self.host_runner,
-            container_id,
+            container_id: target.container_id,
             runtime_handle: self.runtime,
         };
-        configure_container_git_identity(&params)?;
+        configure_container_git_identity_with_cancel(&params, target.cancel)?;
         Ok(())
     }
 

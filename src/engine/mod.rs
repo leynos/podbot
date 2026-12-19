@@ -14,6 +14,8 @@
 
 mod connection;
 
+#[cfg(any(feature = "internal", feature = "experimental", test))]
+pub(crate) use connection::GitIdentityExecutor;
 #[cfg(feature = "experimental")]
 pub(crate) use connection::block_on_runtime_handle;
 #[cfg(any(feature = "internal", test))]
