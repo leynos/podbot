@@ -7,6 +7,7 @@
 
 mod http;
 mod routes;
+pub(crate) mod scenario;
 
 use std::collections::HashMap;
 use std::io;

@@ -76,11 +76,28 @@ impl HttpReply {
 pub(super) async fn read_request(stream: &mut UnixStream) -> io::Result<Request> {
     let mut buffer = Vec::new();
     let mut chunk = [0_u8; 4096];
-    let header_end = loop {
-        if let Some(position) = find_headers_end(&buffer) {
-            break position;
+    let header_end = read_headers(stream, &mut buffer, &mut chunk).await?;
+    let (method, target, content_length) = parse_head(&buffer, header_end);
+    let mut body = buffer.get(header_end..).unwrap_or_default().to_vec();
+    read_body(stream, &mut body, content_length, &mut chunk).await?;
+    body.truncate(content_length);
+    Ok(Request {
+        method,
+        target,
+        body,
+    })
+}
+
+async fn read_headers(
+    stream: &mut UnixStream,
+    buffer: &mut Vec<u8>,
+    chunk: &mut [u8],
+) -> io::Result<usize> {
+    loop {
+        if let Some(position) = find_headers_end(buffer) {
+            return Ok(position);
         }
-        let read = stream.read(&mut chunk).await?;
+        let read = stream.read(chunk).await?;
         if read == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -88,27 +105,33 @@ pub(super) async fn read_request(stream: &mut UnixStream) -> io::Result<Request>
             ));
         }
         buffer.extend_from_slice(chunk.get(..read).unwrap_or_default());
-    };
+    }
+}
+
+fn parse_head(buffer: &[u8], header_end: usize) -> (String, String, usize) {
     let header_text = String::from_utf8_lossy(buffer.get(..header_end).unwrap_or_default());
     let mut lines = header_text.split("\r\n");
     let mut request_line = lines.next().unwrap_or_default().split_whitespace();
     let method = String::from(request_line.next().unwrap_or_default());
     let target = String::from(request_line.next().unwrap_or_default());
     let content_length = lines.filter_map(parse_content_length).max().unwrap_or(0);
-    let mut body = buffer.get(header_end..).unwrap_or_default().to_vec();
+    (method, target, content_length)
+}
+
+async fn read_body(
+    stream: &mut UnixStream,
+    body: &mut Vec<u8>,
+    content_length: usize,
+    chunk: &mut [u8],
+) -> io::Result<()> {
     while body.len() < content_length {
-        let read = stream.read(&mut chunk).await?;
+        let read = stream.read(chunk).await?;
         if read == 0 {
             break;
         }
         body.extend_from_slice(chunk.get(..read).unwrap_or_default());
     }
-    body.truncate(content_length);
-    Ok(Request {
-        method,
-        target,
-        body,
-    })
+    Ok(())
 }
 
 /// Write `reply` to `stream` and close the connection.

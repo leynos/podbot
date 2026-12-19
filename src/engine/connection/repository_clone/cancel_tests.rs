@@ -189,6 +189,72 @@ fn cancel_on_entry(
     })
 }
 
+/// Configure `client` so the clone inspection never completes, notifying
+/// `entered_tx` once inspection starts.
+fn expect_pending_clone_inspection(client: &mut MockExecClient, entered_tx: mpsc::Sender<()>) {
+    client.expect_create_exec().times(1).returning(|_, _| {
+        Box::pin(async {
+            Ok(bollard::exec::CreateExecResults {
+                id: String::from("clone-exec"),
+            })
+        })
+    });
+    client
+        .expect_start_exec()
+        .times(1)
+        .returning(|_, _| Box::pin(async { Ok(bollard::exec::StartExecResults::Detached) }));
+    client.expect_inspect_exec().times(1).returning(move |_| {
+        entered_tx
+            .send(())
+            .expect("the cancelling receiver should still be waiting");
+        Box::pin(std::future::pending::<
+            Result<ExecInspectResponse, bollard::errors::Error>,
+        >())
+    });
+}
+
+/// Configure `client` so the clone completes but branch verification's
+/// inspection never does, notifying `entered_tx` once verification starts.
+fn expect_pending_verification_inspection(
+    client: &mut MockExecClient,
+    entered_tx: mpsc::Sender<()>,
+) {
+    client
+        .expect_create_exec()
+        .times(2)
+        .returning(|_, options| {
+            let executable = options
+                .cmd
+                .as_ref()
+                .and_then(|command| command.first())
+                .map_or("clone-exec", String::as_str);
+            let exec_id = if executable == "sh" {
+                String::from("verify-exec")
+            } else {
+                String::from("clone-exec")
+            };
+            Box::pin(async move { Ok(bollard::exec::CreateExecResults { id: exec_id }) })
+        });
+    client
+        .expect_start_exec()
+        .times(2)
+        .returning(|_, _| Box::pin(async { Ok(bollard::exec::StartExecResults::Detached) }));
+    client
+        .expect_inspect_exec()
+        .times(2)
+        .returning(move |exec_id| {
+            if exec_id == "verify-exec" {
+                entered_tx
+                    .send(())
+                    .expect("the cancelling receiver should still be waiting");
+                return Box::pin(std::future::pending::<
+                    Result<ExecInspectResponse, bollard::errors::Error>,
+                >());
+            }
+            Box::pin(async { Ok(completed_inspection()) })
+        });
+}
+
 /// Cancelling a live token while a Git command's inspection is pending releases
 /// the host wait without waiting for Git to exit.
 ///
@@ -204,60 +270,9 @@ fn cancelling_a_pending_git_inspection_releases_preparation(#[case] pending: Pen
     let mut client = MockExecClient::new();
 
     match pending {
-        PendingInspection::Clone => {
-            client.expect_create_exec().times(1).returning(|_, _| {
-                Box::pin(async {
-                    Ok(bollard::exec::CreateExecResults {
-                        id: String::from("clone-exec"),
-                    })
-                })
-            });
-            client.expect_start_exec().times(1).returning(|_, _| {
-                Box::pin(async { Ok(bollard::exec::StartExecResults::Detached) })
-            });
-            client.expect_inspect_exec().times(1).returning(move |_| {
-                entered_tx
-                    .send(())
-                    .expect("the cancelling receiver should still be waiting");
-                Box::pin(std::future::pending::<
-                    Result<ExecInspectResponse, bollard::errors::Error>,
-                >())
-            });
-        }
+        PendingInspection::Clone => expect_pending_clone_inspection(&mut client, entered_tx),
         PendingInspection::VerifyBranch => {
-            client
-                .expect_create_exec()
-                .times(2)
-                .returning(|_, options| {
-                    let executable = options
-                        .cmd
-                        .as_ref()
-                        .and_then(|command| command.first())
-                        .map_or("clone-exec", String::as_str);
-                    let exec_id = if executable == "sh" {
-                        String::from("verify-exec")
-                    } else {
-                        String::from("clone-exec")
-                    };
-                    Box::pin(async move { Ok(bollard::exec::CreateExecResults { id: exec_id }) })
-                });
-            client.expect_start_exec().times(2).returning(|_, _| {
-                Box::pin(async { Ok(bollard::exec::StartExecResults::Detached) })
-            });
-            client
-                .expect_inspect_exec()
-                .times(2)
-                .returning(move |exec_id| {
-                    if exec_id == "verify-exec" {
-                        entered_tx
-                            .send(())
-                            .expect("the cancelling receiver should still be waiting");
-                        return Box::pin(std::future::pending::<
-                            Result<ExecInspectResponse, bollard::errors::Error>,
-                        >());
-                    }
-                    Box::pin(async { Ok(completed_inspection()) })
-                });
+            expect_pending_verification_inspection(&mut client, entered_tx);
         }
     }
 
