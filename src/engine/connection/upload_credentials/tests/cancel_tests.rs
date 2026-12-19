@@ -41,7 +41,7 @@ fn cancelling_a_pending_upload_request_releases_the_host_wait(
     runtime: std::io::Result<tokio::runtime::Runtime>,
     host_home_dir: std::io::Result<(tempfile::TempDir, camino::Utf8PathBuf)>,
 ) -> std::io::Result<()> {
-    let runtime = runtime?;
+    let runtime_instance = runtime?;
     let (_tmp, host_home) = host_home_dir?;
     write_claude_credentials(&host_home)?;
     let request = CredentialUploadRequest::new("container-cancel", host_home, true, false);
@@ -50,12 +50,12 @@ fn cancelling_a_pending_upload_request_releases_the_host_wait(
     let uploader = pending_uploader(entered);
     let cancel = CancelToken::new();
     let trigger = cancel.clone();
-    runtime.spawn(async move {
+    runtime_instance.spawn(async move {
         waiter.notified().await;
         trigger.cancel();
     });
 
-    let result = runtime
+    let result = runtime_instance
         .block_on(async {
             tokio::time::timeout(
                 Duration::from_secs(2),
@@ -82,14 +82,14 @@ fn an_uncancelled_upload_with_cancel_still_completes(
     runtime: std::io::Result<tokio::runtime::Runtime>,
     host_home_dir: std::io::Result<(tempfile::TempDir, camino::Utf8PathBuf)>,
 ) -> std::io::Result<()> {
-    let runtime = runtime?;
+    let runtime_instance = runtime?;
     let (_tmp, host_home) = host_home_dir?;
     write_claude_credentials(&host_home)?;
     let request = CredentialUploadRequest::new("container-ok", host_home, true, false);
     let (uploader, captured) = successful_uploader();
     let cancel = CancelToken::new();
 
-    let upload = runtime
+    let upload = runtime_instance
         .block_on(EngineConnector::upload_credentials_async_with_cancel(
             &uploader, &request, &cancel,
         ))

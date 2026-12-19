@@ -109,14 +109,14 @@ fn pending_exec_client(entered: Arc<tokio::sync::Notify>) -> MockExecClient {
 fn cancelling_a_pending_git_config_exec_releases_configuration(
     runtime: std::io::Result<tokio::runtime::Runtime>,
 ) {
-    let runtime = runtime.expect("runtime fixture should initialize");
-    let handle = runtime.handle().clone();
+    let runtime_instance = runtime.expect("runtime fixture should initialize");
+    let handle = runtime_instance.handle().clone();
     let entered = Arc::new(tokio::sync::Notify::new());
     let waiter = Arc::clone(&entered);
     let client = pending_exec_client(entered);
     let cancel = CancelToken::new();
     let trigger = cancel.clone();
-    runtime.spawn(async move {
+    runtime_instance.spawn(async move {
         waiter.notified().await;
         trigger.cancel();
     });
@@ -141,8 +141,8 @@ fn cancelling_a_pending_git_config_exec_releases_configuration(
 fn a_live_cancel_token_leaves_git_config_unchanged(
     runtime: std::io::Result<tokio::runtime::Runtime>,
 ) {
-    let runtime = runtime.expect("runtime fixture should initialize");
-    let handle = runtime.handle().clone();
+    let runtime_instance = runtime.expect("runtime fixture should initialize");
+    let handle = runtime_instance.handle().clone();
     let client = completed_exec_client(0);
     let cancel = CancelToken::new();
 
