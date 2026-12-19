@@ -234,6 +234,8 @@ fn run_exec_calls(
     let client = build_exec_client(should_fail, occurrences);
     let runtime =
         tokio::runtime::Runtime::new().map_err(|e| format!("failed to create runtime: {e}"))?;
+    // Injected contexts use the empty host-stdin reader, so attached scenarios
+    // never consume or block on the runner's stdin.
     let context = ExecContext::with_client_for_tests(client, runtime.handle());
 
     Ok((0..occurrences)
