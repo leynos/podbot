@@ -50,6 +50,17 @@ podbot run --repo owner/name --branch feature-branch
 
 ### Subcommands
 
+The `run`, `token-daemon`, `ps`, and `stop` subcommands are experimental. They
+are compiled only when the binary is built with the `experimental` Cargo
+feature:
+
+```bash
+cargo install --path . --features experimental
+```
+
+A default build still lists the subcommands but returns a feature-gate
+configuration error when they are invoked.
+
 #### `run`
 
 Run an AI agent in a sandboxed container.
@@ -68,6 +79,16 @@ the same request directly without using CLI parse types.
 | `--branch`     | Yes      | -               | Branch to check out                                  |
 | `--agent`      | No       | Config/defaults | Agent type: `claude`, `codex`, or `custom`           |
 | `--agent-mode` | No       | Config/defaults | Agent mode; `run` accepts only `podbot` semantically |
+
+A clone workspace requires complete GitHub App credentials (`github.app_id`,
+`github.installation_id`, and `github.private_key_path`). Podbot refuses to run
+without them, before any container work starts. The sandbox container is
+stopped and removed when the agent exits, whether the run succeeded or failed.
+
+A host-mounted workspace (`workspace.source = "host_mount"`) is mounted
+read-write at the configured container path. Path canonicalization, symlink
+escape checks, and allowlisted mount roots are not yet enforced; see roadmap
+item 4.2.2 before relying on host mounts for untrusted paths.
 
 #### `host`
 
@@ -109,6 +130,20 @@ Run the GitHub token refresh daemon for a container.
 podbot token-daemon <container-id>
 ```
 
+The daemon requires complete GitHub App credentials (`app_id`,
+`installation_id`, and `private_key_path`). It inspects the container and
+refuses one that is unmanaged or whose token mount is not a validated podbot
+store. It writes refreshed tokens to the mounted session directory
+`$XDG_RUNTIME_DIR/podbot/<container-name>/ghapp_token`, where
+`<container-name>` is the container's own name (for a session started by
+`podbot run`, `podbot-<session-id>`), not the engine ID. It stops when the
+container is removed and removes the session directory only once the container
+has gone; stopping the daemon while the container still runs leaves the mounted
+file in place. Press Ctrl-C or send `SIGTERM` to stop it; token values are
+never logged. An inspection error other than "container not found" does not
+count as removal, so a transient engine problem never deletes a live session's
+token.
+
 #### `ps`
 
 List running podbot containers.
@@ -117,6 +152,10 @@ List running podbot containers.
 podbot ps
 ```
 
+Only containers carrying the `io.podbot.managed=true` label are listed, newest
+first. Each row shows the container name, image, state, and the repository and
+branch recorded at creation time.
+
 #### `stop`
 
 Stop a running container.
@@ -124,6 +163,10 @@ Stop a running container.
 ```bash
 podbot stop <container>
 ```
+
+Podbot inspects the container before stopping it and refuses containers it does
+not own, so a mistyped identifier cannot stop an unrelated workload. Stopping a
+container that is already stopped succeeds.
 
 #### `exec`
 
@@ -302,6 +345,19 @@ For `podbot run`, `--repo` must use GitHub `owner/name` form, such as
 does not guess the default branch. When `workspace.source = "github_clone"`,
 Podbot clones that repository directly into `workspace.base_dir` inside the
 container and treats that path as the workspace root.
+
+For `github_clone` runs, Podbot gives the agent `GIT_ASKPASS` pointing at the
+bundled helper so its Git commands use the refreshed installation token. That
+default is not applied when the run has no token store (`host_mount`), or when
+`GIT_ASKPASS` is already named in `agent.env_allowlist`; in those cases the
+operator's own Git credential setup is left untouched.
+
+A clone run also needs a container engine on the same host as Podbot: the
+GitHub token is written to a host directory that the engine bind-mounts into
+the sandbox, and a remote engine resolves that path in its own filesystem.
+Podbot therefore refuses `github_clone` against a `tcp://`, `http://`, or
+`https://` endpoint rather than starting a sandbox whose token never appears.
+Use a local socket, or `workspace.source = "host_mount"` with a remote engine.
 
 ### Private key file requirements
 
@@ -850,17 +906,19 @@ The following modules are public but gated behind Cargo features:
 
 The following functions remain available under `podbot::api`, but they are not
 part of the stable semver contract described in this guide. Podbot reserves the
-`experimental` Cargo feature for unstable library surfaces, and these stub
-entry points are available only when that feature is enabled.
+`experimental` Cargo feature for unstable library surfaces, so these entry
+points are available only when that feature is enabled.
 
-- `podbot::api::run_agent(config, request)` — validates GitHub credentials and
-  returns a stub success outcome for a `RunRequest`.
-- `podbot::api::stop_container(container)` — placeholder stop operation that
-  currently returns a stub success outcome.
-- `podbot::api::list_containers()` — placeholder list operation that currently
-  returns a stub success outcome.
-- `podbot::api::run_token_daemon(container_id)` — placeholder token-refresh
-  daemon entry point that currently returns a stub success outcome.
+- `podbot::api::run_agent(config, request)` — runs the agent lifecycle for a
+  `RunRequest`: it creates the sandbox container, injects credentials, prepares
+  the workspace, refreshes the GitHub App token, and launches the agent with an
+  attached terminal.
+- `podbot::api::stop_container(config, container)` — stops a running
+  podbot-managed container, refusing containers podbot does not own.
+- `podbot::api::list_containers(config)` — lists running podbot-managed
+  containers as `ContainerSummary` records.
+- `podbot::api::run_token_daemon(config, container_id, shutdown)` — refreshes
+  installation tokens for a running container until `shutdown` fires.
 
 Enable the experimental entry points with this dependency declaration:
 
@@ -869,24 +927,11 @@ Enable the experimental entry points with this dependency declaration:
 podbot = { version = "0.1.0", features = ["experimental"] }
 ```
 
-The three placeholder stubs (`list_containers`, `stop_container`, and
-`run_token_daemon`) are `const fn`, so they may be evaluated in a const
-context. The value is always the same constant success, which makes the stubs
-usable in static configuration without a runtime call:
-
-```rust
-use podbot::api::{CommandOutcome, list_containers};
-
-fn stub_is_const_evaluable() {
-    const STUB_OUTCOME: Result<CommandOutcome, podbot::error::PodbotError> =
-        list_containers();
-
-    assert!(STUB_OUTCOME.is_ok());
-}
-```
-
-This is an additive capability for the experimental surface only; the stubs'
-runtime behaviour and the stable API contract are unchanged. The
+These three entry points perform engine and filesystem work, so they are
+ordinary functions: they are not `const fn` and take the application config
+they need. `list_containers` requires the config to connect to the engine, and
+`stop_container` and `run_token_daemon` require it for the engine and GitHub
+settings respectively. The stable API contract is unchanged. The
 [migration guide](migration-guide.md#020) records the change for callers who
 track the experimental surface across releases.
 
@@ -907,17 +952,24 @@ fn start_agent() -> Result<(), podbot::error::PodbotError> {
 }
 ```
 
-`run_agent(config: &AppConfig, request: &RunRequest)` validates the GitHub
-credential fields in `AppConfig` and accepts the repository and branch through
-the library-owned request type. If any GitHub credential field is set, all
-required fields (`app_id`, `installation_id`, `private_key_path`) must be
-present; the function returns a `PodbotError` if validation fails. Call this
-function when you want to embed the full agent orchestration path rather than
-issuing individual exec commands.
+`run_agent(config: &AppConfig, request: &RunRequest)` validates the request and
+the GitHub credential fields in `AppConfig` before any engine work starts.
+GitHub App runs require `app_id`, `installation_id`, and `private_key_path`;
+the function returns a `PodbotError` if validation fails. Call this function
+when you want to embed the full agent orchestration path rather than issuing
+individual exec commands.
 
-> **Note:** The agent runtime is currently a stub; the function validates
-> credentials and returns `CommandOutcome::Success` without launching a
-> persistent agent loop.
+The lifecycle creates and starts a container labelled `io.podbot.managed=true`,
+uploads the selected credential families, configures Git identity, mounts the
+workspace, and clones the repository when the workspace source is
+`github_clone`. For clone-based workspaces the function writes an installation
+token to `$XDG_RUNTIME_DIR/podbot/<container-name>/ghapp_token` and refreshes
+it in the background for the lifetime of the agent session.
+
+The agent runs with an attached TTY. A zero exit code maps to
+`CommandOutcome::Success`; any other code maps to
+`CommandOutcome::CommandExit`. The container is stopped and removed on success
+and on every failure path, and the host token directory is always removed.
 
 ### `run_token_daemon`
 
@@ -925,22 +977,30 @@ issuing individual exec commands.
 > Enable `feature = "experimental"` before importing this function.
 
 ```rust,no_run
-use podbot::api::run_token_daemon;
+use podbot::api::{DaemonShutdown, run_token_daemon};
+use podbot::config::AppConfig;
 
-fn start_token_refresh(container_id: &str) -> Result<(), podbot::error::PodbotError> {
-    run_token_daemon(container_id)?;
+fn start_token_refresh(
+    config: &AppConfig,
+    container_id: &str,
+) -> Result<(), podbot::error::PodbotError> {
+    let shutdown = DaemonShutdown::new();
+    run_token_daemon(config, container_id, shutdown)?;
     Ok(())
 }
 ```
 
-`run_token_daemon(container_id: &str)` starts the token-refresh daemon for the
-named container. Supply the container identifier or name as returned by the
-container engine. The daemon periodically refreshes authentication tokens
-required by the agent.
+`run_token_daemon` takes the application config, the container identifier, and a
+`DaemonShutdown` handle. It refreshes installation tokens for the named
+container. Supply the container identifier or name as returned by the container
+engine. The daemon inspects the container, refuses an unmanaged one or a token
+mount that is writable or outside the podbot store root, and writes each token
+to the mounted host directory (`<XDG_RUNTIME_DIR>/podbot/<session>/`), the same
+directory `podbot run` mounts. It stops when `shutdown` fires, when the
+container is removed, or when token acquisition exhausts its bounded retry
+budget. The token directory is removed only once its container has gone; while
+the container runs, its session owns the mounted file.
 
-> **Note:** The token daemon is currently a stub and returns
-> `CommandOutcome::Success` immediately.
->
 ## Development
 
 ### Running tests

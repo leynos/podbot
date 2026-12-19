@@ -1,5 +1,6 @@
 //! Internal exec-session options for protocol and test seams.
 
+use super::cancel::CancelToken;
 use super::protocol::ProtocolSessionOptions;
 #[cfg(feature = "internal")]
 use super::runtime_helpers::block_on_runtime;
@@ -43,7 +44,7 @@ impl EngineConnector {
 /// runtime denylist on agent-emitted JSON-RPC frames, refusing
 /// `terminal/*` and `fs/*` requests with a synthesized JSON-RPC error
 /// response and recording each denial on stderr.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ExecSessionOptions {
     /// When `true`, protocol-mode sessions replace host stdin with a held-open
     /// no-op reader so that the process's inherited stdin is not forwarded.
@@ -57,6 +58,9 @@ pub(crate) struct ExecSessionOptions {
     /// the process's real stdin. In-process integration tests set this through
     /// the options rather than mutating the process environment.
     disable_host_stdin: bool,
+    /// Optional cancellation shared with an attached session, so a caller can
+    /// stop it without waiting for the container to die.
+    cancel: Option<CancelToken>,
 }
 
 impl ExecSessionOptions {
@@ -67,7 +71,23 @@ impl ExecSessionOptions {
             disable_protocol_stdin_forwarding: false,
             capability_policy: CapabilityPolicy::Disabled,
             disable_host_stdin: false,
+            cancel: None,
         }
+    }
+
+    /// Attach a cancellation token that stops an attached session when it
+    /// fires.
+    #[cfg(any(feature = "internal", feature = "experimental", test))]
+    #[must_use]
+    pub fn with_cancel_token(mut self, cancel: Option<CancelToken>) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    /// Return the cancellation token, if one was attached.
+    #[must_use]
+    pub fn cancel_token(&self) -> Option<CancelToken> {
+        self.cancel.clone()
     }
 
     /// Resolve session options at the engine composition boundary.
@@ -115,7 +135,7 @@ impl ExecSessionOptions {
 
     /// Report whether attached sessions must not read the process's stdin.
     #[must_use]
-    pub const fn host_stdin_disabled(self) -> bool {
+    pub const fn host_stdin_disabled(&self) -> bool {
         self.disable_host_stdin
     }
 
@@ -146,7 +166,7 @@ impl ExecSessionOptions {
 /// Convert exec-session options into the lower-level [`ProtocolSessionOptions`]
 /// consumed by the protocol proxy loop.
 pub(super) const fn protocol_session_options(
-    options: ExecSessionOptions,
+    options: &ExecSessionOptions,
 ) -> ProtocolSessionOptions {
     ProtocolSessionOptions::new()
         .with_stdin_forwarding_disabled(options.disable_protocol_stdin_forwarding)
@@ -242,7 +262,9 @@ mod tests {
     #[test]
     fn exec_session_options_builder_is_non_mutating() {
         let original = ExecSessionOptions::new();
-        let updated = original.with_protocol_stdin_forwarding_disabled(true);
+        let updated = original
+            .clone()
+            .with_protocol_stdin_forwarding_disabled(true);
         assert!(
             !original.disable_protocol_stdin_forwarding,
             "original should be unchanged",
@@ -258,8 +280,8 @@ mod tests {
         let enabled_opts = ExecSessionOptions::new().with_protocol_stdin_forwarding_disabled(false);
         let disabled_opts = ExecSessionOptions::new().with_protocol_stdin_forwarding_disabled(true);
 
-        let enabled_proto = protocol_session_options(enabled_opts);
-        let disabled_proto = protocol_session_options(disabled_opts);
+        let enabled_proto = protocol_session_options(&enabled_opts);
+        let disabled_proto = protocol_session_options(&disabled_opts);
 
         assert_eq!(
             enabled_proto,
@@ -276,7 +298,7 @@ mod tests {
         let opts = ExecSessionOptions::new().with_capability_policy(CapabilityPolicy::MaskOnly);
 
         assert_eq!(
-            protocol_session_options(opts),
+            protocol_session_options(&opts),
             ProtocolSessionOptions::new().with_capability_policy(CapabilityPolicy::MaskOnly),
         );
     }
@@ -286,7 +308,7 @@ mod tests {
         let opts = ExecSessionOptions::new().with_capability_policy(CapabilityPolicy::MaskAndDeny);
 
         assert_eq!(
-            protocol_session_options(opts),
+            protocol_session_options(&opts),
             ProtocolSessionOptions::new().with_capability_policy(CapabilityPolicy::MaskAndDeny),
         );
     }

@@ -4,7 +4,7 @@
 //! `git config --global user.email` within a running container using
 //! the injected [`ContainerExecClient`].
 
-use crate::engine::{ContainerExecClient, EngineConnector, ExecMode, ExecRequest};
+use crate::engine::{CancelToken, ContainerExecClient, EngineConnector, ExecMode, ExecRequest};
 use crate::error::PodbotError;
 
 use super::host_reader::HostGitIdentity;
@@ -61,6 +61,146 @@ const fn classify_identity(identity: &HostGitIdentity) -> IdentityCompleteness {
     }
 }
 
+/// Execution context for configuring Git identity in a container.
+///
+/// Groups the runtime handle, exec client, container identifier, and optional
+/// cancellation token so callers can opt into cancellation without widening
+/// the argument list.
+pub(crate) struct GitIdentityExecutor<'a, C: ContainerExecClient + Sync> {
+    runtime: &'a tokio::runtime::Handle,
+    client: &'a C,
+    container_id: &'a str,
+    cancel: Option<&'a CancelToken>,
+}
+
+impl<'a, C: ContainerExecClient + Sync> GitIdentityExecutor<'a, C> {
+    /// Create an executor that runs `git config` without cancellation.
+    #[must_use]
+    pub(crate) const fn new(
+        runtime: &'a tokio::runtime::Handle,
+        client: &'a C,
+        container_id: &'a str,
+    ) -> Self {
+        Self {
+            runtime,
+            client,
+            container_id,
+            cancel: None,
+        }
+    }
+
+    /// Attach an optional cancellation token observed by each `git config`
+    /// exec.
+    #[must_use]
+    pub(crate) const fn with_cancel(mut self, cancel: Option<&'a CancelToken>) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    /// Configure Git identity using host-read values.
+    ///
+    /// Executes `git config --global user.name` and/or
+    /// `git config --global user.email` for each value present in `identity`.
+    /// Missing values produce warnings rather than errors.
+    ///
+    /// # Errors
+    ///
+    /// Returns `ContainerError::ExecFailed` if a `git config` command fails or
+    /// is cancelled before its pending exec completes.
+    pub(crate) fn configure(
+        &self,
+        identity: &HostGitIdentity,
+    ) -> Result<GitIdentityResult, PodbotError> {
+        match classify_identity(identity) {
+            IdentityCompleteness::None => Ok(GitIdentityResult::NoneConfigured {
+                warnings: vec![
+                    String::from(MISSING_NAME_WARNING),
+                    String::from(MISSING_EMAIL_WARNING),
+                ],
+            }),
+            IdentityCompleteness::Complete => self.configure_complete_identity(identity),
+            IdentityCompleteness::Partial => self.configure_partial_identity(identity),
+        }
+    }
+
+    fn configure_complete_identity(
+        &self,
+        identity: &HostGitIdentity,
+    ) -> Result<GitIdentityResult, PodbotError> {
+        // Pattern match to extract values; this function is only called
+        // when classify_identity returns Complete
+        let (Some(name), Some(email)) = (&identity.name, &identity.email) else {
+            // This should never happen if classify_identity is correct, but we
+            // handle it gracefully by falling back to partial configuration
+            return self.configure_partial_identity(identity);
+        };
+
+        self.set_git_config("user.name", name)?;
+        self.set_git_config("user.email", email)?;
+        Ok(GitIdentityResult::Configured {
+            name: name.clone(),
+            email: email.clone(),
+        })
+    }
+
+    fn configure_partial_identity(
+        &self,
+        identity: &HostGitIdentity,
+    ) -> Result<GitIdentityResult, PodbotError> {
+        let mut warnings = Vec::new();
+
+        if let Some(name) = &identity.name {
+            self.set_git_config("user.name", name)?;
+        } else {
+            warnings.push(String::from(MISSING_NAME_WARNING));
+        }
+
+        if let Some(email) = &identity.email {
+            self.set_git_config("user.email", email)?;
+        } else {
+            warnings.push(String::from(MISSING_EMAIL_WARNING));
+        }
+
+        Ok(GitIdentityResult::Partial {
+            name: identity.name.clone(),
+            email: identity.email.clone(),
+            warnings,
+        })
+    }
+
+    fn set_git_config(&self, key: &str, value: &str) -> Result<(), PodbotError> {
+        let command = vec![
+            String::from("git"),
+            String::from("config"),
+            String::from("--global"),
+            String::from(key),
+            String::from(value),
+        ];
+        let request = ExecRequest::new(self.container_id, command, ExecMode::Detached)?;
+        let result = match self.cancel {
+            Some(token) => EngineConnector::exec_with_cancel(
+                self.runtime,
+                self.client,
+                &request,
+                token.clone(),
+            )?,
+            None => EngineConnector::exec(self.runtime, self.client, &request)?,
+        };
+
+        if result.exit_code() != 0 {
+            return Err(super::git_identity_exec_failed(
+                self.container_id,
+                format!(
+                    "git config --global {key} failed with exit code {}",
+                    result.exit_code()
+                ),
+            ));
+        }
+
+        Ok(())
+    }
+}
+
 /// Configure Git identity in a container using host-read values.
 ///
 /// Executes `git config --global user.name` and/or
@@ -77,113 +217,7 @@ pub fn configure_git_identity<C: ContainerExecClient + Sync>(
     container_id: &str,
     identity: &HostGitIdentity,
 ) -> Result<GitIdentityResult, PodbotError> {
-    match classify_identity(identity) {
-        IdentityCompleteness::None => Ok(GitIdentityResult::NoneConfigured {
-            warnings: vec![
-                String::from(MISSING_NAME_WARNING),
-                String::from(MISSING_EMAIL_WARNING),
-            ],
-        }),
-        IdentityCompleteness::Complete => {
-            configure_complete_identity(runtime, client, container_id, identity)
-        }
-        IdentityCompleteness::Partial => {
-            configure_partial_identity(runtime, client, container_id, identity)
-        }
-    }
-}
-
-fn configure_complete_identity<C: ContainerExecClient + Sync>(
-    runtime: &tokio::runtime::Handle,
-    client: &C,
-    container_id: &str,
-    identity: &HostGitIdentity,
-) -> Result<GitIdentityResult, PodbotError> {
-    // Pattern match to extract values; this function is only called
-    // when classify_identity returns Complete
-    let (Some(name), Some(email)) = (&identity.name, &identity.email) else {
-        // This should never happen if classify_identity is correct, but we
-        // handle it gracefully by falling back to partial configuration
-        return configure_partial_identity(runtime, client, container_id, identity);
-    };
-
-    let params = GitConfigParams {
-        runtime,
-        client,
-        container_id,
-    };
-    set_git_config(&params, "user.name", name)?;
-    set_git_config(&params, "user.email", email)?;
-    Ok(GitIdentityResult::Configured {
-        name: name.clone(),
-        email: email.clone(),
-    })
-}
-
-fn configure_partial_identity<C: ContainerExecClient + Sync>(
-    runtime: &tokio::runtime::Handle,
-    client: &C,
-    container_id: &str,
-    identity: &HostGitIdentity,
-) -> Result<GitIdentityResult, PodbotError> {
-    let mut warnings = Vec::new();
-    let params = GitConfigParams {
-        runtime,
-        client,
-        container_id,
-    };
-
-    if let Some(name) = &identity.name {
-        set_git_config(&params, "user.name", name)?;
-    } else {
-        warnings.push(String::from(MISSING_NAME_WARNING));
-    }
-
-    if let Some(email) = &identity.email {
-        set_git_config(&params, "user.email", email)?;
-    } else {
-        warnings.push(String::from(MISSING_EMAIL_WARNING));
-    }
-
-    Ok(GitIdentityResult::Partial {
-        name: identity.name.clone(),
-        email: identity.email.clone(),
-        warnings,
-    })
-}
-
-struct GitConfigParams<'a, C: ContainerExecClient + Sync> {
-    runtime: &'a tokio::runtime::Handle,
-    client: &'a C,
-    container_id: &'a str,
-}
-
-fn set_git_config<C: ContainerExecClient + Sync>(
-    params: &GitConfigParams<'_, C>,
-    key: &str,
-    value: &str,
-) -> Result<(), PodbotError> {
-    let command = vec![
-        String::from("git"),
-        String::from("config"),
-        String::from("--global"),
-        String::from(key),
-        String::from(value),
-    ];
-    let request = ExecRequest::new(params.container_id, command, ExecMode::Detached)?;
-    let result = EngineConnector::exec(params.runtime, params.client, &request)?;
-
-    if result.exit_code() != 0 {
-        return Err(super::git_identity_exec_failed(
-            params.container_id,
-            format!(
-                "git config --global {key} failed with exit code {}",
-                result.exit_code()
-            ),
-        ));
-    }
-
-    Ok(())
+    GitIdentityExecutor::new(runtime, client, container_id).configure(identity)
 }
 
 #[cfg(test)]

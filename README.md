@@ -61,8 +61,12 @@ On Linux, the repository's `.cargo/config.toml` selects the `mold` linker, so
 ```bash
 git clone https://github.com/leynos/podbot
 cd podbot
-cargo install --path .
+cargo install --path . --features experimental
 ```
+
+The `run`, `token-daemon`, `ps`, and `stop` subcommands are compiled only with
+the `experimental` feature. A default build lists them but returns a
+feature-gate error when they are invoked.
 
 ### Basic usage
 

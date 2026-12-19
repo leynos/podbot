@@ -6,8 +6,8 @@
 //! not required for all container operations.
 
 use crate::engine::{
-    ContainerExecClient, GitIdentityResult, HostCommandRunner,
-    configure_git_identity as engine_configure, read_host_git_identity,
+    CancelToken, ContainerExecClient, GitIdentityExecutor, GitIdentityResult, HostCommandRunner,
+    read_host_git_identity,
 };
 use crate::error::Result as PodbotResult;
 
@@ -36,13 +36,37 @@ pub struct GitIdentityParams<'a, C: ContainerExecClient + Sync, R: HostCommandRu
 pub fn configure_container_git_identity<C: ContainerExecClient + Sync, R: HostCommandRunner>(
     params: &GitIdentityParams<'_, C, R>,
 ) -> PodbotResult<GitIdentityResult> {
+    configure_with_cancel(params, None)
+}
+
+/// Read host Git identity and configure it in the container, honouring an
+/// optional cancellation token for each pending `git config` exec.
+///
+/// Passing `cancel: None` matches [`configure_container_git_identity`].
+///
+/// # Errors
+///
+/// Returns `ContainerError::ExecFailed` if a `git config` command fails or is
+/// cancelled before its pending exec completes.
+#[cfg(feature = "experimental")]
+pub(crate) fn configure_container_git_identity_with_cancel<
+    C: ContainerExecClient + Sync,
+    R: HostCommandRunner,
+>(
+    params: &GitIdentityParams<'_, C, R>,
+    cancel: Option<&CancelToken>,
+) -> PodbotResult<GitIdentityResult> {
+    configure_with_cancel(params, cancel)
+}
+
+fn configure_with_cancel<C: ContainerExecClient + Sync, R: HostCommandRunner>(
+    params: &GitIdentityParams<'_, C, R>,
+    cancel: Option<&CancelToken>,
+) -> PodbotResult<GitIdentityResult> {
     let identity = read_host_git_identity(params.host_runner);
-    engine_configure(
-        params.runtime_handle,
-        params.client,
-        params.container_id,
-        &identity,
-    )
+    GitIdentityExecutor::new(params.runtime_handle, params.client, params.container_id)
+        .with_cancel(cancel)
+        .configure(&identity)
 }
 
 #[cfg(test)]

@@ -123,6 +123,28 @@ fn stderr_is_empty(cli_state: &CliState) -> StepResult<()> {
     Err(format!("Expected stderr to be empty, but got:\n{error}"))
 }
 
+#[then("stderr contains {text}")]
+fn stderr_contains(cli_state: &CliState, text: String) -> StepResult<()> {
+    let error = required_slot(cli_state.error.get(), "stderr")?;
+    if error.contains(&text) {
+        return Ok(());
+    }
+
+    Err(format!(
+        "Expected stderr to contain '{text}', but got:\n{error}"
+    ))
+}
+
+#[then("the invocation fails")]
+fn invocation_fails(cli_state: &CliState) -> StepResult<()> {
+    let success = required_slot(cli_state.success.get(), "success")?;
+    if success {
+        return Err(String::from("Expected invocation to fail"));
+    }
+
+    Ok(())
+}
+
 #[then("an error is returned")]
 fn error_is_returned(cli_state: &CliState) -> StepResult<()> {
     let success = required_slot(cli_state.success.get(), "success")?;
@@ -165,8 +187,22 @@ fn invoke_run_with_all_args(cli_state: &CliState) {
 #[given("the CLI run command is executed with repository owner/name and branch main")]
 #[cfg(feature = "experimental")]
 fn execute_run_with_all_args(cli_state: &CliState) -> Result<(), String> {
+    // Clearing variables is not enough on its own: the binary discovers its
+    // configuration through platform home and config-directory fallbacks, so a
+    // host file with GitHub settings would change the asserted outcome. Point
+    // every discovery input at an empty directory so no host file can load.
+    let empty = tempfile::tempdir()
+        .map_err(|error| format!("an empty config directory should be created: {error}"))?;
+    let empty_path = empty.path().to_string_lossy().into_owned();
     let output = Command::new(env!("CARGO_BIN_EXE_podbot"))
         .args(["run", "--repo", "owner/name", "--branch", "main"])
+        .env_clear()
+        .env("HOME", &empty_path)
+        .env("USERPROFILE", &empty_path)
+        .env("XDG_CONFIG_HOME", &empty_path)
+        .env("XDG_CONFIG_DIRS", &empty_path)
+        .env("APPDATA", &empty_path)
+        .env("LOCALAPPDATA", &empty_path)
         .output()
         .map_err(|error| format!("podbot binary should execute: {error}"))?;
 
@@ -265,10 +301,10 @@ fn run_succeeds_with_all_args(cli_state: CliState) {
 
 #[scenario(
     path = "tests/features/cli.feature",
-    name = "Run command dispatches to orchestration"
+    name = "Run command reports incomplete GitHub configuration"
 )]
 #[cfg(feature = "experimental")]
-fn run_dispatches_to_orchestration(cli_state: CliState) {
+fn run_reports_incomplete_github_configuration(cli_state: CliState) {
     let _ = cli_state;
 }
 
