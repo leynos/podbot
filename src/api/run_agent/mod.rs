@@ -16,6 +16,7 @@ mod daemon_success_tests;
 mod daemon_tests;
 mod entry;
 mod lifecycle;
+mod outcome;
 mod request;
 #[cfg(test)]
 mod run_tests;
@@ -119,7 +120,7 @@ where
             .token_store
             .as_ref()
             .map_or(Ok(()), TokenStore::cleanup);
-        combine(result, cleanup)
+        outcome::combine(result, cleanup)
     }
 
     /// Run the container lifecycle and always attempt teardown afterwards.
@@ -133,7 +134,7 @@ where
         let container_id = self.create_and_start(plan)?;
         if let Err(error) = self.verify_token_mount(plan, &container_id) {
             let teardown = self.teardown(&container_id);
-            return combine(Err(error), teardown);
+            return outcome::combine(Err(error), teardown);
         }
         let work = |cancel: Option<&crate::engine::CancelToken>| {
             self.run_inside(
@@ -152,7 +153,7 @@ where
         };
         let daemon = self.run_with_daemon(run, work);
         let teardown = self.teardown(&container_id);
-        combine(daemon, teardown)
+        outcome::combine(daemon, teardown)
     }
 
     /// Acquire and persist the first installation token before container start.
@@ -379,23 +380,5 @@ where
     /// is not a dependency here.
     fn teardown(&self, container_id: &str) -> PodbotResult<()> {
         lifecycle::teardown(self.lifecycle, container_id)
-    }
-}
-
-/// Preserve the primary result while reporting a secondary failure.
-fn combine(
-    primary: PodbotResult<CommandOutcome>,
-    secondary: PodbotResult<()>,
-) -> PodbotResult<CommandOutcome> {
-    match (primary, secondary) {
-        (Ok(outcome), Ok(())) => Ok(outcome),
-        (Ok(_), Err(error)) | (Err(error), Ok(())) => Err(error),
-        (Err(error), Err(secondary_error)) => {
-            tracing::warn!(
-                %secondary_error,
-                "secondary cleanup failed after the primary run error"
-            );
-            Err(error)
-        }
     }
 }
