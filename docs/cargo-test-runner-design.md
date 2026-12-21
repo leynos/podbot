@@ -124,9 +124,8 @@ supported option forms and provisioning commands.
 `run_cases`: its factory, registration callback and explicit destruction run in
 that order. The generic factory exists only to let the sibling boundary
 contracts observe the same composition with a destructor probe; consumers must
-not call it directly or retain factory output. The real trybuild sentinel still
-exercises the public boundary, so the probe does not replace actual fixture
-execution.
+not call it directly or retain factory output. The real fixture suites exercise
+the public boundary, so the probe does not replace actual fixture execution.
 
 This boundary and its private helpers belong only to the two UI consumers; they
 are not general process or environment APIs. `scope_tests.rs` checks, from the
@@ -140,10 +139,7 @@ constructor. `boundary_tests.rs` checks profile policy through the
 environment-reading boundary and the construct, register, drop order.
 `toolchain_tests.rs` owns exact-selector and actual offline Rustup resolution
 contracts; it passes the offline distribution endpoint to the Rustup children
-only. The compile-contract orchestration sentinel deliberately registers an
-existing known passing fixture as compile-fail, requiring both callback
-invocation (a marker the callback prints after asserting the exact selector)
-and the destructor's failure; no-op orchestration cannot satisfy that contract.
+only.
 
 ## 4. Process ownership and terminal outcomes
 

@@ -2371,6 +2371,12 @@ s cargo watchdog so the watchdog, not the ceiling, ends a stalled run, and
 19 minutes in lint and reached its 35-minute ceiling mid-test (run
 36559052173), against a hosted median of 14.8 minutes.
 
+sccache keys on the compiler flags, so `coverage-upload` passes `setup-rust`
+the same `rustflags` as `build-test`. After its upload it installs Whitaker and
+runs `make warm-cache`, which compiles the profiles a pull request lints,
+checks and tests, and runs no test. Both steps may fail without failing the
+job. A gate that starts compiling a new profile adds its line to `warm-cache`.
+
 Both coverage lanes also check the compiler cache after reporting on it, and
 they do it through one local composite action,
 `.github/actions/sccache-readers`, so the two lanes cannot differ. Each calls
