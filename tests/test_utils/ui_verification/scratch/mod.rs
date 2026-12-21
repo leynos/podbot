@@ -1,0 +1,124 @@
+//! Per-test trybuild scratch directories and their cross-process lock.
+//!
+//! Each UI verification child receives a `CARGO_TARGET_DIR` keyed by its
+//! qualified test name. trybuild derives both its generated package directory
+//! and its nested Cargo target directory from Cargo metadata, so distinct tests
+//! no longer write one generated `Cargo.toml` in `target/tests/trybuild/podbot`.
+//! Repeated invocations of the same test take an exclusive lock on that
+//! directory, so warm build output is reused without concurrent writers.
+
+use camino::{Utf8Path, Utf8PathBuf};
+use cap_std::{ambient_authority, fs_utf8::Dir};
+use mockable::Env;
+
+use super::{VerificationError, unicode_variable};
+
+/// Exclusive advisory locking over a capability-opened lock file.
+mod lock_file;
+
+/// Directory under the Cargo target directory that owns UI verification trees.
+const SCRATCH_ROOT: &str = "ui-verification";
+
+/// Lock file kept beside each test's trybuild project directory.
+const LOCK_FILE: &str = "ui-verification.lock";
+
+/// Resolve the Cargo target directory used to base reusable scratch trees.
+///
+/// A present, non-empty `CARGO_TARGET_DIR` takes precedence, matching the
+/// environment Cargo receives. Otherwise the package's default `target`
+/// directory is used. The reader is injected so tests never touch process
+/// environment state.
+pub(super) fn base_target_directory(
+    environment_reader: &dyn Env,
+) -> Result<Utf8PathBuf, VerificationError> {
+    match unicode_variable(environment_reader, "CARGO_TARGET_DIR")? {
+        Some(value) if !value.is_empty() => Ok(Utf8PathBuf::from(value)),
+        _ => Ok(Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")),
+    }
+}
+
+/// Exclusive use of one test's reusable trybuild scratch directory.
+///
+/// The directory path is deterministic, so warm-up and full runs of the same
+/// test share its build tree. The lock is held until the guard is dropped and
+/// is released by the operating system if the holder exits unexpectedly.
+#[must_use = "the scratch directory stays locked until the guard is dropped"]
+pub(super) struct ScratchDirectory {
+    target_dir: Utf8PathBuf,
+    _lock: lock_file::ExclusiveLock,
+}
+
+impl ScratchDirectory {
+    /// Create and exclusively lock the scratch directory for `qualified_test`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VerificationError::InvalidTestName`] when the qualified name
+    /// cannot name a portable directory, or
+    /// [`VerificationError::ScratchDirectory`] when the directory, lock file or
+    /// lock cannot be prepared.
+    pub(super) fn acquire(
+        base_target_dir: &Utf8Path,
+        qualified_test: &str,
+    ) -> Result<Self, VerificationError> {
+        let target_dir = scratch_target_dir(base_target_dir, qualified_test)?;
+        Dir::create_ambient_dir_all(&target_dir, ambient_authority())
+            .map_err(|source| scratch_error(&target_dir, source))?;
+        let dir = Dir::open_ambient_dir(&target_dir, ambient_authority())
+            .map_err(|source| scratch_error(&target_dir, source))?;
+        let lock = lock_file::ExclusiveLock::acquire(&dir, LOCK_FILE)
+            .map_err(|source| scratch_error(&target_dir.join(LOCK_FILE), source))?;
+        Ok(Self {
+            target_dir,
+            _lock: lock,
+        })
+    }
+
+    /// The `CARGO_TARGET_DIR` value that isolates this test's trybuild tree.
+    #[must_use]
+    pub(super) fn target_dir(&self) -> &Utf8Path {
+        &self.target_dir
+    }
+}
+
+/// Wrap a filesystem failure with the scratch path that could not be prepared.
+fn scratch_error(path: &Utf8Path, source: std::io::Error) -> VerificationError {
+    VerificationError::ScratchDirectory {
+        path: path.to_owned(),
+        source,
+    }
+}
+
+/// Derive a deterministic scratch directory from the qualified test name.
+///
+/// Rust module paths are already a hierarchy whose segments are portable path
+/// components, so each segment becomes one directory level. Callers only pass
+/// `concat!(module_path!(), "::", name)`, and validation keeps an unexpected
+/// value from escaping the scratch root.
+pub(super) fn scratch_target_dir(
+    base_target_dir: &Utf8Path,
+    qualified_test: &str,
+) -> Result<Utf8PathBuf, VerificationError> {
+    let mut path = base_target_dir.join(SCRATCH_ROOT);
+    for segment in qualified_test.split("::") {
+        if !is_portable_component(segment) {
+            return Err(VerificationError::InvalidTestName(
+                qualified_test.to_owned(),
+            ));
+        }
+        path.push(segment);
+    }
+    Ok(path)
+}
+
+/// Whether `segment` is safe to join as a single directory level everywhere.
+///
+/// Accepts ordinary Rust identifier characters plus raw-identifier `#` and
+/// hyphens, and rejects empty segments, dot components, separators, drive
+/// punctuation and control characters.
+fn is_portable_component(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment
+            .chars()
+            .all(|character| character.is_alphanumeric() || matches!(character, '_' | '-' | '#'))
+}

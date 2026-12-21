@@ -84,3 +84,16 @@ fn stable_api_without_cli_compiles() {
         test_cases.compile_fail("tests/ui/stable_embedder_cannot_use_engine_without_internal.rs");
     });
 }
+
+/// Distinct UI tests must compile together without sharing a scratch tree.
+///
+/// Each child re-runs an existing test, which executes its own real fixture
+/// registration, so overlapping two of them exercises trybuild project
+/// generation in separate directories.
+#[test]
+fn distinct_ui_tests_compile_concurrently() {
+    std::thread::scope(|scope| {
+        scope.spawn(stable_repository_clone_signatures_compile);
+        scope.spawn(bdd_step_return_signatures_compile);
+    });
+}

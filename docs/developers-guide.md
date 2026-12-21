@@ -155,8 +155,8 @@ skipped.
 The first call (`WARM_FLAGS` in the Makefile) selects only the registered
 trybuild targets the full pass reaches, with the pass's own build flags
 (`RUST_FLAGS`, `BUILD_JOBS` and the features and other options of `TEST_FLAGS`,
-without its target selectors), so the trybuild build trees under
-`target/tests/trybuild` are filled before the full run. Selectors combine as
+without its target selectors), so each test's trybuild scratch tree under
+`target/ui-verification` is filled before the full run. Selectors combine as
 the runner combines them: a broad selector (`--all-targets`, `--tests`) reaches
 both harnesses whatever sits beside it; otherwise a named `--test NAME` or
 `--test=NAME` reaches what it names (a name with a glob character, `*`, `?` or
@@ -191,19 +191,31 @@ fixtures inside its closure and pass their own
 `concat!(module_path!(), "::name")`; the helper re-executes that test alone in
 a child copy of the test binary, started with `Command::env`, and the child
 constructs and drops `trybuild::TestCases`. The parent's environment is never
-changed. The private fixed-executable constructor and injected-reader builder in
-`scope_tests.rs` serve only the sibling UI scope and boundary contracts; they
-must not resolve tooling or absorb assertions. The private `run_registration`
-composition seam is used by the child path of `run_cases` and the lifecycle
-contract only; its factory, registration callback and explicit destruction must
-run in that order.
+changed. Each child also receives a `CARGO_TARGET_DIR` keyed by the qualified
+test name under `ui-verification` in the inherited target directory. The
+generated workspaces set `CARGO_PROFILE_DEV_DEBUG=0` to match Podbot’s
+development profile and avoid rebuilding debug information in each tree.
+`scratch/mod.rs` owns that path derivation and creates the scratch directory.
+`scratch/lock_file.rs` is the narrow ambient boundary that opens and holds an
+exclusive lock file for the parent while the child runs, because `cap_std` has
+no advisory-lock API; `dylint.toml` excludes only that module from
+`no_std_fs_operations` for the two UI-suite integration crates. Distinct tests
+compile in parallel in separate trees, while repeated invocations of one test
+wait for its reusable directory. Trybuild derives both its generated package
+directory and its nested Cargo target directory from Cargo metadata, so no two
+children write one generated `Cargo.toml`. The private fixed-executable
+constructor and injected-reader builder in `scope_tests.rs` serve only the
+sibling UI scope and boundary contracts; they must not resolve tooling or
+absorb assertions. The private `run_registration` composition seam is used by
+the child path of `run_cases` and the lifecycle contract only; its factory,
+registration callback and explicit destruction must run in that order.
 
 The boundary creates one `mockable::DefaultEnv` reader per synchronous run, and
-passes it by reference to its private routing and flag helpers. Fixed-key reads
-use `Env::raw`, preserving the distinction between a missing variable, a
-Unicode value, and a non-Unicode native value, including its payload; flag
-handling retains its existing named-error behaviour for the last case. The
-private `has_workspace_wrapper` query applies only the policy for
+passes it by reference to its private routing, flag and scratch-directory
+helpers. Fixed-key reads use `Env::raw`, preserving the distinction between a
+missing variable, a Unicode value, and a non-Unicode native value, including
+its payload; flag handling retains its existing named-error behaviour for the
+last case. The private `has_workspace_wrapper` query applies only the policy for
 `RUSTC_WORKSPACE_WRAPPER` and is used by this boundary and its sibling policy
 tests. It is not a general environment adapter. Policy tests inject a mock
 reader instead of changing the process environment. These helpers follow the
@@ -578,15 +590,15 @@ Mocked-daemon tests that must not read the harness's stdin call the hidden,
 `exec_with_client_for_tests`), which selects an empty host reader through the
 private exec-session options. Configuration tests inject a `mockable::Env`. The
 UI verification harness runs trybuild in a child copy of the test binary
-started with `Command::env`, because trybuild reads the inherited environment.
-The sandbox end-to-end helpers no longer mutate the process environment:
-`testcontainers` still has no public client-injection seam, so each scenario
-re-runs its own libtest case in a child process whose `DOCKER_HOST` is supplied
-with `Command::env`. The feature's selector step names the libtest case, the
-parent skips via the `@allow_skipped` feature tag, and the child runs only that
-selected test with the inherited variable. The parent accepts the run only when
-the exact selected test line, a clean one-test summary, and the completion
-marker are present.
+started with `Command::env`, including its per-test `CARGO_TARGET_DIR`, because
+trybuild reads the inherited environment. The sandbox end-to-end helpers no
+longer mutate the process environment: `testcontainers` still has no public
+client-injection seam, so each scenario re-runs its own libtest case in a child
+process whose `DOCKER_HOST` is supplied with `Command::env`. The feature's
+selector step names the libtest case, the parent skips via the `@allow_skipped`
+feature tag, and the child runs only that selected test with the inherited
+variable. The parent accepts the run only when the exact selected test line, a
+clean one-test summary, and the completion marker are present.
 
 For screen readers: The following class diagram summarizes the stable exec
 Application Programming Interface (API) request and outcome types, the cached
@@ -1092,6 +1104,13 @@ Reusable integration-test support has explicit ownership boundaries:
   shutdown-race tests. These doubles are for deterministic suspension,
   checkpoint ordering, and resource observation only; use the session harness
   for wiring production coordinator paths.
+- `tests/test_utils/ui_verification/scratch/lock_file.rs` owns the exclusive
+  advisory lock over a UI verification scratch lock file. It opens the file
+  through the scratch directory's `cap_std` capability and adapts the handle to
+  `std::fs::File::lock` only because `cap_std` has no lock API; it is the sole
+  module excluded from `no_std_fs_operations` for the UI-suite integration
+  crates and must not gain another filesystem operation. The sibling
+  `scratch/mod.rs` owns path derivation and directory creation.
 
 These helpers are test seams, not additional production APIs. New shared
 helpers should be added to the narrowest owning support module and composed by

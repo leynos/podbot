@@ -3,13 +3,17 @@
 use std::{
     ffi::OsString,
     io::{self, Write as _},
+    path::Path,
     process::Command,
     sync::OnceLock,
 };
 
 use camino::Utf8PathBuf;
 use mockable::{DefaultEnv, Env};
-use thiserror::Error;
+
+/// Errors selecting a provisioned, compatible nested Cargo verification route.
+mod error;
+pub use error::VerificationError;
 
 /// Pure verification flag selection without ambient environment access.
 mod flags;
@@ -19,6 +23,10 @@ mod resolution_checks;
 #[cfg(test)]
 use resolution_checks::resolved_path;
 use resolution_checks::{validate_executable_path, validate_version};
+use scratch::ScratchDirectory;
+
+/// Per-test trybuild scratch directories and their cross-process lock.
+mod scratch;
 
 /// Compatibility selection and scoped lifetime contracts.
 #[cfg(test)]
@@ -33,30 +41,9 @@ mod toolchain_tests;
 #[cfg(test)]
 mod boundary_tests;
 
-/// Errors selecting a provisioned, compatible nested Cargo verification route.
-#[derive(Debug, Error)]
-pub enum VerificationError {
-    /// An environment input could not be represented safely as Unicode.
-    #[error("UI verification requires a Unicode {0} value")]
-    NonUnicode(&'static str),
-    /// Caller flags are outside the explicitly supported verification contract.
-    #[error("unsupported UI verification flags: {0}; use the LLVM compatibility route")]
-    UnsupportedFlags(String),
-    /// A Cargo profile explicitly selects an incompatible backend.
-    #[error("UI verification rejects non-LLVM profile backend override {0}")]
-    ProfileBackend(String),
-    /// An unqualified workspace wrapper could change compiler selection.
-    #[error(
-        "UI verification cannot prove an injected RUSTC_WORKSPACE_WRAPPER route; use the qualified coverage/admission wrapper route"
-    )]
-    WorkspaceWrapper,
-    /// Rustup could not resolve the compatibility Cargo executable.
-    #[error(
-        "cannot resolve compatibility tooling: {0}; run rustup toolchain install {toolchain}",
-        toolchain = compatibility_toolchain(env!("CARGO_PKG_RUST_VERSION"))
-    )]
-    Provisioning(String),
-}
+/// Per-test scratch directory and lock contracts.
+#[cfg(test)]
+mod scratch_tests;
 
 /// Resolve an installed compatibility Cargo and run complete fixture registration.
 ///
@@ -72,7 +59,8 @@ pub enum VerificationError {
 ///
 /// # Errors
 ///
-/// Returns an error for missing compatibility tooling or unsupported flags.
+/// Returns an error for missing compatibility tooling, unsupported flags, or
+/// scratch directory preparation failures.
 ///
 /// # Panics
 ///
@@ -97,12 +85,22 @@ pub fn run_cases(
         run_registration_in_child(trybuild::TestCases::new, register);
         return Ok(());
     }
-    let route = VerificationRoute::from_environment(&DefaultEnv, ambient_environment())?;
+    let environment = DefaultEnv;
+    let route = VerificationRoute::from_environment(&environment, ambient_environment())?;
     let executables = provisioned_executables()?;
-    let mut child = route.child_command(executables, qualified_test)?;
+    let scratch = ScratchDirectory::acquire(
+        &scratch::base_target_directory(&environment)?,
+        qualified_test,
+    )?;
+    let mut child = route.child_command(
+        executables,
+        qualified_test,
+        scratch.target_dir().as_std_path(),
+    )?;
     let output = child
         .output()
         .map_err(|error| VerificationError::Provisioning(error.to_string()))?;
+    drop(scratch);
     replay_or_panic(qualified_test, &output);
     Ok(())
 }
@@ -226,7 +224,9 @@ impl VerificationRoute {
     /// The variables the child sets to select the UI route.
     ///
     /// Every other inherited variable, including the coverage and admission
-    /// wrappers, the profiling path and the target context, is left intact.
+    /// wrappers, the profiling path and the shared target context, is left
+    /// intact by this helper; `child_command` sets the per-test
+    /// `CARGO_TARGET_DIR` separately.
     fn route_variables<'a>(
         &'a self,
         executables: &'a CompatibilityExecutables,
@@ -240,17 +240,23 @@ impl VerificationRoute {
     }
 
     /// Build the command that re-runs `qualified_test` alone in this binary.
+    ///
+    /// `scratch_target_dir` becomes the child's `CARGO_TARGET_DIR`, so
+    /// trybuild derives a generated project and nested build tree that only
+    /// this test uses.
     fn child_command(
         &self,
         executables: &CompatibilityExecutables,
         qualified_test: &str,
+        scratch_target_dir: &Path,
     ) -> Result<Command, VerificationError> {
         let program = std::env::current_exe()
             .map_err(|error| VerificationError::Provisioning(error.to_string()))?;
         let mut command = Command::new(program);
         command
             .args(["--exact", libtest_name(qualified_test), "--nocapture"])
-            .env(CHILD_MARKER, "1");
+            .env(CHILD_MARKER, "1")
+            .env("CARGO_TARGET_DIR", scratch_target_dir);
         for (key, value) in self.route_variables(executables) {
             command.env(key, value);
         }

@@ -99,16 +99,25 @@ the environment it inherits and offers no injection point, and a test must not
 change its own process environment, so the parent re-executes the calling test
 alone in a child copy of the test binary (`--exact`, `--nocapture`). The child
 is started with `Command::env` setting `CARGO_ENCODED_RUSTFLAGS`, `CARGO`,
-`RUSTC`, `RUSTUP_TOOLCHAIN` and a child marker; every other inherited variable
-is left as it was. The calling test passes its own
-`concat!(module_path!(), "::name")` so the child can select it. In the child,
-`run_cases` constructs `trybuild::TestCases`, invokes the caller's registration
-callback and drops the cases. Trybuild launches its nested compilation during
-destruction, so registration must stay synchronous and must not retain the
-cases. A panic in the child ends it with a failing status, even when the
-calling test catches the unwind, and the parent panics with the child's status
-and output, so the failure still propagates. The parent's environment is never
-changed, so nothing needs restoring.
+`RUSTC`, `RUSTUP_TOOLCHAIN`, a per-test `CARGO_TARGET_DIR` and a child marker;
+every other inherited variable is left as it was. The calling test passes its
+own `concat!(module_path!(), "::name")` so the child can select it. In the
+child, `run_cases` constructs `trybuild::TestCases`, invokes the caller's
+registration callback and drops the cases. Trybuild launches its nested
+compilation during destruction, so registration must stay synchronous and must
+not retain the cases. A panic in the child ends it with a failing status, even
+when the calling test catches the unwind, and the parent panics with the
+child's status and output, so the failure still propagates. The parent's
+environment is never changed, so nothing needs restoring.
+
+Each test's `CARGO_TARGET_DIR` is a deterministic path under `ui-verification`
+in the inherited target directory, keyed by the qualified test name. The parent
+creates the directory, takes an exclusive file lock and holds it until the
+child exits. Trybuild derives its generated package directory and nested Cargo
+target directory from Cargo metadata, so different tests compile in parallel
+into separate trees while repeated runs of one test coordinate access to a
+reusable warm tree. The operating system releases the lock if the parent exits
+unexpectedly.
 
 Encoded flags take precedence over ordinary flags. The private parser removes
 only recognized development backend, frontend, linker and warning-policy
@@ -116,9 +125,11 @@ options; it retains compatible coverage instrumentation and path remapping,
 plus trybuild's diagnostic flags. Unsupported or dynamic flag forms fail before
 registration. Non-LLVM profile backend overrides and unqualified workspace
 wrappers are rejected rather than silently bypassed. The coverage wrapper, its
-private context, compiler-admission wrapper, target context and profiling path
-remain intact. The [developer's guide](developers-guide.md) records the
-supported option forms and provisioning commands.
+private context, compiler-admission wrapper and profiling path remain intact;
+the child's target context is redirected only to the per-test scratch
+subdirectory of the inherited target directory. The
+[developer's guide](developers-guide.md) records the supported option forms and
+provisioning commands.
 
 `run_registration` is a private composition seam used by the child path of
 `run_cases`: its factory, registration callback and explicit destruction run in
