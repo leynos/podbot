@@ -85,6 +85,14 @@ pub fn run_cases(
         run_registration_in_child(trybuild::TestCases::new, register);
         return Ok(());
     }
+    run_parent(qualified_test, |_| {})
+}
+
+/// Run one real UI child, allowing the overlap regression to attach its signals.
+pub(super) fn run_parent(
+    qualified_test: &str,
+    configure: impl FnOnce(&mut Command),
+) -> Result<(), VerificationError> {
     let environment = DefaultEnv;
     let route = VerificationRoute::from_environment(&environment, ambient_environment())?;
     let executables = provisioned_executables()?;
@@ -97,6 +105,7 @@ pub fn run_cases(
         qualified_test,
         scratch.target_dir().as_std_path(),
     )?;
+    configure(&mut child);
     let output = child
         .output()
         .map_err(|error| VerificationError::Provisioning(error.to_string()))?;

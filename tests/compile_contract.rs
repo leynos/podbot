@@ -3,14 +3,19 @@
 #[path = "test_utils/ui_verification/mod.rs"]
 mod ui_verification;
 
+#[path = "test_utils/ui_overlap.rs"]
+mod ui_overlap;
+
 /// Register `register`'s fixtures for the calling test, named `test`.
 ///
 /// `test` must be the calling test function's own name: the UI boundary
 /// re-executes that test alone in a child process.
 fn run_fixtures(test: &str, register: impl FnOnce(&trybuild::TestCases)) {
-    ui_verification::run_cases(&format!("{}::{test}", module_path!()), register).expect(
-        "UI verification requires the provisioned exact MSRV/LLVM route; see resolver error",
-    );
+    ui_verification::run_cases(&format!("{}::{test}", module_path!()), |cases| {
+        ui_overlap::signal_registration(test).expect("both children must reach registration");
+        register(cases);
+    })
+    .expect("UI verification requires the provisioned exact MSRV/LLVM route; see resolver error");
 }
 
 #[test]
@@ -92,8 +97,5 @@ fn stable_api_without_cli_compiles() {
 /// generation in separate directories.
 #[test]
 fn distinct_ui_tests_compile_concurrently() {
-    std::thread::scope(|scope| {
-        scope.spawn(stable_repository_clone_signatures_compile);
-        scope.spawn(bdd_step_return_signatures_compile);
-    });
+    ui_overlap::verify(module_path!()).expect("both UI children must overlap and pass");
 }
