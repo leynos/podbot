@@ -96,10 +96,8 @@ pub(super) fn run_parent(
     let environment = DefaultEnv;
     let route = VerificationRoute::from_environment(&environment, ambient_environment())?;
     let executables = provisioned_executables()?;
-    let scratch = ScratchDirectory::acquire(
-        &scratch::base_target_directory(&environment)?,
-        qualified_test,
-    )?;
+    let scratch =
+        ScratchDirectory::acquire(scratch::base_target_directory(executables)?, qualified_test)?;
     let mut child = route.child_command(
         executables,
         qualified_test,

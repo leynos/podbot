@@ -1,44 +1,36 @@
 //! Contracts for per-test UI verification scratch directories.
 
-use std::{ffi::OsString, sync::mpsc, thread, time::Duration};
+use std::{sync::mpsc, thread, time::Duration};
 
 use camino::{Utf8Path, Utf8PathBuf};
 use rstest::rstest;
 
 use super::{
     VerificationError,
-    scratch::{ScratchDirectory, base_target_directory, scratch_target_dir},
-    tests::reader_with,
+    scratch::{ScratchDirectory, parse_target_directory, scratch_target_dir},
 };
-
-/// Build the default target directory expected when no override is present.
-fn default_target_dir() -> Utf8PathBuf {
-    Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")
-}
 
 /// Convert a temporary workspace path into the UTF-8 path used by the scratch API.
 fn utf8_workspace(path: &std::path::Path) -> Result<Utf8PathBuf, std::path::PathBuf> {
     Utf8PathBuf::from_path_buf(path.to_path_buf())
 }
 
-#[rstest]
-#[case::configured(Some("/custom/target"), Utf8PathBuf::from("/custom/target"))]
-#[case::absent(None, default_target_dir())]
-#[case::empty(Some(""), default_target_dir())]
-fn target_directory_prefers_a_non_empty_cargo_override(
-    #[case] configured: Option<&'static str>,
-    #[case] expected: Utf8PathBuf,
-) {
-    let reader = reader_with(
-        configured
-            .map(|value| vec![("CARGO_TARGET_DIR", OsString::from(value))])
-            .unwrap_or_default(),
-    );
+#[test]
+fn cargo_metadata_selects_the_absolute_scratch_root() {
+    let root = Utf8Path::new(env!("CARGO_MANIFEST_DIR")).join("custom target");
+    let metadata = serde_json::json!({"target_directory": root.as_str()});
     assert_eq!(
-        base_target_directory(&reader).expect("the target directory should resolve"),
-        expected,
-        "CARGO_TARGET_DIR must take precedence only when it has a value"
+        parse_target_directory(metadata.to_string().as_bytes()),
+        Ok(root)
     );
+}
+
+#[rstest]
+#[case::invalid("not json")]
+#[case::missing("{}")]
+#[case::relative(r#"{"target_directory":"relative"}"#)]
+fn invalid_metadata_never_falls_back_to_shared_output(#[case] metadata: &str) {
+    assert!(parse_target_directory(metadata.as_bytes()).is_err());
 }
 
 #[test]

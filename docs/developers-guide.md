@@ -192,8 +192,12 @@ fixtures inside its closure and pass their own
 a child copy of the test binary, started with `Command::env`, and the child
 constructs and drops `trybuild::TestCases`. The parent's environment is never
 changed. Each child also receives a `CARGO_TARGET_DIR` keyed by the qualified
-test name under `ui-verification` in the inherited target directory.
-`scratch/mod.rs` owns that path derivation and creates the scratch directory.
+test name under `ui-verification` in the Cargo-selected target directory.
+`scratch/mod.rs` queries the selected compatibility Cargo once per harness with
+`metadata --no-deps --format-version=1` before applying any child override. It
+caches the absolute target directory, including Cargo configuration, and
+rejects missing or relative paths. Each lock acquisition has a 20-minute limit
+so a collision cannot block indefinitely outside the runner.
 `scratch/lock_file.rs` is the narrow ambient boundary that opens and holds an
 exclusive lock file for the parent while the child runs, because `cap_std` has
 no advisory-lock API; `dylint.toml` excludes only that module from
@@ -1110,8 +1114,8 @@ Reusable integration-test support has explicit ownership boundaries:
 - `tests/test_utils/ui_verification/scratch/lock_file.rs` owns the exclusive
   advisory lock over a UI verification scratch lock file. It opens the file
   through the scratch directory's `cap_std` capability and adapts the handle to
-  `std::fs::File::lock` only because `cap_std` has no lock API; it is the sole
-  module excluded from `no_std_fs_operations` for the UI-suite integration
+  `std::fs::File::try_lock` only because `cap_std` has no lock API; it is the
+  sole module excluded from `no_std_fs_operations` for the UI-suite integration
   crates and must not gain another filesystem operation. The sibling
   `scratch/mod.rs` owns path derivation and directory creation.
 

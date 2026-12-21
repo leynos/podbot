@@ -15,7 +15,7 @@ use super::ui_verification;
 const SIGNAL_DIR: &str = "PODBOT_UI_OVERLAP_DIR";
 const TESTS: [&str; 2] = [
     "stable_repository_clone_signatures_compile",
-    "bdd_step_return_signatures_compile",
+    "stable_exec_context_signatures_compile",
 ];
 
 /// Start the real fixture tests and verify both callbacks reported distinct trees.

@@ -9,9 +9,9 @@
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::{ambient_authority, fs_utf8::Dir};
-use mockable::Env;
+use std::{process::Command, sync::OnceLock};
 
-use super::{VerificationError, unicode_variable};
+use super::{CompatibilityExecutables, VerificationError};
 
 /// Exclusive advisory locking over a capability-opened lock file.
 mod lock_file;
@@ -22,18 +22,46 @@ const SCRATCH_ROOT: &str = "ui-verification";
 /// Lock file kept beside each test's trybuild project directory.
 const LOCK_FILE: &str = "ui-verification.lock";
 
-/// Resolve the Cargo target directory used to base reusable scratch trees.
-///
-/// A present, non-empty `CARGO_TARGET_DIR` takes precedence, matching the
-/// environment Cargo receives. Otherwise the package's default `target`
-/// directory is used. The reader is injected so tests never touch process
-/// environment state.
+/// Cache Cargo's absolute target root before overriding it for any UI child.
 pub(super) fn base_target_directory(
-    environment_reader: &dyn Env,
-) -> Result<Utf8PathBuf, VerificationError> {
-    match unicode_variable(environment_reader, "CARGO_TARGET_DIR")? {
-        Some(value) if !value.is_empty() => Ok(Utf8PathBuf::from(value)),
-        _ => Ok(Utf8PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")),
+    tools: &CompatibilityExecutables,
+) -> Result<&'static Utf8Path, VerificationError> {
+    static ROOT: OnceLock<Result<Utf8PathBuf, String>> = OnceLock::new();
+    ROOT.get_or_init(|| metadata_root(tools))
+        .as_deref()
+        .map_err(|detail| VerificationError::TargetMetadata(detail.clone()))
+}
+
+/// Ask the selected Cargo to apply its own configuration and environment precedence.
+fn metadata_root(tools: &CompatibilityExecutables) -> Result<Utf8PathBuf, String> {
+    let output = Command::new(tools.cargo.as_str())
+        .args(["metadata", "--no-deps", "--format-version=1"])
+        .env("RUSTC", tools.rustc.as_str())
+        .env("RUSTUP_TOOLCHAIN", &tools.toolchain)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "{}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    parse_target_directory(&output.stdout)
+}
+
+/// Reject malformed metadata instead of silently using a shared fallback tree.
+pub(super) fn parse_target_directory(bytes: &[u8]) -> Result<Utf8PathBuf, String> {
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        target_directory: String,
+    }
+    let metadata: Metadata = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let root = Utf8PathBuf::from(metadata.target_directory);
+    if root.is_absolute() {
+        Ok(root)
+    } else {
+        Err(format!("expected absolute target directory, got {root:?}"))
     }
 }
 

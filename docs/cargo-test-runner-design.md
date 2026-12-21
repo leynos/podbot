@@ -111,13 +111,13 @@ child's status and output, so the failure still propagates. The parent's
 environment is never changed, so nothing needs restoring.
 
 Each test's `CARGO_TARGET_DIR` is a deterministic path under `ui-verification`
-in the inherited target directory, keyed by the qualified test name. The parent
-creates the directory, takes an exclusive file lock and holds it until the
-child exits. Trybuild derives its generated package directory and nested Cargo
-target directory from Cargo metadata, so different tests compile in parallel
-into separate trees while repeated runs of one test coordinate access to a
-reusable warm tree. The operating system releases the lock if the parent exits
-unexpectedly.
+in the Cargo-selected target directory, keyed by the qualified test name. The
+parent creates the directory, takes an exclusive file lock and holds it until
+the child exits. Trybuild derives its generated package directory and nested
+Cargo target directory from Cargo metadata, so different tests compile in
+parallel into separate trees while repeated runs of one test coordinate access
+to a reusable warm tree. The operating system releases the lock if the parent
+exits unexpectedly.
 
 Encoded flags take precedence over ordinary flags. The private parser removes
 only recognized development backend, frontend, linker and warning-policy
@@ -127,7 +127,7 @@ registration. Non-LLVM profile backend overrides and unqualified workspace
 wrappers are rejected rather than silently bypassed. The coverage wrapper, its
 private context, compiler-admission wrapper and profiling path remain intact;
 the child's target context is redirected only to the per-test scratch
-subdirectory of the inherited target directory. The
+subdirectory of the Cargo-selected target directory. The
 [developer's guide](developers-guide.md) records the supported option forms and
 provisioning commands.
 

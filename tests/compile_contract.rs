@@ -96,6 +96,6 @@ fn stable_api_without_cli_compiles() {
 /// registration, so overlapping two of them exercises trybuild project
 /// generation in separate directories.
 #[test]
-fn distinct_ui_tests_compile_concurrently() {
+fn ui_children_use_isolated_scratch() {
     ui_overlap::verify(module_path!()).expect("both UI children must overlap and pass");
 }
