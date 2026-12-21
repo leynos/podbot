@@ -192,9 +192,7 @@ fixtures inside its closure and pass their own
 a child copy of the test binary, started with `Command::env`, and the child
 constructs and drops `trybuild::TestCases`. The parent's environment is never
 changed. Each child also receives a `CARGO_TARGET_DIR` keyed by the qualified
-test name under `ui-verification` in the inherited target directory. The
-generated workspaces set `CARGO_PROFILE_DEV_DEBUG=0` to match Podbot’s
-development profile and avoid rebuilding debug information in each tree.
+test name under `ui-verification` in the inherited target directory.
 `scratch/mod.rs` owns that path derivation and creates the scratch directory.
 `scratch/lock_file.rs` is the narrow ambient boundary that opens and holds an
 exclusive lock file for the parent while the child runs, because `cap_std` has
@@ -204,14 +202,16 @@ compile in parallel in separate trees, while repeated invocations of one test
 wait for its reusable directory. Trybuild derives both its generated package
 directory and its nested Cargo target directory from Cargo metadata, so no two
 children write one generated `Cargo.toml`. Only the concurrency regression uses
-`run_parent` to attach a temporary signal directory. The two real callbacks
-record their targets there and wait up to one minute for each other before
-compilation. The private fixed-executable constructor and injected-reader
-builder in `scope_tests.rs` serve only the sibling UI scope and boundary
-contracts; they must not resolve tooling or absorb assertions. The private
-`run_registration` composition seam is used by the child path of `run_cases`
-and the lifecycle contract only; its factory, registration callback and
-explicit destruction must run in that order.
+`run_parent` to attach a temporary signal directory. Its threads obtain both
+scratch locks in a fixed order before launching either child, so the callback
+timeout excludes time spent waiting for ordinary fixture runs. The two real
+callbacks record their targets there and wait up to one minute for each other
+before compilation. The private fixed-executable constructor and
+injected-reader builder in `scope_tests.rs` serve only the sibling UI scope and
+boundary contracts; they must not resolve tooling or absorb assertions. The
+private `run_registration` composition seam is used by the child path of
+`run_cases` and the lifecycle contract only; its factory, registration callback
+and explicit destruction must run in that order.
 
 The boundary creates one `mockable::DefaultEnv` reader per synchronous run, and
 passes it by reference to its private routing, flag and scratch-directory
