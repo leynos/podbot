@@ -2342,10 +2342,12 @@ otherwise keep only the second of two `runs-on` lines. Workflow file suffixes
 are compared case-folded, because GitHub runs `CI.YML` too. Every contract over
 the real files also checks that its reader found something. That alone cannot
 show that nothing was dropped, so `test_workflow_inventory.py` asserts the
-exact inventory: every shared-actions reference, including the job-level
-reusable-workflow call; every coverage step and its cache report; and every
-runner declaration, raw and parsed. A change that adds or removes an entry
+inventory of every coverage step and its cache report, and every runner
+declaration, raw and parsed. A change that adds or removes one of those entries
 fails that module until its expected inventory is updated in the same commit.
+Shared-actions references are not listed: the pin rules apply to whatever the
+reader finds, and a constructed case proves it reads a job-level
+reusable-workflow call.
 
 `build-test`, on `ubicloud-standard-4`, and `coverage-upload`, main's only
 cache writer, on `ubicloud-standard-2`, run on Ubicloud, and a pull request
@@ -2375,7 +2377,9 @@ sccache keys on the compiler flags, so `coverage-upload` passes `setup-rust`
 the same `rustflags` as `build-test`. After its upload it installs Whitaker and
 runs `make warm-cache`, which compiles the profiles a pull request lints,
 checks and tests, and runs no test. Both steps may fail without failing the
-job. A gate that starts compiling a new profile adds its line to `warm-cache`.
+job. The warm-up step stops after 20 minutes, so a cold one cannot take the job
+to its ceiling; sccache has saved each result built by then. A gate that starts
+compiling a new profile adds its line to `warm-cache`.
 
 Both coverage lanes also check the compiler cache after reporting on it, and
 they do it through one local composite action,
