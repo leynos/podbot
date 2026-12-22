@@ -9,3 +9,14 @@ experimental = ["macro_aware_cognitive_complexity"]
 
 [macro_aware_cognitive_complexity]
 max_complexity = 9
+
+# `cap_std` opens the UI verification lock file through a directory capability
+# but has no advisory-lock API, and Rust's stable `File::try_lock` accepts only a
+# `std::fs::File`. Only the two integration-test crates that include
+# `tests/test_utils/ui_verification` hold this module; it contains no other
+# filesystem operation.
+[no_std_fs_operations]
+excluded_paths = [
+    "compile_contract::ui_verification::scratch::lock_file",
+    "cli_feature_gating::ui_verification::scratch::lock_file",
+]
