@@ -154,4 +154,7 @@ jobs:
       - name: Warm the pull-request compiler cache
         if: steps.setup-rust.outputs.sccache-status != 'fallback'
         continue-on-error: true
+        # A cold warm-up took the job to 43 of its 45 minutes. Cut off here, it
+        # has still saved each result it built, so the next run gets further.
+        timeout-minutes: 20
         run: make warm-cache
