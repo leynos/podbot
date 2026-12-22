@@ -22,6 +22,12 @@ Feature: Library boundary stability
     When the library exec function is called
     Then the error is a ContainerError variant
 
+  Scenario: Library consumer reuses one exec context for repeated commands
+    Given a mock container engine client
+    And exec parameters for an attached echo command
+    When the library exec function is called twice on one context
+    Then both outcomes are success
+
   Scenario: Stub orchestration functions return success
     Given a run request for repository owner/name and branch main
     When each stub orchestration function is called

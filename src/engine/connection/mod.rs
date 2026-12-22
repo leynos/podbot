@@ -41,7 +41,10 @@ pub use exec::{
     ResizeExecFuture, StartExecFuture,
 };
 #[cfg(not(any(feature = "internal", test)))]
-pub(crate) use exec::{ContainerExecClient, ExecMode, ExecRequest};
+pub(crate) use exec::{
+    ContainerExecClient, CreateExecFuture, ExecMode, ExecRequest, InspectExecFuture,
+    ResizeExecFuture, StartExecFuture,
+};
 #[cfg(any(feature = "internal", test))]
 pub use git_identity::{
     GitIdentityResult, HostCommandRunner, HostGitIdentity, SystemCommandRunner,

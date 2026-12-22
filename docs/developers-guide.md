@@ -514,9 +514,19 @@ terminal framing.
 - **`ProtocolProxyIo<HostStdin, HostStdout, HostStderr>`**: generic
   host-IO bundle injected into the protocol proxy for testing.
 - **`ExecContext`**: stable public embedding handle created via
-  `ExecContext::connect(config, runtime_handle)`; caches the resolved engine
-  connector so embedders can issue repeated `ExecContext::exec(&request)` calls
-  without reconnecting on each invocation. Lives in `src/api/exec.rs`.
+  `ExecContext::connect(&AppConfig, &tokio::runtime::Handle)`; clones the
+  runtime handle without owning the runtime and caches the resolved engine
+  backend so embedders can issue repeated `ExecContext::exec(&request)` calls
+  without reconnecting on each invocation. `exec` blocks until completion.
+  Lives in `src/api/exec.rs`.
+- **`ExecContext::with_client_for_tests`**: hidden, `internal`-feature or unit
+  test constructor that builds an `ExecContext` around an injected
+  `ContainerExecClient`. Behavioural tests use it as their injection point so
+  scenarios exercise real request conversion, outcome mapping, and blocking
+  dispatch through the stable `ExecContext::exec` path. Injected contexts use
+  the empty host-stdin reader, so these scenarios never consume or block on the
+  runner's stdin. It does not exercise `ExecContext::connect` or real Docker
+  connectivity.
 - **`ExecSessionOptions`**: internal (crate-visible) knob struct used by test
   harnesses to disable protocol stdin forwarding without modifying production
   code paths. Constructed via `ExecSessionOptions::new()` and configured with
@@ -576,22 +586,32 @@ directly. Do not reuse it as a general environment source.
 Mocked-daemon tests that must not read the harness's stdin call the hidden,
 `internal`-feature `EngineConnector::exec_without_host_stdin` (through
 `exec_with_client_for_tests`), which selects an empty host reader through the
-private exec-session options. Configuration tests inject a `mockable::Env`. The
-UI verification harness runs trybuild in a child copy of the test binary
-started with `Command::env`, because trybuild reads the inherited environment.
-The sandbox end-to-end helpers no longer mutate the process environment:
-`testcontainers` still has no public client-injection seam, so each scenario
-re-runs its own libtest case in a child process whose `DOCKER_HOST` is supplied
-with `Command::env`. The feature's selector step names the libtest case, the
-parent skips via the `@allow_skipped` feature tag, and the child runs only that
-selected test with the inherited variable. The parent accepts the run only when
-the exact selected test line, a clean one-test summary, and the completion
-marker are present.
+private exec-session options. Behavioural tests that need to drive the stable
+`ExecContext::exec` path inject their `ContainerExecClient` double through the
+hidden `internal`-feature `ExecContext::with_client_for_tests` constructor,
+which routes injected contexts through the same empty host reader. That path
+exercises real request conversion, outcome mapping, and blocking dispatch, but
+not `ExecContext::connect` or real Docker connectivity. The library-boundary
+BDD regression in `tests/bdd_library_boundary.rs` runs the attached scenarios
+in a child with an open stdin pipe and a bounded deadline, proving the injected
+path neither consumes runner input nor blocks runtime shutdown. Configuration
+tests inject a `mockable::Env`. The UI verification harness runs trybuild in a
+child copy of the test binary started with `Command::env`, because trybuild
+reads the inherited environment. The sandbox end-to-end helpers no longer
+mutate the process environment: `testcontainers` still has no public
+client-injection seam, so each scenario re-runs its own libtest case in a child
+process whose `DOCKER_HOST` is supplied with `Command::env`. The feature's
+selector step names the libtest case, the parent skips via the `@allow_skipped`
+feature tag, and the child runs only that selected test with the inherited
+variable. The parent accepts the run only when the exact selected test line, a
+clean one-test summary, and the completion marker are present.
 
 For screen readers: The following class diagram summarizes the stable exec
 Application Programming Interface (API) request and outcome types, the cached
-`ExecContext` embedding handle, and the internal test seam used to drive exec
-through an injected engine client.
+`ExecContext` embedding handle, and the internal test seams used to drive exec
+through an injected engine client. The hidden
+`ExecContext::with_client_for_tests` constructor supports behavioural tests
+that must run through the stable `ExecContext::exec` path.
 
 ```mermaid
 classDiagram
@@ -617,6 +637,7 @@ classDiagram
     class ExecContext {
         +connect(config, runtime_handle) Result~ExecContext, PodbotError~
         +exec(request) Result~CommandOutcome, PodbotError~
+        ~with_client_for_tests(client, runtime_handle) ExecContext
     }
 
     class ExecApi {
@@ -1059,7 +1080,10 @@ Reusable integration-test support has explicit ownership boundaries:
 - `tests/test_utils/mod.rs` owns cross-crate integration utilities, including
   the API-to-engine exec bridge and the shared Docker socket-selection policy.
   An integration-test crate opts in by declaring `mod test_utils;`; production
-  modules must not depend on this directory.
+  modules must not depend on this directory. The library-boundary BDD suite
+  instead drives `ExecContext::exec` with the hidden
+  `ExecContext::with_client_for_tests` constructor as its behavioural-test
+  injection point.
 - `tests/test_utils/exec_client_mock.rs` owns the exported
   `define_exec_client_mock!` macro. The macro is for behavioural test crates
   under `tests/` that need contract-level `ContainerExecClient` doubles. It
