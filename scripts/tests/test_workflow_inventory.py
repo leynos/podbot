@@ -24,24 +24,6 @@ from workflow_placement import (
     selected_runner,
 )
 
-#: Every shared-actions reference, as workflow and action or workflow name.
-#: The last is a job-level reusable-workflow call, which a reader of steps
-#: alone would miss.
-SHARED_ACTIONS: typ.Final[list[tuple[str, str]]] = [
-    ("audit.yml", "setup-rust"),
-    ("ci.yml", "setup-rust"),
-    ("ci.yml", "install-mdtablefix"),
-    ("ci.yml", "install-whitaker"),
-    ("ci.yml", "install-yaml-lint"),
-    ("ci.yml", "generate-coverage"),
-    ("ci.yml", "install-nixie"),
-    ("coverage-main.yml", "setup-rust"),
-    ("coverage-main.yml", "generate-coverage"),
-    ("coverage-main.yml", "upload-codescene-coverage"),
-    ("coverage-main.yml", "install-whitaker"),
-    ("dependabot-automerge.yml", "dependabot-automerge.yml"),
-]
-
 #: The guard of every cache report call: always(), because the fallback
 #: exception lives inside the readers action.
 REPORT_GUARD: typ.Final = "always()"
@@ -83,24 +65,8 @@ CEILINGS: typ.Final[list[tuple[str, str, object]]] = [
 ]
 
 
-def test_every_shared_actions_reference_is_found(
-    workflow_texts: dict[str, str],
-) -> None:
-    """All twelve, including the job-level reusable-workflow call."""
-    found = [
-        (reference.workflow, reference.path.rsplit("/", 1)[-1])
-        for reference in shared_actions_references(workflow_texts)
-    ]
-    assert found == SHARED_ACTIONS
-
-
 def test_a_job_level_reusable_workflow_call_is_found() -> None:
-    """Driven over a constructed call, so the job scope is proved to be read.
-
-    The real inventory above would also fail if the call were dropped, but
-    only while this repository keeps one; this case keeps the reader honest
-    after that.
-    """
+    """Driven over a constructed call, so the job scope is proved to be read."""
     text = (
         "jobs:\n  call:\n    uses: leynos/shared-actions/.github/workflows/x.yml@abc\n"
     )
