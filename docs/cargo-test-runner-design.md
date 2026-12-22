@@ -138,8 +138,8 @@ contracts may use its injected-reader builder and the fixed-executable
 constructor. `boundary_tests.rs` checks profile policy through the
 environment-reading boundary and the construct, register, drop order.
 `toolchain_tests.rs` owns exact-selector and actual offline Rustup resolution
-contracts; it passes the offline distribution endpoint to the Rustup children
-only.
+contracts; it passes the offline distribution endpoint only to the children
+that resolution starts: the Rustup calls and the `cargo --version` check.
 
 ## 4. Process ownership and terminal outcomes
 
