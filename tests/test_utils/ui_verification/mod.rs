@@ -171,11 +171,9 @@ fn ambient_environment() -> impl Iterator<Item = (OsString, OsString)> {
 
 /// Whether this process is the child started by `run_cases`.
 ///
-/// A test whose assertions belong to the parent alone returns early when this
-/// holds, so the child's outcome reflects only the registration and the drop.
 /// The marker arrives through `Command::env`, and this harness is the
 /// composition root that supplies the ambient reader.
-pub fn running_in_child() -> bool {
+fn running_in_child() -> bool {
     DefaultEnv.string(CHILD_MARKER).is_some()
 }
 

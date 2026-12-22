@@ -74,6 +74,11 @@ jobs:
       - name: Setup Rust
         id: setup-rust
         uses: leynos/shared-actions/.github/actions/setup-rust@0eabb6bc07148981de5da395e30cd78d83f5c7c2
+        with:
+          install-mold: 'true'
+          # The same flags as ci.yml's build-test: sccache keys on them, so a
+          # difference here leaves every pull-request lookup cold.
+          rustflags: '-D warnings -Zthreads=8 -Clink-arg=-fuse-ld=mold'
       # The UI verification tests resolve the MSRV toolchain through Rustup
       # and never install it. The pull-request lane happens to have it from
       # an earlier step; this lane runs coverage alone, so provision it.
@@ -139,3 +144,14 @@ jobs:
         # holds no secret and nothing a branch name could inject.
         if: always()
         run: echo "operation=codescene_upload token_available=${{ steps.codescene-token.outputs.available || 'unknown' }} ref_is_main=${{ github.ref == 'refs/heads/main' }} upload_outcome=${{ steps.codescene-upload.outcome || 'not_run' }}" >> "$GITHUB_STEP_SUMMARY"
+      # Pull requests restore this job's compiler cache, so it also compiles
+      # the profiles they lint, check and test. Last, and allowed to fail: the
+      # upload and the ratchet baseline must not depend on a cache warm-up.
+      - name: Install Whitaker
+        if: steps.setup-rust.outputs.sccache-status != 'fallback'
+        continue-on-error: true
+        uses: leynos/shared-actions/.github/actions/install-whitaker@0eabb6bc07148981de5da395e30cd78d83f5c7c2
+      - name: Warm the pull-request compiler cache
+        if: steps.setup-rust.outputs.sccache-status != 'fallback'
+        continue-on-error: true
+        run: make warm-cache

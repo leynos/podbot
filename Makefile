@@ -8,7 +8,8 @@ MDTABLEFIX_SELECT = --git --include-untracked
 MDTABLEFIX_RULES = --wrap --renumber --breaks --ellipsis --fences
 
 .PHONY: help all clean test build release lint typecheck fmt check-fmt audit rust-audit \
-        markdownlint nixie spelling test-workflow-contracts workflow-contracts interrogate
+        markdownlint nixie spelling test-workflow-contracts workflow-contracts interrogate \
+        warm-cache
 
 SHELL := bash
 
@@ -210,6 +211,19 @@ lint: interrogate yamllint actionlint ## Run Clippy and the Whitaker Dylint suit
 	RUSTDOCFLAGS="$(RUSTDOC_FLAGS)" $(CARGO) doc --no-deps
 	$(CARGO) clippy $(CLIPPY_FLAGS)
 	RUSTFLAGS="$(RUST_FLAGS)" $(WHITAKER) --all -- $(CARGO_FLAGS)
+
+# Main's compiler-cache writer runs this so that a pull request restores what
+# `lint`, the no-CLI check and `test` would otherwise compile cold. sccache keys
+# on the flags, so each line builds with the flags its gate uses. It only
+# compiles: no test runs.
+warm-cache: ## Compile the pull-request build profiles without running tests
+	RUSTDOCFLAGS="$(RUSTDOC_FLAGS)" $(CARGO) doc --no-deps
+	$(CARGO) clippy $(CLIPPY_FLAGS)
+	RUSTFLAGS="$(RUST_FLAGS)" $(WHITAKER) --all -- $(CARGO_FLAGS)
+	$(CARGO) check --no-default-features
+	RUSTFLAGS="$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(CARGO) test --no-run \
+		--no-default-features --test cli_feature_gating --test compile_contract
+	RUSTFLAGS="$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(CARGO) test --no-run --features internal
 
 typecheck: ## Type-check the workspace
 	RUSTFLAGS="$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(CARGO) check $(CARGO_FLAGS) $(BUILD_JOBS)
