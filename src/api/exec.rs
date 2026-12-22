@@ -38,7 +38,7 @@ impl From<ExecMode> for crate::engine::ExecMode {
 }
 
 /// Stable request type for executing a command in a running container.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "ExecRequestDef")]
 pub struct ExecRequest {
     /// Non-blank container identifier retained after request validation.
@@ -49,10 +49,37 @@ pub struct ExecRequest {
     mode: ExecMode,
     /// TTY preference normalized to false outside attached mode.
     tty: bool,
+    /// Optional environment entries in `KEY=value` form.
+    env: Option<Vec<String>>,
+}
+
+impl std::fmt::Debug for ExecRequest {
+    /// Render the request with environment values redacted.
+    ///
+    /// Environment entries can carry credentials such as API keys. A derived
+    /// representation would copy them into any debug log or formatted error.
+    /// Serialization is unchanged, so a request round-trips with its real
+    /// environment.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ExecRequest")
+            .field("container", &self.container)
+            .field("command", &self.command)
+            .field("mode", &self.mode)
+            .field("tty", &self.tty)
+            .field(
+                "env",
+                &self
+                    .env
+                    .as_ref()
+                    .map(|entries| format!("<{} entries redacted>", entries.len())),
+            )
+            .finish()
+    }
 }
 
 /// Deserialization input routed through the validated request constructor.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 struct ExecRequestDef {
     /// Unvalidated container identifier; blank values fail conversion.
     container: String,
@@ -64,6 +91,9 @@ struct ExecRequestDef {
     /// TTY preference, defaulting to false and normalized during conversion.
     #[serde(default)]
     tty: bool,
+    /// Optional environment entries in `KEY=value` form.
+    #[serde(default)]
+    env: Option<Vec<String>>,
 }
 
 impl ExecRequest {
@@ -97,6 +127,7 @@ impl ExecRequest {
             command,
             mode: ExecMode::Attached,
             tty: false,
+            env: None,
         };
         request.validate()?;
         Ok(request)
@@ -141,6 +172,19 @@ impl ExecRequest {
         self
     }
 
+    /// Return a copy of the request with container environment entries.
+    #[must_use]
+    pub fn with_env(mut self, env: Vec<String>) -> Self {
+        self.env = Some(env).filter(|entries| !entries.is_empty());
+        self
+    }
+
+    /// Return the configured environment entries.
+    #[must_use]
+    pub fn env(&self) -> Option<&[String]> {
+        self.env.as_deref()
+    }
+
     /// Reject missing execution inputs before engine calls; an empty argv fails.
     fn validate(&self) -> Result<(), PodbotError> {
         if self.container.trim().is_empty() {
@@ -172,7 +216,8 @@ impl TryFrom<ExecRequestDef> for ExecRequest {
     fn try_from(value: ExecRequestDef) -> Result<Self, Self::Error> {
         Ok(Self::new(value.container, value.command)?
             .with_mode(value.mode)
-            .with_tty(value.tty))
+            .with_tty(value.tty)
+            .with_env(value.env.unwrap_or_default()))
     }
 }
 
@@ -252,9 +297,13 @@ impl ExecContext {
 /// # Ok::<(), podbot::error::PodbotError>(())
 /// ```
 pub fn exec(config: &AppConfig, request: &ExecRequest) -> PodbotResult<CommandOutcome> {
-    let runtime = super::create_runtime()?;
-    let context = ExecContext::connect(config, runtime.handle())?;
-    context.exec(request)
+    // The runtime is created, used, and dropped on one thread so a Tokio
+    // caller does not panic when the runtime is destroyed.
+    super::run_blocking(|| {
+        let runtime = super::create_runtime()?;
+        let context = ExecContext::connect(config, runtime.handle())?;
+        context.exec(request)
+    })
 }
 
 /// Execute a command using a pre-connected engine client and runtime handle.
@@ -313,7 +362,10 @@ fn exec_with_runner(
         request.command().to_vec(),
         request.mode().into(),
     )?
-    .with_tty(request.tty());
+    .with_tty(request.tty())
+    // Environment entries are part of the request contract; dropping them
+    // would leave e.g. `GIT_ASKPASS` unset inside the exec session.
+    .with_env(request.env().map(<[String]>::to_vec));
     let exit_code = run(&engine_request)?;
 
     if exit_code == 0 {

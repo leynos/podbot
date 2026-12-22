@@ -72,3 +72,45 @@ fn create_container_request_from_app_config_trims_surrounding_whitespace() {
         .expect("request construction from config should succeed");
     assert_eq!(request.image(), "ghcr.io/example/sandbox:latest");
 }
+
+#[rstest]
+#[case::relative("workspace/project")]
+#[case::parent_relative("../workspace")]
+fn with_working_dir_rejects_relative_paths(#[case] path: &str) {
+    let request = CreateContainerRequest::new(
+        "ghcr.io/example/sandbox:latest",
+        ContainerSecurityOptions::default(),
+    )
+    .expect("request construction should succeed")
+    .with_working_dir(Some(String::from(path)));
+
+    assert!(
+        matches!(
+            request,
+            Err(PodbotError::Config(ConfigError::InvalidValue { ref field, .. }))
+                if field == "working_dir"
+        ),
+        "expected a working_dir validation error, got: {request:?}"
+    );
+}
+
+#[rstest]
+fn debug_output_redacts_environment_values() {
+    let request = CreateContainerRequest::new(
+        "ghcr.io/example/sandbox:latest",
+        ContainerSecurityOptions::default(),
+    )
+    .expect("request construction should succeed")
+    .with_env(Some(vec![String::from("OPENAI_API_KEY=secret-value")]));
+
+    let rendered = format!("{request:?}");
+
+    assert!(
+        !rendered.contains("secret-value"),
+        "debug output must not expose environment values: {rendered}"
+    );
+    assert!(
+        rendered.contains("redacted"),
+        "debug output should mark the env field as redacted: {rendered}"
+    );
+}

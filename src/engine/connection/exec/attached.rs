@@ -11,15 +11,31 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
+use super::attached_resize::{ResizeTarget, initialize_resize_handling_async};
+use super::cancel::CancelToken;
 use super::helpers::spawn_stdin_forwarding_task;
 use super::host_io::default_host_stdin;
-use super::terminal::{
-    TerminalSizeProvider, log_resize_skipped_without_tty, resize_exec_to_current_terminal_async,
-};
+use super::output_chunk::{ChunkWrite, HostStreams, write_exec_output_chunk};
 #[cfg(unix)]
-use super::terminal::{maybe_sigwinch_listener, wait_for_sigwinch};
+use super::terminal::wait_for_sigwinch;
+use super::terminal::{TerminalSizeProvider, resize_exec_to_current_terminal_async};
 use super::{ContainerExecClient, EXEC_INSPECT_POLL_INTERVAL_MS, ExecRequest, exec_failed};
 use crate::error::PodbotError;
+
+/// The identity and cancellation of one attached exec session.
+///
+/// Grouping the target request, the daemon exec id, and the optional
+/// cancellation token lets the session helpers pass them as one value, keeping
+/// their argument counts within the code-health threshold.
+#[derive(Clone)]
+struct Session<'a> {
+    /// The exec request whose container and tty policy drive the session.
+    request: &'a ExecRequest,
+    /// Daemon-assigned identifier of the running exec.
+    exec_id: &'a str,
+    /// Optional cancellation that stops the session when it fires.
+    cancel: Option<CancelToken>,
+}
 
 /// Run an attached exec session by wiring stdio and streaming daemon output.
 ///
@@ -46,6 +62,7 @@ pub(super) async fn run_attached_session_async<C: ContainerExecClient, P: Termin
     input: Pin<Box<dyn AsyncWrite + Send>>,
     size_provider: &P,
     host_stdin_disabled: bool,
+    cancel: Option<CancelToken>,
 ) -> Result<(), PodbotError> {
     let mut stdout = tokio::io::stdout();
     let mut stderr = tokio::io::stderr();
@@ -54,10 +71,14 @@ pub(super) async fn run_attached_session_async<C: ContainerExecClient, P: Termin
     } else {
         default_host_stdin()
     };
-    run_attached_session_with_io_async(
-        client,
+    let session = Session {
         request,
         exec_id,
+        cancel,
+    };
+    run_attached_session_with_io_async(
+        client,
+        session,
         &mut output,
         host_stdin,
         input,
@@ -78,8 +99,7 @@ pub(super) async fn run_attached_session_async<C: ContainerExecClient, P: Termin
 )]
 async fn run_attached_session_with_io_async<C, P, HostStdin>(
     client: &C,
-    request: &ExecRequest,
-    exec_id: &str,
+    session: Session<'_>,
     output: &mut Pin<Box<dyn Stream<Item = Result<LogOutput, BollardError>> + Send>>,
     host_stdin: HostStdin,
     input: Pin<Box<dyn AsyncWrite + Send>>,
@@ -96,8 +116,7 @@ where
         spawn_stdin_forwarding_task(host_stdin, input, forward_host_stdin_to_exec_async);
     let session_result = run_output_session_with_resize_init_async(
         client,
-        request,
-        exec_id,
+        session,
         output,
         size_provider,
         stdout,
@@ -164,21 +183,24 @@ async fn run_output_session_with_resize_init_async<
     P: TerminalSizeProvider,
 >(
     client: &C,
-    request: &ExecRequest,
-    exec_id: &str,
+    session: Session<'_>,
     output: &mut Pin<Box<dyn Stream<Item = Result<LogOutput, BollardError>> + Send>>,
     size_provider: &P,
     stdout: &mut tokio::io::Stdout,
     stderr: &mut tokio::io::Stderr,
 ) -> Result<(), PodbotError> {
+    let target = ResizeTarget {
+        request: session.request,
+        exec_id: session.exec_id,
+        cancel: session.cancel.as_ref(),
+    };
+
     #[cfg(unix)]
     {
-        let mut sigwinch =
-            initialize_resize_handling_async(client, request, exec_id, size_provider).await?;
+        let mut sigwinch = initialize_resize_handling_async(client, target, size_provider).await?;
         return run_output_loop_with_resize_async(
             client,
-            request,
-            exec_id,
+            session,
             size_provider,
             output,
             stdout,
@@ -190,8 +212,8 @@ async fn run_output_session_with_resize_init_async<
 
     #[cfg(not(unix))]
     {
-        initialize_resize_handling_async(client, request, exec_id, size_provider).await?;
-        run_output_loop_async(request, output, stdout, stderr).await
+        initialize_resize_handling_async(client, target, size_provider).await?;
+        run_output_loop_async(session, output, stdout, stderr).await
     }
 }
 
@@ -227,58 +249,6 @@ pub(super) async fn wait_for_exit_code_async<C: ContainerExecClient>(
     }
 }
 
-/// Write and flush one daemon chunk to its corresponding host stream.
-/// For example, EOF yields `Ok(false)` and stderr records stay on host stderr.
-async fn write_exec_output_chunk(
-    container_id: &str,
-    maybe_chunk: Option<Result<LogOutput, BollardError>>,
-    stdout: &mut tokio::io::Stdout,
-    stderr: &mut tokio::io::Stderr,
-) -> Result<bool, PodbotError> {
-    let Some(chunk_result) = maybe_chunk else {
-        return Ok(false);
-    };
-    let chunk = chunk_result
-        .map_err(|error| exec_failed(container_id, format!("exec stream failed: {error}")))?;
-
-    match chunk {
-        LogOutput::StdErr { message } => {
-            stderr.write_all(message.as_ref()).await.map_err(|error| {
-                exec_failed(
-                    container_id,
-                    format!("failed writing stderr output: {error}"),
-                )
-            })?;
-            stderr.flush().await.map_err(|error| {
-                exec_failed(
-                    container_id,
-                    format!("failed flushing stderr output: {error}"),
-                )
-            })?;
-        }
-        LogOutput::StdOut { message }
-        | LogOutput::Console { message }
-        | LogOutput::StdIn { message } => {
-            // Route StdIn records to stdout to preserve attached-session echo
-            // behaviour for interactive terminal use.
-            stdout.write_all(message.as_ref()).await.map_err(|error| {
-                exec_failed(
-                    container_id,
-                    format!("failed writing stdout output: {error}"),
-                )
-            })?;
-            stdout.flush().await.map_err(|error| {
-                exec_failed(
-                    container_id,
-                    format!("failed flushing stdout output: {error}"),
-                )
-            })?;
-        }
-    }
-
-    Ok(true)
-}
-
 /// Copy host input into exec stdin, then flush and shut down the input writer.
 /// For example, host EOF closes exec stdin after all copied bytes are flushed.
 async fn forward_host_stdin_to_exec_async<HostStdin>(
@@ -293,54 +263,6 @@ where
     input.shutdown().await
 }
 
-/// Prepare the resize signal listener before applying the initial terminal
-/// size.
-/// For example, a Unix TTY session returns its listener after initial resizing.
-#[cfg(unix)]
-async fn initialize_resize_handling_async<C: ContainerExecClient, P: TerminalSizeProvider>(
-    client: &C,
-    request: &ExecRequest,
-    exec_id: &str,
-    size_provider: &P,
-) -> Result<Option<tokio::signal::unix::Signal>, PodbotError> {
-    let sigwinch = maybe_sigwinch_listener(request)?;
-    maybe_resize_exec_async(client, request, exec_id, size_provider).await?;
-    Ok(sigwinch)
-}
-
-#[cfg(not(unix))]
-async fn initialize_resize_handling_async<C: ContainerExecClient, P: TerminalSizeProvider>(
-    client: &C,
-    request: &ExecRequest,
-    exec_id: &str,
-    size_provider: &P,
-) -> Result<(), PodbotError> {
-    maybe_resize_exec_async(client, request, exec_id, size_provider).await
-}
-
-/// Apply the current host size only when the request allocates a TTY.
-/// For example, a non-TTY request succeeds without calling the resize client.
-async fn maybe_resize_exec_async<C: ContainerExecClient, P: TerminalSizeProvider>(
-    client: &C,
-    request: &ExecRequest,
-    exec_id: &str,
-    size_provider: &P,
-) -> Result<(), PodbotError> {
-    if request.tty() {
-        resize_exec_to_current_terminal_async(
-            client,
-            request.container_id(),
-            exec_id,
-            size_provider,
-        )
-        .await?;
-    } else {
-        log_resize_skipped_without_tty(request);
-    }
-
-    Ok(())
-}
-
 /// Drain output while responding to terminal-resize notifications.
 /// For example, daemon EOF completes the loop even when a resize listener
 /// exists.
@@ -351,23 +273,68 @@ async fn maybe_resize_exec_async<C: ContainerExecClient, P: TerminalSizeProvider
 )]
 async fn run_output_loop_with_resize_async<C: ContainerExecClient, P: TerminalSizeProvider>(
     client: &C,
-    request: &ExecRequest,
-    exec_id: &str,
+    session: Session<'_>,
     size_provider: &P,
     output: &mut Pin<Box<dyn Stream<Item = Result<LogOutput, BollardError>> + Send>>,
     stdout: &mut tokio::io::Stdout,
     stderr: &mut tokio::io::Stderr,
     sigwinch: &mut Option<tokio::signal::unix::Signal>,
 ) -> Result<(), PodbotError> {
+    let cancel = session.cancel;
+    // A separate handle for the write race; the signal future takes ownership
+    // of the original.
+    let cancel_token = cancel.clone();
+    let request = session.request;
+    let exec_id = session.exec_id;
+    // Resolve to `Some` only when a token exists and fires, so the branch can
+    // stay disabled otherwise.
+    let cancel_signal = async move {
+        match cancel {
+            Some(token) => token.cancelled().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::pin!(cancel_signal);
+
     loop {
         tokio::select! {
             maybe_chunk = output.next() => {
-                if !write_exec_output_chunk(request.container_id(), maybe_chunk, stdout, stderr).await? {
-                    return Ok(());
+                // The write itself races cancellation, so a host stdout that
+                // stops draining cannot hold the session open after the caller
+                // has asked it to stop.
+                match write_exec_output_chunk(
+                    request.container_id(),
+                    maybe_chunk,
+                    HostStreams {
+                        stdout,
+                        stderr,
+                    },
+                    cancel_token.as_ref(),
+                )
+                .await?
+                {
+                    ChunkWrite::Written => {}
+                    ChunkWrite::EndOfStream | ChunkWrite::Cancelled => return Ok(()),
                 }
             }
             () = wait_for_sigwinch(sigwinch), if sigwinch.is_some() => {
-                resize_exec_to_current_terminal_async(client, request.container_id(), exec_id, size_provider).await?;
+                // A stalled resize must not hold the session after the caller
+                // cancels, so race it against the same token.
+                tokio::select! {
+                    biased;
+                    () = &mut cancel_signal => return Ok(()),
+                    result = resize_exec_to_current_terminal_async(
+                        client,
+                        request.container_id(),
+                        exec_id,
+                        size_provider,
+                    ) => result?,
+                }
+            }
+            () = &mut cancel_signal => {
+                // The caller asked the session to stop; return without waiting
+                // for the daemon stream, which may never close on its own.
+                return Ok(());
             }
         }
     }
@@ -375,15 +342,45 @@ async fn run_output_loop_with_resize_async<C: ContainerExecClient, P: TerminalSi
 
 #[cfg(not(unix))]
 async fn run_output_loop_async(
-    request: &ExecRequest,
+    session: Session<'_>,
     output: &mut Pin<Box<dyn Stream<Item = Result<LogOutput, BollardError>> + Send>>,
     stdout: &mut tokio::io::Stdout,
     stderr: &mut tokio::io::Stderr,
 ) -> Result<(), PodbotError> {
+    let request = session.request;
+    let cancel_token = session.cancel;
+    // Clone before the `move` block so `cancel_token` stays available for the
+    // chunk-write race; `async move` would otherwise take ownership of it.
+    let signal_token = cancel_token.clone();
+    let cancel_signal = async move {
+        match signal_token {
+            Some(token) => token.cancelled().await,
+            None => std::future::pending::<()>().await,
+        }
+    };
+    tokio::pin!(cancel_signal);
+
     loop {
-        let maybe_chunk = output.next().await;
-        if !write_exec_output_chunk(request.container_id(), maybe_chunk, stdout, stderr).await? {
-            return Ok(());
+        tokio::select! {
+            maybe_chunk = output.next() => {
+                // The write races cancellation here too, so a blocked host
+                // stream cannot outlive the caller's request to stop.
+                match write_exec_output_chunk(
+                    request.container_id(),
+                    maybe_chunk,
+                    HostStreams {
+                        stdout,
+                        stderr,
+                    },
+                    cancel_token.as_ref(),
+                )
+                .await?
+                {
+                    ChunkWrite::Written => {}
+                    ChunkWrite::EndOfStream | ChunkWrite::Cancelled => return Ok(()),
+                }
+            }
+            () = &mut cancel_signal => return Ok(()),
         }
     }
 }

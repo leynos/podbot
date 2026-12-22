@@ -150,6 +150,52 @@ fn exec_with_client_maps_exit_code_to_outcome(
     assert_eq!(outcome, expected);
 }
 
+/// The public exec path must carry `ExecRequest::env` into the engine
+/// request; dropping it would leave `GIT_ASKPASS` unset inside the sandbox.
+#[rstest]
+fn exec_forwards_environment_entries_to_the_engine() {
+    let expected_environment = vec![String::from("GIT_ASKPASS=/usr/local/bin/git-askpass")];
+    let request = ExecRequest::new("sandbox", vec![String::from("git"), String::from("fetch")])
+        .expect("request should be valid")
+        .with_mode(ExecMode::Detached)
+        .with_env(expected_environment.clone());
+    let runtime = tokio::runtime::Runtime::new().expect("runtime should be created");
+    let mut client = MockApiExecClient::new();
+    let matched_environment = expected_environment.clone();
+    client
+        .expect_create_exec()
+        .times(1)
+        .withf(move |container_id, options| {
+            container_id == "sandbox"
+                && options.env.as_deref() == Some(matched_environment.as_slice())
+        })
+        .returning(|_, _| {
+            Box::pin(async {
+                Ok(bollard::exec::CreateExecResults {
+                    id: String::from("api-exec-id"),
+                })
+            })
+        });
+    client
+        .expect_start_exec()
+        .times(1)
+        .returning(|_, _| Box::pin(async { Ok(bollard::exec::StartExecResults::Detached) }));
+    client.expect_inspect_exec().times(1).returning(|_| {
+        Box::pin(async {
+            Ok(bollard::models::ExecInspectResponse {
+                running: Some(false),
+                exit_code: Some(0),
+                ..bollard::models::ExecInspectResponse::default()
+            })
+        })
+    });
+
+    let outcome =
+        exec_with_client(&client, runtime.handle(), &request).expect("the exec should complete");
+
+    assert_eq!(outcome, CommandOutcome::Success);
+}
+
 #[rstest]
 #[case(r#"{"container":"   ","command":["echo"]}"#, "container")]
 #[case(r#"{"container":"sandbox","command":[]}"#, "command")]
