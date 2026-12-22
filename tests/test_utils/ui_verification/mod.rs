@@ -23,7 +23,7 @@ mod resolution_checks;
 #[cfg(test)]
 use resolution_checks::resolved_path;
 use resolution_checks::{validate_executable_path, validate_version};
-use scratch::ScratchDirectory;
+pub(super) use scratch::ScratchDirectory;
 
 /// Per-test trybuild scratch directories and their cross-process lock.
 mod scratch;
@@ -47,15 +47,8 @@ mod scratch_tests;
 
 /// Resolve an installed compatibility Cargo and run complete fixture registration.
 ///
-/// `trybuild` spawns Cargo with the environment it inherits and has no
-/// injection point, and a test must not change its own process environment. The
-/// parent therefore re-executes the calling test alone in a child copy of the
-/// test binary, started with `Command::env` carrying the compatibility route;
-/// the child constructs `TestCases`, registers the fixtures and drops the cases,
-/// whose destructor launches the actual Cargo work. Only the two UI suite
-/// consumers should call this boundary; registration must stay synchronous.
-///
-/// `qualified_test` is the calling test's `concat!(module_path!(), "::", name)`.
+/// Re-execute `qualified_test` in a child with the compatibility environment.
+/// Only the two UI suites use this boundary. Registration must be synchronous.
 ///
 /// # Errors
 ///
@@ -64,10 +57,7 @@ mod scratch_tests;
 ///
 /// # Panics
 ///
-/// In the parent, panics with the child's output when the child fails; in the
-/// child, a registration or trybuild failure ends the process with a failing
-/// status after the panic message, so the failure reaches the parent even when
-/// the calling test catches the unwind.
+/// Child registration and destructor failures propagate to the parent as panics.
 ///
 /// # Examples
 ///
@@ -85,19 +75,30 @@ pub fn run_cases(
         run_registration_in_child(trybuild::TestCases::new, register);
         return Ok(());
     }
-    run_parent(qualified_test, |_| {})
+    let root = scratch::base_target_directory(provisioned_executables()?)?;
+    run_parent(
+        qualified_test,
+        ScratchDirectory::acquire(root, qualified_test)?,
+        |_| {},
+    )
 }
 
-/// Run one real UI child, allowing the overlap regression to attach its signals.
+/// Reserve both trees before starting either regression child.
+pub(super) fn reserve_pair(names: [&str; 2]) -> Result<[ScratchDirectory; 2], VerificationError> {
+    scratch::acquire_pair(
+        scratch::base_target_directory(provisioned_executables()?)?,
+        names,
+    )
+}
+
+/// Run a real UI child with its reserved tree and optional regression signals.
 pub(super) fn run_parent(
     qualified_test: &str,
+    scratch: ScratchDirectory,
     configure: impl FnOnce(&mut Command),
 ) -> Result<(), VerificationError> {
-    let environment = DefaultEnv;
-    let route = VerificationRoute::from_environment(&environment, ambient_environment())?;
+    let route = VerificationRoute::from_environment(&DefaultEnv, ambient_environment())?;
     let executables = provisioned_executables()?;
-    let scratch =
-        ScratchDirectory::acquire(scratch::base_target_directory(executables)?, qualified_test)?;
     let mut child = route.child_command(
         executables,
         qualified_test,

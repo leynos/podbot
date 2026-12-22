@@ -7,11 +7,7 @@
 //! excluded from `no_std_fs_operations` in `dylint.toml` for both UI-suite
 //! crates and must not gain any other filesystem operation.
 
-use std::{
-    fs::TryLockError,
-    io, thread,
-    time::{Duration, Instant},
-};
+use std::{fs::TryLockError, io};
 
 use cap_std::fs_utf8::{Dir, OpenOptions};
 
@@ -35,43 +31,10 @@ impl ExclusiveLock {
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(true).truncate(false);
         let file = dir.open_with(name, &options)?.into_std();
-        Self::wait_for_lock(&file, Duration::from_secs(1200))?;
-        Ok(Self { _file: file })
-    }
-
-    /// Bound contention separately from the outer runner's whole-suite deadline.
-    fn wait_for_lock(file: &std::fs::File, timeout: Duration) -> io::Result<()> {
-        let start = Instant::now();
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(()),
-                Err(TryLockError::Error(error)) => return Err(error),
-                Err(TryLockError::WouldBlock) if start.elapsed() >= timeout => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "UI scratch lock is busy",
-                    ));
-                }
-                Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(50)),
-            }
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(TryLockError::Error(error)) => Err(error),
+            Err(TryLockError::WouldBlock) => Err(io::ErrorKind::WouldBlock.into()),
         }
     }
-}
-
-#[test]
-fn collision_times_out_and_release_allows_reuse() -> io::Result<()> {
-    let workspace = tempfile::tempdir()?;
-    let dir = cap_std::fs::Dir::open_ambient_dir(workspace.path(), cap_std::ambient_authority())?;
-    let first = dir.create("lock")?.into_std();
-    let second = dir
-        .open_with("lock", cap_std::fs::OpenOptions::new().write(true))?
-        .into_std();
-    ExclusiveLock::wait_for_lock(&first, Duration::ZERO)?;
-    let error = ExclusiveLock::wait_for_lock(&second, Duration::ZERO)
-        .expect_err("a second open must report contention");
-    if error.kind() != io::ErrorKind::TimedOut {
-        return Err(error);
-    }
-    drop(first);
-    ExclusiveLock::wait_for_lock(&second, Duration::ZERO)
 }

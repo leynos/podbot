@@ -146,3 +146,63 @@ fn distinct_tests_do_not_wait_for_another_tests_lock() {
     );
     second.join().expect("the second thread should finish");
 }
+
+#[test]
+fn overlapping_names_fail_before_locking() {
+    assert!(matches!(
+        super::reserve_pair(["compile_contract::same"; 2]),
+        Err(VerificationError::InvalidTestName(_))
+    ));
+}
+
+#[test]
+fn busy_second_tree_releases_the_first_before_retry() {
+    use super::scratch::{try_pair, wait_for_scratch};
+
+    let workspace = tempfile::tempdir().expect("create isolated target");
+    let root = utf8_workspace(workspace.path()).expect("UTF-8 target");
+    let names = ["compile_contract::first", "compile_contract::second"];
+    let [first, second] = names;
+    let held = ScratchDirectory::acquire(&root, second).expect("reserve second tree");
+    let blocked = wait_for_scratch(|| try_pair(&root, names), Duration::ZERO);
+    assert!(matches!(
+        blocked,
+        Err(VerificationError::ScratchDirectory { source, .. })
+            if source.kind() == std::io::ErrorKind::TimedOut
+    ));
+    // Concurrent forks can retain duplicate descriptors until exec.
+    let release_budget = Duration::from_secs(5);
+    let free = wait_for_scratch(
+        || ScratchDirectory::try_acquire(&root, first),
+        release_budget,
+    )
+    .expect("first tree must remain available");
+    drop((free, held));
+    let _both = wait_for_scratch(|| try_pair(&root, names), release_budget)
+        .expect("both trees should now be available");
+}
+
+#[test]
+fn expired_budget_prevents_a_late_successful_retry() {
+    let mut attempts = 0;
+    let result = super::scratch::wait_for_scratch(
+        || {
+            attempts += 1;
+            if attempts == 1 {
+                Err(VerificationError::ScratchDirectory {
+                    path: Utf8PathBuf::from("busy.lock"),
+                    source: std::io::ErrorKind::WouldBlock.into(),
+                })
+            } else {
+                Ok(())
+            }
+        },
+        Duration::from_millis(1),
+    );
+    assert!(matches!(
+        result,
+        Err(VerificationError::ScratchDirectory { source, .. })
+            if source.kind() == std::io::ErrorKind::TimedOut
+    ));
+    assert_eq!(attempts, 1);
+}

@@ -9,7 +9,13 @@
 
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::{ambient_authority, fs_utf8::Dir};
-use std::{process::Command, sync::OnceLock};
+use std::{
+    io,
+    process::Command,
+    sync::OnceLock,
+    thread,
+    time::{Duration, Instant},
+};
 
 use super::{CompatibilityExecutables, VerificationError};
 
@@ -71,7 +77,7 @@ pub(super) fn parse_target_directory(bytes: &[u8]) -> Result<Utf8PathBuf, String
 /// test share its build tree. The lock is held until the guard is dropped and
 /// is released by the operating system if the holder exits unexpectedly.
 #[must_use = "the scratch directory stays locked until the guard is dropped"]
-pub(super) struct ScratchDirectory {
+pub(crate) struct ScratchDirectory {
     target_dir: Utf8PathBuf,
     _lock: lock_file::ExclusiveLock,
 }
@@ -86,6 +92,17 @@ impl ScratchDirectory {
     /// [`VerificationError::ScratchDirectory`] when the directory, lock file or
     /// lock cannot be prepared.
     pub(super) fn acquire(
+        base_target_dir: &Utf8Path,
+        qualified_test: &str,
+    ) -> Result<Self, VerificationError> {
+        wait_for_scratch(
+            || Self::try_acquire(base_target_dir, qualified_test),
+            LOCK_BUDGET,
+        )
+    }
+
+    /// Take one lock without sleeping while another guard may be held.
+    pub(super) fn try_acquire(
         base_target_dir: &Utf8Path,
         qualified_test: &str,
     ) -> Result<Self, VerificationError> {
@@ -149,4 +166,53 @@ fn is_portable_component(segment: &str) -> bool {
         && segment
             .chars()
             .all(|character| character.is_alphanumeric() || matches!(character, '_' | '-' | '#'))
+}
+
+/// Match the standard runner budget. The runner still owns its earlier deadline.
+const LOCK_BUDGET: Duration = Duration::from_secs(1800);
+
+/// Acquire both or neither so an ordinary build can always make progress.
+pub(super) fn acquire_pair(
+    root: &Utf8Path,
+    names: [&str; 2],
+) -> Result<[ScratchDirectory; 2], VerificationError> {
+    let [first, second] = names;
+    if scratch_target_dir(root, first)? == scratch_target_dir(root, second)? {
+        return Err(VerificationError::InvalidTestName(second.to_owned()));
+    }
+    wait_for_scratch(|| try_pair(root, names), LOCK_BUDGET)
+}
+
+/// A busy second file drops the first guard before the next attempt.
+pub(super) fn try_pair(
+    root: &Utf8Path,
+    [first, second]: [&str; 2],
+) -> Result<[ScratchDirectory; 2], VerificationError> {
+    Ok([
+        ScratchDirectory::try_acquire(root, first)?,
+        ScratchDirectory::try_acquire(root, second)?,
+    ])
+}
+
+/// Retry only advisory lock contention and preserve the failing file path.
+pub(super) fn wait_for_scratch<T>(
+    mut attempt: impl FnMut() -> Result<T, VerificationError>,
+    budget: Duration,
+) -> Result<T, VerificationError> {
+    let start = Instant::now();
+    loop {
+        let path = match attempt() {
+            Err(VerificationError::ScratchDirectory { path, source })
+                if source.kind() == io::ErrorKind::WouldBlock =>
+            {
+                path
+            }
+            result => return result,
+        };
+        let remaining = budget.saturating_sub(start.elapsed());
+        thread::sleep(remaining.min(Duration::from_millis(100)));
+        if start.elapsed() >= budget {
+            return Err(scratch_error(&path, io::ErrorKind::TimedOut.into()));
+        }
+    }
 }

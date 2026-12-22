@@ -1,9 +1,7 @@
 //! Bounded two-child rendezvous for the compile-contract concurrency regression.
 
 use std::{
-    io,
-    sync::mpsc,
-    thread,
+    io, thread,
     time::{Duration, Instant},
 };
 
@@ -22,26 +20,19 @@ const TESTS: [&str; 2] = [
 pub(super) fn verify(module: &str) -> io::Result<()> {
     let signals = tempfile::tempdir()?;
     let [first_name, second_name] = TESTS.map(|test| format!("{module}::{test}"));
-    let (first_tx, first_rx) = mpsc::channel();
-    let (second_tx, second_rx) = mpsc::channel();
+    let guards =
+        ui_verification::reserve_pair([&first_name, &second_name]).map_err(io::Error::other)?;
     let path = signals.path();
-    thread::scope(move |scope| {
-        // Every harness acquires the locks in TESTS order, including when
-        // another copy of this regression shares the same target directory.
-        scope.spawn(move || {
-            ui_verification::run_parent(&first_name, |child| {
-                child.env(SIGNAL_DIR, path);
-                first_tx.send(()).expect("second launcher must be waiting");
-                second_rx.recv().expect("second lock must be held");
-            })
-            .expect("first UI child must run");
-        });
-        first_rx.recv().expect("first lock must be held");
-        ui_verification::run_parent(&second_name, move |child| {
+    let launch = |name: &str, guard| {
+        ui_verification::run_parent(name, guard, |child| {
             child.env(SIGNAL_DIR, path);
-            second_tx.send(()).expect("first launcher must be waiting");
         })
-        .expect("second UI child must run");
+        .expect("reserved UI child must run");
+    };
+    thread::scope(|scope| {
+        let [first_guard, second_guard] = guards;
+        scope.spawn(move || launch(&first_name, first_guard));
+        scope.spawn(move || launch(&second_name, second_guard));
     });
     let dir = Dir::open_ambient_dir(signals.path(), ambient_authority())?;
     let [first, second] = TESTS;
