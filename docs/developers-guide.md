@@ -155,23 +155,29 @@ skipped.
 The first call (`WARM_FLAGS` in the Makefile) selects only the registered
 trybuild targets the full pass reaches, with the pass's own build flags
 (`RUST_FLAGS`, `BUILD_JOBS` and the features and other options of `TEST_FLAGS`,
-without its target selectors), so each test's trybuild scratch tree under
-`target/ui-verification` is filled before the full run. Selectors combine as
-the runner combines them: a broad selector (`--all-targets`, `--tests`) reaches
-both harnesses whatever sits beside it; otherwise a named `--test NAME` or
-`--test=NAME` reaches what it names (a name with a glob character, `*`, `?` or
-`[`, may match either harness, so both are warmed; a name that matches neither
-has no warm-up); otherwise a narrow selector (`--doc`, `--lib`, `--bin(s)`,
-`--example(s)`, `--bench(es)`) reaches neither, so the run is once, as asked,
-with no warm-up; a feature-only selection such as `--features internal` reaches
-both. Arguments after a `--` are for the test binary and are never read as
-selectors or forwarded to the warm-up. Each runner call has its own
-`--timeout`, so the cold build of those trees is not charged to the full run's
-deadline. The warm-up is preparation only: if it fails, the full run still
-follows and reports the failure itself, so `--no-fail-fast` keeps its meaning.
-Keep the two calls' flags in step. The UI tests need the provisioned exact MSRV
-toolchain and refuse a workspace rustc wrapper, so unset
+without its target selectors), so each test's trybuild scratch tree is warmed
+before the full run. The default location is `target/ui-verification`.
+Selectors combine as the runner combines them: a broad selector
+(`--all-targets`, `--tests`) reaches both harnesses whatever sits beside it;
+otherwise a named `--test NAME` or `--test=NAME` reaches what it names (a name
+with a glob character, `*`, `?` or `[`, may match either harness, so both are
+warmed; a name that matches neither has no warm-up); otherwise a narrow selector
+(`--doc`, `--lib`, `--bin(s)`, `--example(s)`, `--bench(es)`) reaches neither,
+so the run is once, as asked, with no warm-up; a feature-only selection such as
+`--features internal` reaches both. Arguments after a `--` are for the test
+binary and are never read as selectors or forwarded to the warm-up. Each runner
+call has its own `--timeout`, so the cold build of those trees is not charged
+to the full run's deadline. The warm-up is preparation only: if it fails, the
+full run still follows and reports the failure itself, so `--no-fail-fast`
+keeps its meaning. Keep the two calls' flags in step. The UI tests need the
+provisioned exact MSRV toolchain and refuse a workspace rustc wrapper, so unset
 `RUSTC_WORKSPACE_WRAPPER` when running them locally.
+
+Keep the scratch trees between runs to reuse compiled dependencies. Each
+fixture suite has its own build output, so a cold run can use substantially
+more disk space and compiler time. Once all harnesses sharing the build
+directory have exited, remove its `ui-verification` subtree to reclaim space.
+Never unlink a live lock file. A replacement could admit a second writer.
 
 The two UI verification consumers, `compile_contract` and `cli_feature_gating`,
 share only the synchronous boundary in
@@ -192,11 +198,14 @@ fixtures inside its closure and pass their own
 a child copy of the test binary, started with `Command::env`, and the child
 constructs and drops `trybuild::TestCases`. The parent's environment is never
 changed. Each child also receives a `CARGO_TARGET_DIR` keyed by the qualified
-test name under `ui-verification` in the Cargo-selected target directory.
-`scratch/mod.rs` queries the selected compatibility Cargo once per harness with
-`metadata --no-deps --format-version=1` before applying any child override. It
-caches the absolute target directory, including Cargo configuration, and
-rejects missing or relative paths. Its private component encoder escapes
+test name under `ui-verification` in Cargo's build directory. `scratch/mod.rs`
+uses the parent of the absolute `CARGO_TARGET_TMPDIR` that Cargo supplies when
+compiling integration tests. By default the build directory follows the target
+directory, preserving relative paths resolved from the invoking directory and
+overrides such as `--target-dir`. A separate `build.build-dir` moves the
+scratch trees with the build directory. An explicit `--target` adds the target
+triple before `ui-verification`. A fresh metadata query from the package root
+loses invocation-specific options. Its private component encoder escapes
 uppercase and non-ASCII bytes with lowercase hexadecimal digits so filesystem
 case folding and Unicode normalization cannot alias distinct test names. Long
 encodings use 200-byte chunks with a leading plus on each non-final chunk to

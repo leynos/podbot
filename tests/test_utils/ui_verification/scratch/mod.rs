@@ -10,14 +10,11 @@
 use camino::{Utf8Path, Utf8PathBuf};
 use cap_std::{ambient_authority, fs_utf8::Dir};
 use std::{
-    io,
-    process::Command,
-    sync::OnceLock,
-    thread,
+    io, thread,
     time::{Duration, Instant},
 };
 
-use super::{CompatibilityExecutables, VerificationError};
+use super::VerificationError;
 
 /// Exclusive advisory locking over a capability-opened lock file.
 mod lock_file;
@@ -28,47 +25,17 @@ const SCRATCH_ROOT: &str = "ui-verification";
 /// Lock file kept beside each test's trybuild project directory.
 const LOCK_FILE: &str = "ui-verification.lock";
 
-/// Cache Cargo's absolute target root before overriding it for any UI child.
-pub(super) fn base_target_directory(
-    tools: &CompatibilityExecutables,
-) -> Result<&'static Utf8Path, VerificationError> {
-    static ROOT: OnceLock<Result<Utf8PathBuf, String>> = OnceLock::new();
-    ROOT.get_or_init(|| metadata_root(tools))
-        .as_deref()
-        .map_err(|detail| VerificationError::TargetMetadata(detail.clone()))
+/// Use the outer Cargo invocation's choice even when it started outside the
+/// package or supplied a command-line override invisible to a metadata query.
+pub(super) fn base_target_directory() -> Result<&'static Utf8Path, VerificationError> {
+    target_from_tmp(Utf8Path::new(env!("CARGO_TARGET_TMPDIR")))
 }
 
-/// Ask the selected Cargo to apply its own configuration and environment precedence.
-fn metadata_root(tools: &CompatibilityExecutables) -> Result<Utf8PathBuf, String> {
-    let output = Command::new(tools.cargo.as_str())
-        .args(["metadata", "--no-deps", "--format-version=1"])
-        .env("RUSTC", tools.rustc.as_str())
-        .env("RUSTUP_TOOLCHAIN", &tools.toolchain)
-        .output()
-        .map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(format!(
-            "{}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    parse_target_directory(&output.stdout)
-}
-
-/// Reject malformed metadata instead of silently using a shared fallback tree.
-pub(super) fn parse_target_directory(bytes: &[u8]) -> Result<Utf8PathBuf, String> {
-    #[derive(serde::Deserialize)]
-    struct Metadata {
-        target_directory: String,
-    }
-    let metadata: Metadata = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    let root = Utf8PathBuf::from(metadata.target_directory);
-    if root.is_absolute() {
-        Ok(root)
-    } else {
-        Err(format!("expected absolute target directory, got {root:?}"))
-    }
+/// Cargo supplies the absolute build-specific `tmp` path to integration tests.
+pub(super) fn target_from_tmp(tmp: &Utf8Path) -> Result<&Utf8Path, VerificationError> {
+    tmp.parent()
+        .filter(|root| root.is_absolute() && tmp.file_name() == Some("tmp"))
+        .ok_or_else(|| VerificationError::InvalidCargoTemp(tmp.to_owned()))
 }
 
 /// Exclusive use of one test's reusable trybuild scratch directory.

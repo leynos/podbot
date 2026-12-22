@@ -111,7 +111,8 @@ child's status and output, so the failure still propagates. The parent's
 environment is never changed, so nothing needs restoring.
 
 Each test's `CARGO_TARGET_DIR` is a deterministic path under `ui-verification`
-in the Cargo-selected target directory, keyed by the qualified test name. The
+beside Cargo’s integration-test temporary directory, keyed by the qualified
+test name. This follows the build directory and any explicit target triple. The
 parent creates the directory, takes an exclusive file lock and holds it until
 the child exits. Trybuild derives its generated package directory and nested
 Cargo target directory from Cargo metadata, so different tests compile in
@@ -127,7 +128,7 @@ registration. Non-LLVM profile backend overrides and unqualified workspace
 wrappers are rejected rather than silently bypassed. The coverage wrapper, its
 private context, compiler-admission wrapper and profiling path remain intact;
 the child's target context is redirected only to the per-test scratch
-subdirectory of the Cargo-selected target directory. The
+subdirectory under the parent of `CARGO_TARGET_TMPDIR`. The
 [developer's guide](developers-guide.md) records the supported option forms and
 provisioning commands.
 

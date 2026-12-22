@@ -75,7 +75,7 @@ pub fn run_cases(
         run_registration_in_child(trybuild::TestCases::new, register);
         return Ok(());
     }
-    let root = scratch::base_target_directory(provisioned_executables()?)?;
+    let root = scratch::base_target_directory()?;
     run_parent(
         qualified_test,
         ScratchDirectory::acquire(root, qualified_test)?,
@@ -85,10 +85,7 @@ pub fn run_cases(
 
 /// Reserve both trees before starting either regression child.
 pub(super) fn reserve_pair(names: [&str; 2]) -> Result<[ScratchDirectory; 2], VerificationError> {
-    scratch::acquire_pair(
-        scratch::base_target_directory(provisioned_executables()?)?,
-        names,
-    )
+    scratch::acquire_pair(scratch::base_target_directory()?, names)
 }
 
 /// Run a real UI child with its reserved tree and optional regression signals.

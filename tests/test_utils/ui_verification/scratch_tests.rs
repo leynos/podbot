@@ -7,7 +7,7 @@ use rstest::rstest;
 
 use super::{
     VerificationError,
-    scratch::{ScratchDirectory, parse_target_directory, scratch_target_dir},
+    scratch::{ScratchDirectory, scratch_target_dir, target_from_tmp},
 };
 
 /// Convert a temporary workspace path into the UTF-8 path used by the scratch API.
@@ -15,22 +15,22 @@ fn utf8_workspace(path: &std::path::Path) -> Result<Utf8PathBuf, std::path::Path
     Utf8PathBuf::from_path_buf(path.to_path_buf())
 }
 
-#[test]
-fn cargo_metadata_selects_the_absolute_scratch_root() {
-    let root = Utf8Path::new(env!("CARGO_MANIFEST_DIR")).join("custom target");
-    let metadata = serde_json::json!({"target_directory": root.as_str()});
-    assert_eq!(
-        parse_target_directory(metadata.to_string().as_bytes()),
-        Ok(root)
-    );
+#[rstest]
+#[case::relative_environment("tests/target")]
+#[case::command_line("tests/../alternate")]
+#[case::spaces("custom target")]
+fn outer_cargo_selection_survives_the_package_working_directory(#[case] selection: &str) {
+    let root = Utf8Path::new(env!("CARGO_MANIFEST_DIR")).join(selection);
+    let tmp = root.join("tmp");
+    assert_eq!(target_from_tmp(&tmp).expect("Cargo-selected target"), root);
 }
 
 #[rstest]
-#[case::invalid("not json")]
-#[case::missing("{}")]
-#[case::relative(r#"{"target_directory":"relative"}"#)]
-fn invalid_metadata_never_falls_back_to_shared_output(#[case] metadata: &str) {
-    assert!(parse_target_directory(metadata.as_bytes()).is_err());
+#[case::missing("")]
+#[case::relative("target/tmp")]
+#[case::unexpected("/target/other")]
+fn invalid_cargo_temp_never_falls_back_to_shared_output(#[case] tmp: &str) {
+    assert!(target_from_tmp(Utf8Path::new(tmp)).is_err());
 }
 
 #[test]

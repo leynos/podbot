@@ -12,8 +12,8 @@ pub enum VerificationError {
     #[error("UI verification requires a Unicode {0} value")]
     NonUnicode(&'static str),
     /// Cargo could not identify an absolute scratch root.
-    #[error("UI scratch target resolution via cargo metadata failed: {0}")]
-    TargetMetadata(String),
+    #[error("invalid integration-test CARGO_TARGET_TMPDIR for UI scratch: {0}")]
+    InvalidCargoTemp(Utf8PathBuf),
     /// A qualified test name cannot name a portable scratch directory.
     #[error("UI verification test name {0:?} cannot name a scratch directory")]
     InvalidTestName(String),
