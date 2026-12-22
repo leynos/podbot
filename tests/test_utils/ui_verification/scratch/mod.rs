@@ -121,7 +121,7 @@ impl ScratchDirectory {
 
     /// The `CARGO_TARGET_DIR` value that isolates this test's trybuild tree.
     #[must_use]
-    pub(super) fn target_dir(&self) -> &Utf8Path {
+    pub(crate) fn target_dir(&self) -> &Utf8Path {
         &self.target_dir
     }
 }
@@ -136,36 +136,52 @@ fn scratch_error(path: &Utf8Path, source: std::io::Error) -> VerificationError {
 
 /// Derive a deterministic scratch directory from the qualified test name.
 ///
-/// Rust module paths are already a hierarchy whose segments are portable path
-/// components, so each segment becomes one directory level. Callers only pass
-/// `concat!(module_path!(), "::", name)`, and validation keeps an unexpected
-/// value from escaping the scratch root.
+/// Keep the module hierarchy while escaping case and Unicode differences
+/// that a filesystem could otherwise fold into a single directory.
 pub(super) fn scratch_target_dir(
     base_target_dir: &Utf8Path,
     qualified_test: &str,
 ) -> Result<Utf8PathBuf, VerificationError> {
     let mut path = base_target_dir.join(SCRATCH_ROOT);
     for segment in qualified_test.split("::") {
-        if !is_portable_component(segment) {
-            return Err(VerificationError::InvalidTestName(
-                qualified_test.to_owned(),
-            ));
-        }
-        path.push(segment);
+        let component = portable_component(segment)
+            .ok_or_else(|| VerificationError::InvalidTestName(qualified_test.to_owned()))?;
+        append_component(&mut path, &component);
     }
     Ok(path)
 }
 
-/// Whether `segment` is safe to join as a single directory level everywhere.
-///
-/// Accepts ordinary Rust identifier characters plus raw-identifier `#` and
-/// hyphens, and rejects empty segments, dot components, separators, drive
-/// punctuation and control characters.
-fn is_portable_component(segment: &str) -> bool {
-    !segment.is_empty()
-        && segment
-            .chars()
-            .all(|character| character.is_alphanumeric() || matches!(character, '_' | '-' | '#'))
+/// Split long ASCII encodings below the filesystem component limit.
+/// A plus marks continuation and never appears in an encoded identifier,
+/// so a single long name cannot alias a sequence of nested modules.
+fn append_component(path: &mut Utf8PathBuf, mut encoded: &str) {
+    const CHUNK: usize = 200;
+    while encoded.len() > CHUNK {
+        let (prefix, rest) = encoded.split_at(CHUNK);
+        path.push(format!("+{prefix}"));
+        encoded = rest;
+    }
+    path.push(encoded);
+}
+
+/// Keep lowercase ASCII identifiers readable and encode all other accepted
+/// bytes as a tilde and two lowercase hexadecimal digits. A literal tilde
+/// cannot occur in an identifier, so no escape can alias a plain name.
+fn portable_component(segment: &str) -> Option<String> {
+    use std::fmt::Write as _;
+
+    if segment.is_empty() || segment.chars().any(char::is_control) {
+        return None;
+    }
+    let mut component = String::new();
+    for byte in segment.bytes() {
+        match byte {
+            b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' => component.push(char::from(byte)),
+            b'A'..=b'Z' | b'#' | 128..=255 => write!(component, "~{byte:02x}").ok()?,
+            _ => return None,
+        }
+    }
+    Some(component)
 }
 
 /// Match the standard runner budget. The runner still owns its earlier deadline.

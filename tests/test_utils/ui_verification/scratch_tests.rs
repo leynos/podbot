@@ -206,3 +206,30 @@ fn expired_budget_prevents_a_late_successful_retry() {
     ));
     assert_eq!(attempts, 1);
 }
+
+#[rstest]
+#[case::case_fold("alpha", "Alpha")]
+#[case::combining_mark("x", "x\u{301}")]
+#[case::normalization("é", "e\u{301}")]
+fn filesystem_folding_keeps_test_names_distinct(#[case] left: &str, #[case] right: &str) {
+    let path = |name| {
+        scratch_target_dir(Utf8Path::new("/target"), name)
+            .expect("valid identifier")
+            .into_string()
+    };
+    let (first, second) = (path(left), path(right));
+    assert!(first.is_ascii() && second.is_ascii());
+    assert!(!first.eq_ignore_ascii_case(&second));
+}
+
+#[test]
+fn long_encoded_identifiers_preserve_their_distinct_suffixes() {
+    let workspace = tempfile::tempdir().expect("create isolated target");
+    let root = utf8_workspace(workspace.path()).expect("UTF-8 target");
+    let common = "東京".repeat(15);
+    let first = format!("compile_contract::{common}a");
+    let second = format!("compile_contract::{common}b");
+    let [left, right] = super::scratch::try_pair(&root, [&first, &second])
+        .expect("long encoded identifiers must fit and acquire separate locks");
+    assert_ne!(left.target_dir(), right.target_dir());
+}

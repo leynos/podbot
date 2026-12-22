@@ -18,10 +18,12 @@ const TESTS: [&str; 2] = [
 
 /// Start the real fixture tests and verify both callbacks reported distinct trees.
 pub(super) fn verify(module: &str) -> io::Result<()> {
-    let signals = tempfile::tempdir()?;
     let [first_name, second_name] = TESTS.map(|test| format!("{module}::{test}"));
     let guards =
         ui_verification::reserve_pair([&first_name, &second_name]).map_err(io::Error::other)?;
+    // The verified Cargo root is UTF-8 even when the system TMPDIR is not.
+    let [first_guard, second_guard] = guards;
+    let signals = tempfile::tempdir_in(first_guard.target_dir())?;
     let path = signals.path();
     let launch = |name: &str, guard| {
         ui_verification::run_parent(name, guard, |child| {
@@ -30,7 +32,6 @@ pub(super) fn verify(module: &str) -> io::Result<()> {
         .expect("reserved UI child must run");
     };
     thread::scope(|scope| {
-        let [first_guard, second_guard] = guards;
         scope.spawn(move || launch(&first_name, first_guard));
         scope.spawn(move || launch(&second_name, second_guard));
     });
