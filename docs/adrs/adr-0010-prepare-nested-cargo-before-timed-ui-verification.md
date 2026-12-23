@@ -113,7 +113,7 @@ coverage and direct CI entry points prepare before timing starts; repeat runs
 reuse valid trees and invalidate changed inputs.
 
 Non-goals: changing production code, stored snapshots, trybuild fixtures or
-expected diagnostics; replacing Cargo's cache or mutation it; changing the
+expected diagnostics; replacing Cargo's cache or mutating it; changing the
 shared coverage action; keeping an independent copy of manifest state in the
 repository; removing `ui-verification` automatically while a build may still
 use it.

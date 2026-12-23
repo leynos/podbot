@@ -46,7 +46,8 @@ def test_lane_installs_the_msrv_before_using_ui_harnesses(
         for index, step in enumerate(steps)
         if "/generate-coverage@" in str(step.get("uses", ""))
         or str(step.get("run", "")).startswith("make test")
-        or str(step.get("run", "")).strip() == "make prepare-coverage-nested"
+        or str(step.get("run", "")).strip()
+        in {"make prepare-coverage-nested", "make warm-cache"}
     ]
     assert install, f"{workflow}:{job} must install the MSRV toolchain"
     assert starts, f"{workflow}:{job} must run UI-testing or coverage steps"

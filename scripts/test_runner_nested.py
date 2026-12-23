@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pathlib
 import sys
 import time
 import typing as typ
@@ -27,7 +28,18 @@ def run_nested_target(
     *,
     phase: str = "verification",
 ) -> int:
-    """Build one registered test target, then invoke its current artefact."""
+    """Build one registered test target, then invoke its current artefact.
+
+    Parameters
+    ----------
+    context, plan, target, phase:
+        Runner context, selected plan, registered target and diagnostic phase.
+
+    Returns
+    -------
+    int
+        Zero on success, otherwise the failing stage status.
+    """
     started = time.monotonic()
     key = (target.package_id, target.name)
     status, messages = _build_nested_target(context, plan, target, phase=phase)
@@ -40,24 +52,18 @@ def run_nested_target(
     try:
         executable = select_test_executables(messages, (target,))[key]
     except RunnerError as exc:
-        print(
-            "test runner: " + redact_diagnostic_text(str(exc), context.environment),
-            file=sys.stderr,
-        )
-        _report_stage_failure(
-            context, StageFailure(phase, target, "artefact selection", started, 2)
+        _report_artefact_selection_failure(
+            context,
+            exc,
+            StageFailure(phase, target, "artefact selection", started, 2),
         )
         return 2
     package = _selected_target_package(plan, target)
     if package is None:
         _report_package_lookup_failure(context, phase, target, started)
         return 2
-    environment = create_test_runtime_environment(
-        context, package, executable, messages
-    )
-    ensure_test_runtime_tmpdir(environment)
-    arguments = [plan.options.test_filter] if plan.options.test_filter else []
-    arguments.extend(plan.options.harness_args)
+    environment = _harness_environment(context, package, executable, messages)
+    arguments = _harness_arguments(plan)
     print(
         f"== Running {target.package_name}:{target.name} after Cargo exited ==",
         flush=True,
@@ -88,7 +94,21 @@ def run_nested_target(
 
 @dataclass(frozen=True)
 class StageFailure:
-    """Identity, stage, start time and status of one nested-target failure."""
+    """Identity, stage, start time and status of one nested-target failure.
+
+    Attributes
+    ----------
+    phase:
+        ``"preparation"`` or ``"verification"`` label.
+    target:
+        Registered target whose stage failed.
+    stage:
+        Failing stage name, such as ``"build"`` or ``"harness execution"``.
+    started:
+        Monotonic start time used to compute elapsed seconds.
+    status:
+        Nonzero process status returned by the failing stage.
+    """
 
     phase: str
     target: Target
@@ -119,7 +139,22 @@ def report_offline_remediation(
     *,
     phase: str,
 ) -> None:
-    """Explain how to supply missing inputs for an offline preparation run."""
+    """Explain how to supply missing inputs for an offline preparation run.
+
+    Parameters
+    ----------
+    environment:
+        Context environment used to redact emitted diagnostics.
+    options:
+        Parsed Cargo options carrying offline/frozen selection flags.
+    phase:
+        Current runner phase; advice is emitted only for preparation.
+
+    Returns
+    -------
+    None
+        Advice is written to standard error when applicable.
+    """
     if phase != "preparation" or not any(
         flag in options.common for flag in ("--offline", "--frozen")
     ):
@@ -175,6 +210,40 @@ def _nested_build_command(
         "--no-run",
         "--message-format=json-render-diagnostics",
     ]
+
+
+def _harness_environment(
+    context: TestRunnerContext,
+    package: dict[str, typ.Any],
+    executable: pathlib.Path,
+    messages: list[dict[str, typ.Any]],
+) -> dict[str, str]:
+    """Build the isolated runtime environment for one nested harness."""
+    environment = create_test_runtime_environment(
+        context, package, executable, messages
+    )
+    ensure_test_runtime_tmpdir(environment)
+    return environment
+
+
+def _harness_arguments(plan: CargoTestPlan) -> list[str]:
+    """Forward the configured test filter and libtest arguments."""
+    arguments = [plan.options.test_filter] if plan.options.test_filter else []
+    arguments.extend(plan.options.harness_args)
+    return arguments
+
+
+def _report_artefact_selection_failure(
+    context: TestRunnerContext,
+    exc: RunnerError,
+    failure: StageFailure,
+) -> None:
+    """Report an artefact selection error, then the failed nested stage."""
+    print(
+        "test runner: " + redact_diagnostic_text(str(exc), context.environment),
+        file=sys.stderr,
+    )
+    _report_stage_failure(context, failure)
 
 
 def _report_package_lookup_failure(

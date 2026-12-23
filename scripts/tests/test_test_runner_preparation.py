@@ -45,7 +45,9 @@ def test_preparation_runs_only_selected_nested_harness(
         "preparation must run exactly one nested Cargo build command"
     )
     assert "--no-run" in commands[0], "preparation builds the nested target first"
-    assert commands[0][commands[0].index("--test") + 1] == selection[-1]
+    assert commands[0][commands[0].index("--test") + 1] == selection[-1], (
+        "preparation must build the selected test target"
+    )
     assert pathlib.Path(environment["FAKE_TEST_ARGS"]).read_text() == "[]", (
         "the prepared harness must execute with the selected arguments"
     )
@@ -116,7 +118,9 @@ def test_preparation_and_verification_share_nested_build_and_harness_arguments(
         pathlib.Path(environment["FAKE_TEST_ARGS"]).read_text()
     )
 
-    assert (preparation_status, verification_status) == (0, 0)
+    assert (preparation_status, verification_status) == (0, 0), (
+        "both preparation and verification must succeed for the same selection"
+    )
     assert preparation_commands == verification_commands, (
         "preparation and verification must issue the same nested Cargo build"
     )
@@ -206,7 +210,9 @@ def test_preparation_failure_reports_stage_and_propagates_status(
     assert status == case.expected_status, (
         "preparation must preserve the failing status"
     )
-    assert "preparation failed for podbot:compile_contract" in error
+    assert "preparation failed for podbot:compile_contract" in error, (
+        "the report must name the failed phase and harness"
+    )
     assert case.stage in error, "the failing stage must be named"
     assert "after " in error and " with status " in error, (
         "the failure must report elapsed time and status"
@@ -239,7 +245,9 @@ def test_preparation_timeout_propagates_without_starting_harness(
 
     error = capsys.readouterr().err
     assert status == 124, "preparation timeout must preserve the timeout status"
-    assert "preparation failed for podbot:compile_contract at stage=build" in error
+    assert "preparation failed for podbot:compile_contract at stage=build" in error, (
+        "the timeout report must identify the harness and build stage"
+    )
     assert not pathlib.Path(environment["FAKE_TEST_ARGS"]).exists(), (
         "a timed-out build must not start its harness"
     )
@@ -268,8 +276,12 @@ def test_offline_preparation_failure_reports_remediation(
 
     error = capsys.readouterr().err
     assert status == 19, "the build failure status must be preserved"
-    assert "offline preparation failed" in error
-    assert "cargo fetch --locked" in error
+    assert "offline preparation failed" in error, (
+        "offline failures must identify the preparation phase"
+    )
+    assert "cargo fetch --locked" in error, (
+        "offline failures must recommend prefetching locked dependencies"
+    )
 
 
 @pytest.mark.parametrize(
@@ -302,8 +314,12 @@ def test_failures_without_offline_dependency_problem_get_no_prefetch_advice(
     )
 
     error = capsys.readouterr().err
-    assert status == expected_status
-    assert "cargo fetch --locked" not in error
+    assert status == expected_status, (
+        "the runner must preserve the failing phase's status"
+    )
+    assert "cargo fetch --locked" not in error, (
+        "non-offline failures must not recommend dependency prefetching"
+    )
 
 
 def test_offline_metadata_failure_reports_remediation(
@@ -333,46 +349,10 @@ def test_offline_metadata_failure_reports_remediation(
     )
 
     error = capsys.readouterr().err
-    assert status == 2
-    assert "offline preparation failed" in error
-    assert "cargo fetch --locked" in error
-
-
-@pytest.mark.parametrize(
-    ("arguments", "environment", "expected"),
-    [
-        (["--prepare-nested"], {}, 3600.0),
-        (["--prepare-nested"], {"PODBOT_TEST_PREP_TIMEOUT": "11"}, 11.0),
-        ([], {}, 1800.0),
-        ([], {"PODBOT_TEST_TIMEOUT": "13"}, 13.0),
-        (
-            ["--prepare-nested", "--timeout", "42"],
-            {"PODBOT_TEST_PREP_TIMEOUT": "11"},
-            42.0,
-        ),
-    ],
-    ids=["prep-default", "prep-fallback", "verify-default", "verify-fallback", "cli"],
-)
-def test_phase_specific_timeout_defaults(
-    arguments: list[str],
-    environment: dict[str, str],
-    expected: float,
-) -> None:
-    """Preparation and verification resolve independent deadlines by phase."""
-    parsed = test_runner._parse_arguments(arguments, environment)
-
-    assert parsed.timeout == expected
-
-
-def test_invalid_preparation_timeout_environment_is_a_parser_error(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """An invalid phase timeout names its environment variable and exits 2."""
-    with pytest.raises(SystemExit) as exit_info:
-        test_runner._parse_arguments(
-            ["--prepare-nested"], {"PODBOT_TEST_PREP_TIMEOUT": "zero"}
-        )
-
-    error = capsys.readouterr().err
-    assert exit_info.value.code == 2
-    assert "PODBOT_TEST_PREP_TIMEOUT" in error
+    assert status == 2, "a metadata failure must preserve its status"
+    assert "offline preparation failed" in error, (
+        "offline metadata failures must identify the preparation phase"
+    )
+    assert "cargo fetch --locked" in error, (
+        "offline metadata failures must recommend prefetching locked dependencies"
+    )

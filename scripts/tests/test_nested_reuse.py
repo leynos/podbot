@@ -214,6 +214,139 @@ def _artifact_snapshots(target: pathlib.Path) -> dict[str, dict[str, str]]:
     return snapshots
 
 
+def _assert_rlib_changed(
+    before: Mapping[str, dict[str, str]],
+    after: Mapping[str, dict[str, str]],
+    crate: str,
+    message: str,
+) -> None:
+    """Assert that one fixture crate's nested rlib was rebuilt."""
+    assert after[crate] != before[crate], message
+
+
+def _assert_stable_warm_run(
+    executable: pathlib.Path,
+    fixture: pathlib.Path,
+    target: pathlib.Path,
+) -> dict[str, dict[str, str]]:
+    """Run a prepared harness twice and require identical nested artifacts."""
+    _run_harness(executable, fixture, target)
+    generated_manifest = target / "tests" / "trybuild" / "trybuild_reuse_fixture"
+    assert (generated_manifest / "Cargo.toml").is_file(), (
+        "the first trybuild run must generate its nested manifest"
+    )
+    initial = _artifact_snapshots(target)
+    assert all(initial[crate] for crate in FIXTURE_CRATES), (
+        "the fixture and helper must produce nested rlibs"
+    )
+    _run_harness(executable, fixture, target)
+    assert _artifact_snapshots(target) == initial, (
+        "an unchanged warm run must reuse every nested artifact"
+    )
+    return initial
+
+
+def _assert_source_invalidation(
+    executable: pathlib.Path,
+    fixture: pathlib.Path,
+    target: pathlib.Path,
+    initial: Mapping[str, dict[str, str]],
+) -> dict[str, dict[str, str]]:
+    """Change the helper source and require dependent nested rebuilds."""
+    _write_helper(fixture / "helper", "0.1.0", "2")
+    _run_harness(executable, fixture, target)
+    source_changed = _artifact_snapshots(target)
+    _assert_rlib_changed(
+        initial, source_changed, "helper", "helper source must rebuild helper"
+    )
+    _assert_rlib_changed(
+        initial,
+        source_changed,
+        "trybuild_reuse_fixture",
+        "helper source must rebuild the dependent fixture",
+    )
+    return source_changed
+
+
+def _assert_version_invalidation(
+    executable: pathlib.Path,
+    fixture: pathlib.Path,
+    target: pathlib.Path,
+    source_changed: Mapping[str, dict[str, str]],
+) -> dict[str, dict[str, str]]:
+    """Change the helper version and lockfile and require a helper rebuild."""
+    _write_helper(fixture / "helper", "0.1.2", "2")
+    lockfile = fixture / "Cargo.lock"
+    lockfile.write_text(
+        lockfile.read_text(encoding="utf-8").replace(
+            'name = "helper"\nversion = "0.1.0"',
+            'name = "helper"\nversion = "0.1.2"',
+        ),
+        encoding="utf-8",
+    )
+    _run_harness(executable, fixture, target)
+    version_changed = _artifact_snapshots(target)
+    _assert_rlib_changed(
+        source_changed,
+        version_changed,
+        "helper",
+        "a helper version and lockfile change must rebuild the helper",
+    )
+    return version_changed
+
+
+def _assert_feature_invalidation(
+    fixture: pathlib.Path,
+    target: pathlib.Path,
+    version_changed: Mapping[str, dict[str, str]],
+) -> tuple[pathlib.Path, dict[str, dict[str, str]]]:
+    """Rebuild with an extra feature and require a dependent fixture rebuild."""
+    feature_executable = _build_harness(fixture, target, "--features", "extra")
+    _run_harness(feature_executable, fixture, target)
+    feature_changed = _artifact_snapshots(target)
+    _assert_rlib_changed(
+        version_changed,
+        feature_changed,
+        "trybuild_reuse_fixture",
+        "enabling an extra feature must rebuild the fixture",
+    )
+    return feature_executable, feature_changed
+
+
+def _assert_flag_invalidation(
+    executable: pathlib.Path,
+    fixture: pathlib.Path,
+    target: pathlib.Path,
+    feature_changed: Mapping[str, dict[str, str]],
+) -> None:
+    """Add an encoded rustflag and require both nested crates to rebuild."""
+    inherited = [
+        part
+        for part in os.environ.get("CARGO_ENCODED_RUSTFLAGS", "").split("\x1f")
+        if part
+    ]
+    changed_flags = "\x1f".join([*inherited, "--cfg", "reuse_probe"])
+    _run_harness(
+        executable,
+        fixture,
+        target,
+        env_overrides={"CARGO_ENCODED_RUSTFLAGS": changed_flags},
+    )
+    flag_changed = _artifact_snapshots(target)
+    _assert_rlib_changed(
+        feature_changed,
+        flag_changed,
+        "helper",
+        "changing encoded rustflags must rebuild the helper",
+    )
+    _assert_rlib_changed(
+        feature_changed,
+        flag_changed,
+        "trybuild_reuse_fixture",
+        "changing encoded rustflags must rebuild the fixture",
+    )
+
+
 def test_real_trybuild_reuses_artifacts_and_invalidates_changed_inputs() -> None:
     """A real nested Cargo tree is reusable until an input changes."""
     scratch_parent = REPOSITORY_ROOT / "target"
@@ -227,60 +360,14 @@ def test_real_trybuild_reuses_artifacts_and_invalidates_changed_inputs() -> None
         target = workspace / "target"
 
         executable = _build_harness(fixture, target)
-        _run_harness(executable, fixture, target)
-        generated_manifest = target / "tests" / "trybuild" / "trybuild_reuse_fixture"
-        assert (generated_manifest / "Cargo.toml").is_file()
-
-        initial = _artifact_snapshots(target)
-        assert all(initial[crate] for crate in FIXTURE_CRATES)
-        _run_harness(executable, fixture, target)
-        assert _artifact_snapshots(target) == initial
-
-        _write_helper(fixture / "helper", "0.1.0", "2")
-        _run_harness(executable, fixture, target)
-        source_changed = _artifact_snapshots(target)
-        assert source_changed["helper"] != initial["helper"]
-        assert (
-            source_changed["trybuild_reuse_fixture"]
-            != initial["trybuild_reuse_fixture"]
+        initial = _assert_stable_warm_run(executable, fixture, target)
+        source_changed = _assert_source_invalidation(
+            executable, fixture, target, initial
         )
-
-        _write_helper(fixture / "helper", "0.1.2", "2")
-        lockfile = fixture / "Cargo.lock"
-        lockfile.write_text(
-            lockfile.read_text(encoding="utf-8").replace(
-                'name = "helper"\nversion = "0.1.0"',
-                'name = "helper"\nversion = "0.1.2"',
-            ),
-            encoding="utf-8",
+        version_changed = _assert_version_invalidation(
+            executable, fixture, target, source_changed
         )
-        _run_harness(executable, fixture, target)
-        version_changed = _artifact_snapshots(target)
-        assert version_changed["helper"] != source_changed["helper"]
-
-        feature_executable = _build_harness(fixture, target, "--features", "extra")
-        _run_harness(feature_executable, fixture, target)
-        feature_changed = _artifact_snapshots(target)
-        assert (
-            feature_changed["trybuild_reuse_fixture"]
-            != version_changed["trybuild_reuse_fixture"]
+        feature_executable, feature_changed = _assert_feature_invalidation(
+            fixture, target, version_changed
         )
-
-        inherited = [
-            part
-            for part in os.environ.get("CARGO_ENCODED_RUSTFLAGS", "").split("\x1f")
-            if part
-        ]
-        changed_flags = "\x1f".join([*inherited, "--cfg", "reuse_probe"])
-        _run_harness(
-            executable,
-            fixture,
-            target,
-            env_overrides={"CARGO_ENCODED_RUSTFLAGS": changed_flags},
-        )
-        flag_changed = _artifact_snapshots(target)
-        assert flag_changed["helper"] != feature_changed["helper"]
-        assert (
-            flag_changed["trybuild_reuse_fixture"]
-            != feature_changed["trybuild_reuse_fixture"]
-        )
+        _assert_flag_invalidation(feature_executable, fixture, target, feature_changed)

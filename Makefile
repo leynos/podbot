@@ -67,7 +67,8 @@ WORKFLOW_CONTRACTS_PYTEST = $(UV_ENV) $(UV) run --no-project --python 3.14 \
 WORKFLOW_PY_SRCS := \
 	scripts/workflow_contracts.py scripts/workflow_commands.py \
 	scripts/workflow_condition.py scripts/workflow_coverage.py scripts/workflow_placement.py \
-	scripts/coverage_environment.py scripts/prepare_coverage_nested.py \
+	scripts/coverage_environment.py scripts/coverage_selection.py \
+	scripts/prepare_coverage_nested.py \
 	scripts/test_runner.py scripts/test_runner_cargo.py \
 	scripts/test_runner_cargo_messages.py \
 	scripts/test_runner_context.py \
@@ -104,10 +105,14 @@ WORKFLOW_PY_SRCS := \
 	scripts/tests/test_runner_fixtures.py \
 	scripts/tests/test_coverage_environment_parity.py \
 	scripts/tests/test_coverage_preparation.py \
+	scripts/tests/test_coverage_preparation_entry.py \
+	scripts/tests/test_coverage_preparation_lifecycle.py \
+	scripts/tests/test_coverage_preparation_parity.py \
 	scripts/tests/test_coverage_workflow_preparation.py \
 	scripts/tests/test_preparation_contracts.py \
 	scripts/tests/test_preparation_diagnostics.py \
 	scripts/tests/test_test_runner_preparation.py \
+	scripts/tests/test_test_runner_phase_timeouts.py \
 	scripts/tests/test_nested_reuse.py \
 	scripts/tests/test_test_runner_selection.py \
 	scripts/tests/test_test_runner_target_selection.py \

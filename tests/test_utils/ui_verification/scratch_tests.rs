@@ -3,7 +3,7 @@
 use std::{sync::mpsc, thread, time::Duration};
 
 use camino::{Utf8Path, Utf8PathBuf};
-use rstest::rstest;
+use rstest::{fixture, rstest};
 
 use super::{
     VerificationError,
@@ -13,6 +13,16 @@ use super::{
 /// Convert a temporary workspace path into the UTF-8 path used by the scratch API.
 fn utf8_workspace(path: &std::path::Path) -> Result<Utf8PathBuf, std::path::PathBuf> {
     Utf8PathBuf::from_path_buf(path.to_path_buf())
+}
+
+/// Create a temporary workspace and its UTF-8 root for scratch-lock tests.
+#[fixture]
+fn scratch_workspace() -> std::io::Result<(tempfile::TempDir, Utf8PathBuf)> {
+    let workspace = tempfile::tempdir()?;
+    let root = utf8_workspace(workspace.path()).map_err(|path| {
+        std::io::Error::other(format!("non-UTF-8 workspace path: {}", path.display()))
+    })?;
+    Ok((workspace, root))
 }
 
 #[rstest]
@@ -71,11 +81,11 @@ fn unsafe_test_names_are_rejected(#[case] qualified_test: &str) {
     );
 }
 
-#[test]
-fn scratch_lock_waits_for_the_current_holder() {
-    let workspace = tempfile::tempdir().expect("a temporary workspace should be created");
-    let base = utf8_workspace(workspace.path())
-        .expect("the temporary workspace path should be valid Unicode");
+#[rstest]
+fn scratch_lock_waits_for_the_current_holder(
+    scratch_workspace: std::io::Result<(tempfile::TempDir, Utf8PathBuf)>,
+) {
+    let (_workspace, base) = scratch_workspace.expect("the scratch workspace should exist");
     let first = ScratchDirectory::acquire(&base, "compile_contract::shared")
         .expect("the first scratch lock should be acquired");
     assert!(
@@ -118,11 +128,11 @@ fn scratch_lock_waits_for_the_current_holder() {
     waiter.join().expect("the waiter thread should finish");
 }
 
-#[test]
-fn distinct_tests_do_not_wait_for_another_tests_lock() {
-    let workspace = tempfile::tempdir().expect("a temporary workspace should be created");
-    let base = utf8_workspace(workspace.path())
-        .expect("the temporary workspace path should be valid Unicode");
+#[rstest]
+fn distinct_tests_do_not_wait_for_another_tests_lock(
+    scratch_workspace: std::io::Result<(tempfile::TempDir, Utf8PathBuf)>,
+) {
+    let (_workspace, base) = scratch_workspace.expect("the scratch workspace should exist");
     let _first = ScratchDirectory::acquire(&base, "compile_contract::first")
         .expect("the first scratch lock should be acquired");
 
@@ -155,12 +165,13 @@ fn overlapping_names_fail_before_locking() {
     ));
 }
 
-#[test]
-fn busy_second_tree_releases_the_first_before_retry() {
+#[rstest]
+fn busy_second_tree_releases_the_first_before_retry(
+    scratch_workspace: std::io::Result<(tempfile::TempDir, Utf8PathBuf)>,
+) {
     use super::scratch::{try_pair, wait_for_scratch};
 
-    let workspace = tempfile::tempdir().expect("create isolated target");
-    let root = utf8_workspace(workspace.path()).expect("UTF-8 target");
+    let (_workspace, root) = scratch_workspace.expect("the scratch workspace should exist");
     let names = ["compile_contract::first", "compile_contract::second"];
     let [first, second] = names;
     let held = ScratchDirectory::acquire(&root, second).expect("reserve second tree");
@@ -222,14 +233,19 @@ fn filesystem_folding_keeps_test_names_distinct(#[case] left: &str, #[case] righ
     assert!(!first.eq_ignore_ascii_case(&second));
 }
 
-#[test]
-fn long_encoded_identifiers_preserve_their_distinct_suffixes() {
-    let workspace = tempfile::tempdir().expect("create isolated target");
-    let root = utf8_workspace(workspace.path()).expect("UTF-8 target");
+#[rstest]
+fn long_encoded_identifiers_preserve_their_distinct_suffixes(
+    scratch_workspace: std::io::Result<(tempfile::TempDir, Utf8PathBuf)>,
+) {
+    let (_workspace, root) = scratch_workspace.expect("the scratch workspace should exist");
     let common = "東京".repeat(15);
     let first = format!("compile_contract::{common}a");
     let second = format!("compile_contract::{common}b");
     let [left, right] = super::scratch::try_pair(&root, [&first, &second])
         .expect("long encoded identifiers must fit and acquire separate locks");
-    assert_ne!(left.target_dir(), right.target_dir());
+    assert_ne!(
+        left.target_dir(),
+        right.target_dir(),
+        "long encoded names must retain distinct scratch directories"
+    );
 }

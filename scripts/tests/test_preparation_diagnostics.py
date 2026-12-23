@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-import sys
-import typing as typ
-
 import pytest
 import test_runner
-import test_runner_nested
 from conftest import RunnerExecutionHarness
 from test_runner_fixtures import FakeCargoConfiguration
 
@@ -20,8 +16,10 @@ def test_preparation_cannot_combine_with_supervise(
         test_runner._parse_arguments(["--prepare-nested", "--supervise"], {})
 
     error = capsys.readouterr().err
-    assert exit_info.value.code == 2
-    assert "--prepare-nested cannot be combined with --supervise" in error
+    assert exit_info.value.code == 2, "invalid phase combinations must exit 2"
+    assert "--prepare-nested cannot be combined with --supervise" in error, (
+        "the parser must explain the rejected phase combination"
+    )
 
 
 def test_preparation_stage_report_redacts_environment_secrets(
@@ -29,24 +27,10 @@ def test_preparation_stage_report_redacts_environment_secrets(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Stage diagnostics pass through the runner's redaction boundary."""
-    secret = "preparation-secret-value"
+    """Production stage diagnostics redact configured environment secrets."""
+    secret = "preparation failed for podbot:compile_contract"
     environment = runner_harness.fake_environment(FakeCargoConfiguration(build_exit=19))
     monkeypatch.setenv("PODBOT_SECRET_TOKEN", secret)
-    original = test_runner_nested._report_stage_failure
-
-    def report_with_secret(context: typ.Any, *args: typ.Any, **kwargs: typ.Any) -> None:
-        """Add the known secret to the message before the real redactor runs."""
-        original(context, *args, **kwargs)
-        print(
-            "test runner: "
-            + test_runner_nested.redact_diagnostic_text(
-                f"secret={secret}", context.environment
-            ),
-            file=sys.stderr,
-        )
-
-    monkeypatch.setattr(test_runner_nested, "_report_stage_failure", report_with_secret)
 
     status = test_runner.main(
         [
@@ -60,6 +44,9 @@ def test_preparation_stage_report_redacts_environment_secrets(
     )
 
     error = capsys.readouterr().err
-    assert status == 19
-    assert secret not in error, "known environment secrets must not reach stderr"
-    assert "secret=<redacted>" in error, "the redactor must preserve the field label"
+    assert status == 19, "the preparation build status must propagate unchanged"
+    assert secret not in error, "configured environment secrets must not reach stderr"
+    assert "<redacted>" in error, "the production report must mark redacted text"
+    assert "at stage=build" in error, (
+        "redaction must preserve the actionable failing stage"
+    )

@@ -94,9 +94,10 @@ Windows has no standard-library binding for Job Objects, so the required
 module remains importable across platforms; `create()` loads Windows libraries
 only when `os.name == "nt"`.
 
-When `RUSTC_WRAPPER` names sccache, the phased runner calls the shared
-`start_configured_sccache` helper before entering `ProcessSupervisor`. The
-`--supervise` entry point routes through
+When `RUSTC_WRAPPER` names sccache, or cargo-llvm-cov moves a pre-existing
+sccache wrapper into `__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING`, the phased
+runner calls the shared `start_configured_sccache` helper before entering
+`ProcessSupervisor`. The `--supervise` entry point routes through
 `test_runner_supervise.supervise_command`, which calls that helper before
 entering `ProcessSupervisor`. The helper sets `SCCACHE_IDLE_TIMEOUT=0` and
 best-effort starts the configured wrapper. Disabling idle shutdown prevents
@@ -370,7 +371,10 @@ environment with `cargo llvm-cov show-env` using the pinned cargo-llvm-cov
 0.9.0 tool, rewrites the profile name to plain libtest's `%m`, drops
 show-env-only variables, applies Cranelift backend overrides and unsets,
 rejects separate build directories, and invokes the runner's `--prepare-nested`
-mode with the action's selected features and `llvm-cov-target` directory. The
+mode with the action's selected features and `llvm-cov-target` directory. One
+preparation deadline covers both `show-env` and the supervised runner. While
+the supervised runner is active, a `SIGTERM` sent only to the wrapper is
+forwarded to the runner, and the wrapper waits for the runner to exit. The
 action then reuses those per-test build trees during its timed fixture run.
 Preparation failure stops the lane before coverage starts. cargo-llvm-cov
 0.9.0's partial clean removes profiles, report directories, doctest binaries,

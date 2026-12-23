@@ -15,7 +15,36 @@ import pathlib
 import re
 import shlex
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass
+
+from coverage_selection import (
+    COVERAGE_FEATURES,
+    COVERAGE_USE_CARGO_NEXTEST,
+    COVERAGE_WITH_DEFAULT_FEATURES,
+    CoverageSelection,
+    coverage_inputs,
+    runner_arguments,
+    selection_arguments,
+)
+
+__all__ = [
+    "CARGO_LLVM_COV_VERSION",
+    "COVERAGE_ENV_UNSETS",
+    "COVERAGE_FEATURES",
+    "COVERAGE_USE_CARGO_NEXTEST",
+    "COVERAGE_WITH_DEFAULT_FEATURES",
+    "LLVM_COV_TARGET_SUBDIR",
+    "REJECTED_INHERITED_DIRECTORIES",
+    "SHOW_ENV_LEAKS",
+    "CoverageSelection",
+    "build_coverage_environment",
+    "coverage_backend_overrides",
+    "coverage_inputs",
+    "normalize_profile_name",
+    "parse_show_env",
+    "runner_arguments",
+    "runner_environment",
+    "selection_arguments",
+]
 
 #: Variables ``cargo llvm-cov show-env`` prints that must not leak into the
 #: build environment, matching the pinned shared coverage action.
@@ -44,22 +73,8 @@ REJECTED_INHERITED_DIRECTORIES = (
     "CARGO_BUILD_BUILD_DIR",
 )
 
-#: Coverage feature selection shared with the workflows' generate-coverage input.
-COVERAGE_FEATURES = "internal"
-
-#: Whether the coverage run enables the workspace's default features.
-COVERAGE_WITH_DEFAULT_FEATURES = True
-
-#: Whether the coverage action uses nextest; the shared workflows use plain libtest.
-COVERAGE_USE_CARGO_NEXTEST = False
-
 #: The pinned cargo-llvm-cov version the workflows install before preparation.
 CARGO_LLVM_COV_VERSION = "0.9.0"
-
-#: Environment keys whose values drive the coverage feature selection.
-COVERAGE_FEATURES_VARIABLE = "COVERAGE_FEATURES"
-COVERAGE_WITH_DEFAULT_FEATURES_VARIABLE = "COVERAGE_WITH_DEFAULT_FEATURES"
-COVERAGE_USE_CARGO_NEXTEST_VARIABLE = "COVERAGE_USE_CARGO_NEXTEST"
 
 #: Matches the thread-count module signature ``show-env`` gives nextest-style
 #: profile names, such as ``%18m``, so a plain libtest run uses ``%m``.
@@ -83,6 +98,21 @@ def parse_show_env(output: str) -> dict[str, str]:
 
     The parsing matches the pinned shared action: each value is read with
     shell quoting, and values that are not ``KEY=value`` pairs are ignored.
+
+    Parameters
+    ----------
+    output:
+        Raw standard output from ``cargo llvm-cov show-env``.
+
+    Returns
+    -------
+    dict[str, str]
+        Parsed environment assignments keyed by valid identifier names.
+
+    Raises
+    ------
+    ValueError
+        If an assignment's shell quoting is unbalanced.
 
     Examples
     --------
@@ -172,6 +202,17 @@ def _manifest_uses_cranelift_backend(manifest_path: pathlib.Path) -> bool:
 def coverage_backend_overrides(manifest_path: pathlib.Path) -> dict[str, str]:
     """Return the LLVM backend overrides for a Cranelift-configured project.
 
+    Parameters
+    ----------
+    manifest_path:
+        Manifest whose profile sections and ancestor Cargo configuration
+        select the codegen backend.
+
+    Returns
+    -------
+    dict[str, str]
+        Profile backend overrides forcing LLVM, or an empty mapping.
+
     Examples
     --------
     A project without Cranelift keeps the inherited backend selection.
@@ -188,6 +229,16 @@ def coverage_backend_overrides(manifest_path: pathlib.Path) -> dict[str, str]:
 
 def normalize_profile_name(profile_name: str) -> str:
     """Rewrite a nextest-style module signature to plain libtest ``%m``.
+
+    Parameters
+    ----------
+    profile_name:
+        Profile file name printed by cargo-llvm-cov.
+
+    Returns
+    -------
+    str
+        The profile name with any thread-count module signature normalized.
 
     Examples
     --------
@@ -230,6 +281,20 @@ def build_coverage_environment(
 ) -> tuple[dict[str, str], pathlib.Path]:
     """Build the action's normalized build-only environment and target directory.
 
+    Parameters
+    ----------
+    printed:
+        Parsed output from ``cargo llvm-cov show-env``.
+    manifest_path:
+        Workspace manifest inspected for Cranelift backend overrides.
+    working_directory:
+        Directory used to resolve a relative show-env target directory.
+
+    Returns
+    -------
+    tuple[dict[str, str], pathlib.Path]
+        The normalized build environment and effective target directory.
+
     Raises
     ------
     ValueError
@@ -258,6 +323,18 @@ def runner_environment(
 ) -> dict[str, str]:
     """Return the runner environment with coverage unsets and overrides applied.
 
+    Parameters
+    ----------
+    inherited:
+        Environment inherited by the preparation process.
+    coverage_environment:
+        Normalized build environment derived from show-env.
+
+    Returns
+    -------
+    dict[str, str]
+        The environment for the supervised preparation runner.
+
     Examples
     --------
     >>> runner_environment({"A": "1", "CARGO_LLVM_COV_TARGET_DIR": "x"}, {"B": "2"})
@@ -270,127 +347,3 @@ def runner_environment(
     }
     environment.update(coverage_environment)
     return environment
-
-
-def selection_arguments(
-    features: str,
-    *,
-    with_default_features: bool,
-    use_cargo_nextest: bool,
-) -> list[str]:
-    """Return the Cargo selection matching the shared action's plain-libtest run.
-
-    Examples
-    --------
-    >>> selection_arguments("internal", with_default_features=True, use_cargo_nextest=False)
-    ['--tests', '--features', 'internal']
-    """
-    if use_cargo_nextest:
-        message = (
-            "coverage preparation supports plain libtest only; "
-            "set use-cargo-nextest to false"
-        )
-        raise ValueError(message)
-    arguments = ["--tests"]
-    if not with_default_features:
-        arguments.append("--no-default-features")
-    if features:
-        arguments.extend(["--features", features])
-    return arguments
-
-
-def _environment_flag(
-    inherited: Mapping[str, str], variable: str, *, default: bool
-) -> bool:
-    """Read one boolean coverage input like the shared coverage action.
-
-    Unset and blank values use *default*, matching the action's ``_env_bool``
-    helper. Recognized truthy values are ``true``, ``1``, ``yes``, and ``on``;
-    recognized falsy values are ``false``, ``0``, ``no``, and ``off``.
-    """
-    raw = inherited.get(variable)
-    if raw is None or not raw.strip():
-        return default
-    lowered = raw.strip().lower()
-    if lowered in {"true", "1", "yes", "on"}:
-        return True
-    if lowered in {"false", "0", "no", "off"}:
-        return False
-    message = f"{variable} must be true or false, got {raw!r}"
-    raise ValueError(message)
-
-
-@dataclass(frozen=True)
-class CoverageSelection:
-    """Coverage feature and harness inputs shared with the coverage action."""
-
-    features: str = COVERAGE_FEATURES
-    with_default_features: bool = COVERAGE_WITH_DEFAULT_FEATURES
-    use_cargo_nextest: bool = COVERAGE_USE_CARGO_NEXTEST
-
-    def arguments(self) -> list[str]:
-        """Return the plain-libtest Cargo selection for these inputs."""
-        return selection_arguments(
-            self.features,
-            with_default_features=self.with_default_features,
-            use_cargo_nextest=self.use_cargo_nextest,
-        )
-
-
-def coverage_inputs(inherited: Mapping[str, str]) -> CoverageSelection:
-    """Return the coverage features, default-feature switch and nextest switch.
-
-    The environment values are the same ones the workflows pass to the shared
-    coverage action, so preparation and measurement share one feature source.
-
-    Examples
-    --------
-    >>> coverage_inputs({})
-    CoverageSelection(features='internal', with_default_features=True, use_cargo_nextest=False)
-    """
-    features = inherited.get(COVERAGE_FEATURES_VARIABLE, COVERAGE_FEATURES)
-    with_default = _environment_flag(
-        inherited,
-        COVERAGE_WITH_DEFAULT_FEATURES_VARIABLE,
-        default=COVERAGE_WITH_DEFAULT_FEATURES,
-    )
-    use_nextest = _environment_flag(
-        inherited,
-        COVERAGE_USE_CARGO_NEXTEST_VARIABLE,
-        default=COVERAGE_USE_CARGO_NEXTEST,
-    )
-    return CoverageSelection(
-        features=features,
-        with_default_features=with_default,
-        use_cargo_nextest=use_nextest,
-    )
-
-
-def runner_arguments(
-    manifest_path: pathlib.Path,
-    target_directory: pathlib.Path,
-    selection: CoverageSelection | None = None,
-) -> list[str]:
-    """Return the runner arguments for the coverage preparation mode.
-
-    The shared coverage action passes ``--manifest-path`` and ``--workspace``
-    to ``cargo llvm-cov``, which writes those options after its own
-    ``--target-dir``. The runner therefore receives ``--target-dir`` after the
-    workspace selection so its parsed target directory matches the action's
-    effective ``llvm-cov-target`` directory.
-
-    Examples
-    --------
-    >>> arguments = runner_arguments(pathlib.Path("Cargo.toml"), pathlib.Path("t"))
-    >>> arguments[arguments.index("--features") + 1]
-    'internal'
-    """
-    selected = CoverageSelection() if selection is None else selection
-    return [
-        "--manifest-path",
-        str(manifest_path),
-        "--workspace",
-        "--target-dir",
-        str(target_directory),
-        *selected.arguments(),
-    ]

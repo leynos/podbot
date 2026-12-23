@@ -113,6 +113,19 @@ def run_nested_preparation(context: TestRunnerContext, plan: CargoTestPlan) -> i
     fixtures, including narrow selections, ``--no-run`` and libtest
     ``--list``, succeed without doing work.
 
+    Parameters
+    ----------
+    context:
+        Runner context carrying Cargo options, environment and supervision.
+    plan:
+        Selected test plan whose nested targets are prepared.
+
+    Returns
+    -------
+    int
+        Zero when preparation completes or is not applicable, otherwise the
+        first preparation failure status.
+
     Examples
     --------
     A plan selecting only the compile-contract target prepares that target.

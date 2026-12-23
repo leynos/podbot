@@ -15,6 +15,20 @@ from make_dry_run import dry_run_recipe
 REPOSITORY_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 
+def _dry_run_with_timeout_environment(
+    overrides: tuple[str, ...],
+    environment: dict[str, str],
+    *,
+    target: str,
+) -> str:
+    """Expand a preparation recipe with clean timeout variables."""
+    make_environment = os.environ.copy()
+    make_environment.pop("TEST_PREP_TIMEOUT", None)
+    make_environment.pop("PODBOT_TEST_PREP_TIMEOUT", None)
+    make_environment.update(environment)
+    return dry_run_recipe(make_environment, overrides, target=target)
+
+
 def _fake_uv(tmp_path: pathlib.Path) -> pathlib.Path:
     """Write a recording executable that stands in for uv."""
     script = tmp_path / "fake-uv.py"
@@ -131,14 +145,20 @@ def test_preparation_completes_before_verification_starts(
         },
     )
 
-    assert result.returncode == 0, result.stderr
+    assert result.returncode == 0, result.stderr or "make test must succeed"
     assert [call["preparation"] for call in invocations] == [True, False], (
         "make test must prepare first and verify second"
     )
     preparation, verification = invocations
-    assert "--timeout" in preparation["argv"]
-    assert preparation["argv"][preparation["argv"].index("--timeout") + 1] == "91"
-    assert verification["argv"][verification["argv"].index("--timeout") + 1] == "37"
+    assert "--timeout" in preparation["argv"], (
+        "preparation must pass an explicit deadline to the runner"
+    )
+    assert preparation["argv"][preparation["argv"].index("--timeout") + 1] == "91", (
+        "preparation must use TEST_PREP_TIMEOUT"
+    )
+    assert verification["argv"][verification["argv"].index("--timeout") + 1] == "37", (
+        "verification must use TEST_TIMEOUT independently"
+    )
     assert (
         preparation["argv"][preparation["argv"].index("--") + 1 :]
         == (verification["argv"][verification["argv"].index("--") + 1 :])
@@ -146,20 +166,28 @@ def test_preparation_completes_before_verification_starts(
     assert preparation["rustflags"] == verification["rustflags"], (
         "both phases must receive the same compiler flags"
     )
-    assert "-D warnings -W unused" in preparation["rustflags"]
-    assert preparation["cargo"] == verification["cargo"] == "/fake/cargo"
-    assert preparation["target_dir"] == verification["target_dir"] == "/fake/target"
+    assert "-D warnings -W unused" in preparation["rustflags"], (
+        "preparation must receive the caller's compiler flags"
+    )
+    assert preparation["cargo"] == verification["cargo"] == "/fake/cargo", (
+        "both phases must resolve the same Cargo command"
+    )
+    assert preparation["target_dir"] == verification["target_dir"] == "/fake/target", (
+        "both phases must use the same build directory"
+    )
     assert (
         preparation["rustc_wrapper"]
         == verification["rustc_wrapper"]
         == "/fake/admission"
-    )
+    ), "both phases must use the same compiler admission wrapper"
     assert (
         preparation["workspace_wrapper"]
         == verification["workspace_wrapper"]
         == "/fake/workspace"
+    ), "both phases must use the same workspace wrapper"
+    assert preparation["toolchain"] == verification["toolchain"] == "nightly-test", (
+        "both phases must use the same toolchain"
     )
-    assert preparation["toolchain"] == verification["toolchain"] == "nightly-test"
     assert preparation["unrelated"] == "preserve-me", (
         "the inherited environment must reach both phases"
     )
@@ -189,14 +217,20 @@ def test_failed_preparation_stops_the_gate_and_never_verifies(
 
     assert result.returncode != 0, "the gate must fail when a phase fails"
     assert invocations, "the gate must have started the preparation phase"
-    assert invocations[0]["preparation"] is True
+    assert invocations[0]["preparation"] is True, (
+        "the first invocation must be preparation"
+    )
     if expect_verification:
-        assert [call["preparation"] for call in invocations] == [True, False]
+        assert [call["preparation"] for call in invocations] == [True, False], (
+            "a verification failure occurs only after successful preparation"
+        )
     else:
         assert all(call["preparation"] for call in invocations), (
             "verification must not start after preparation fails"
         )
-        assert len(invocations) == 1
+        assert len(invocations) == 1, (
+            "a failed preparation must leave no verification invocation"
+        )
 
 
 def test_prepare_nested_tests_target_runs_only_preparation(
@@ -209,33 +243,10 @@ def test_prepare_nested_tests_target_runs_only_preparation(
         overrides=("TEST_FLAGS=--test compile_contract",),
     )
 
-    assert result.returncode == 0, result.stderr
-    assert [call["preparation"] for call in invocations] == [True]
-
-
-@pytest.mark.parametrize(
-    ("overrides", "environment", "expected_timeout"),
-    [
-        ((), {}, "3600"),
-        ((), {"PODBOT_TEST_PREP_TIMEOUT": "11"}, "11"),
-        (("TEST_PREP_TIMEOUT=42",), {"PODBOT_TEST_PREP_TIMEOUT": "11"}, "42"),
-    ],
-    ids=["default", "environment-fallback", "explicit-override"],
-)
-def test_preparation_timeout_precedence(
-    overrides: tuple[str, ...],
-    environment: dict[str, str],
-    expected_timeout: str,
-) -> None:
-    """TEST_PREP_TIMEOUT wins, then PODBOT_TEST_PREP_TIMEOUT, then 3600."""
-    make_environment = os.environ.copy()
-    make_environment.pop("TEST_PREP_TIMEOUT", None)
-    make_environment.pop("PODBOT_TEST_PREP_TIMEOUT", None)
-    make_environment.update(environment)
-
-    command = dry_run_recipe(make_environment, overrides, target="prepare-nested-tests")
-
-    assert f'--prepare-nested --timeout "{expected_timeout}" --' in command
+    assert result.returncode == 0, result.stderr or "prepare-nested-tests must succeed"
+    assert [call["preparation"] for call in invocations] == [True], (
+        "prepare-nested-tests must run only the preparation invocation"
+    )
 
 
 @pytest.mark.parametrize(
@@ -268,8 +279,12 @@ def test_both_phases_receive_the_same_selection_for_every_supported_shape(
 
     result, invocations = _run_make(tmp_path, overrides=overrides)
 
-    assert result.returncode == 0, result.stderr
-    assert [call["preparation"] for call in invocations] == [True, False]
+    assert result.returncode == 0, (
+        result.stderr or "both phases must succeed for every supported selection shape"
+    )
+    assert [call["preparation"] for call in invocations] == [True, False], (
+        "both phases must run in preparation-then-verification order"
+    )
     preparation, verification = invocations
     assert (
         preparation["argv"][preparation["argv"].index("--") + 1 :]
@@ -280,19 +295,24 @@ def test_both_phases_receive_the_same_selection_for_every_supported_shape(
 def test_warm_cache_keeps_outer_builds_and_prepares_both_ui_selections() -> None:
     """The cache writer prepares no-default and internal UI harnesses."""
     make_environment = os.environ.copy()
-    make_environment.pop("TEST_FLAGS", None)
+    for name in ("TEST_FLAGS", "TEST_PREP_TIMEOUT", "PODBOT_TEST_PREP_TIMEOUT"):
+        make_environment.pop(name, None)
 
     command = dry_run_recipe(make_environment, target="warm-cache")
 
     assert "cargo test --no-run --no-default-features --test cli_feature_gating" in (
         command
+    ), "warm-cache must keep the outer no-default-features build"
+    assert "cargo test --no-run --features internal" in command, (
+        "warm-cache must keep the outer internal-feature build"
     )
-    assert "cargo test --no-run --features internal" in command
     assert (
         '--prepare-nested --timeout "3600" -- '
         "--no-default-features --test cli_feature_gating --test compile_contract"
-    ) in command
-    assert '--prepare-nested --timeout "3600" -- --features internal' in command
+    ) in command, "warm-cache must prepare the no-default UI selection"
+    assert '--prepare-nested --timeout "3600" -- --features internal' in command, (
+        "warm-cache must prepare the internal-feature UI selection"
+    )
 
 
 def test_coverage_preparation_receives_the_configured_cargo() -> None:
@@ -302,4 +322,39 @@ def test_coverage_preparation_receives_the_configured_cargo() -> None:
 
     command = dry_run_recipe(make_environment, target="prepare-coverage-nested")
 
-    assert 'CARGO="/custom/cargo"' in command
+    assert 'CARGO="/custom/cargo"' in command, (
+        "coverage preparation must receive the configured Cargo command"
+    )
+
+
+@pytest.mark.parametrize(
+    ("selection", "expected_timeout"),
+    [
+        (((), {}), "3600"),
+        (((), {"PODBOT_TEST_PREP_TIMEOUT": "11"}), "11"),
+        ((("TEST_PREP_TIMEOUT=42",), {"PODBOT_TEST_PREP_TIMEOUT": "11"}), "42"),
+    ],
+    ids=["default", "environment-fallback", "explicit-override"],
+)
+@pytest.mark.parametrize(
+    ("target", "expected_flag"),
+    [
+        ("prepare-nested-tests", "--prepare-nested --timeout"),
+        ("prepare-coverage-nested", "--timeout"),
+    ],
+    ids=["test-target", "coverage-target"],
+)
+def test_preparation_timeout_precedence(
+    target: str,
+    expected_flag: str,
+    selection: tuple[tuple[str, ...], dict[str, str]],
+    expected_timeout: str,
+) -> None:
+    """TEST_PREP_TIMEOUT wins, then PODBOT_TEST_PREP_TIMEOUT, then 3600."""
+    overrides, environment = selection
+    command = _dry_run_with_timeout_environment(overrides, environment, target=target)
+
+    assert f'{expected_flag} "{expected_timeout}"' in command, (
+        "preparation timeout must follow TEST_PREP_TIMEOUT, environment fallback, "
+        "then the 3600-second default"
+    )

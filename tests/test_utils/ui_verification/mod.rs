@@ -76,11 +76,8 @@ pub fn run_cases(
         return Ok(());
     }
     let root = scratch::base_target_directory()?;
-    run_parent(
-        qualified_test,
-        ScratchDirectory::acquire(root, qualified_test)?,
-        |_| {},
-    )
+    let scratch = ScratchDirectory::acquire(root, qualified_test)?;
+    run_parent(qualified_test, &scratch, |_| {})
 }
 
 /// Reserve both trees before starting either regression child.
@@ -91,7 +88,7 @@ pub(super) fn reserve_pair(names: [&str; 2]) -> Result<[ScratchDirectory; 2], Ve
 /// Run a real UI child with its reserved tree and optional regression signals.
 pub(super) fn run_parent(
     qualified_test: &str,
-    scratch: ScratchDirectory,
+    scratch: &ScratchDirectory,
     configure: impl FnOnce(&mut Command),
 ) -> Result<(), VerificationError> {
     let route = VerificationRoute::from_environment(&DefaultEnv, ambient_environment())?;
@@ -105,7 +102,6 @@ pub(super) fn run_parent(
     let output = child
         .output()
         .map_err(|error| VerificationError::Provisioning(error.to_string()))?;
-    drop(scratch);
     replay_or_panic(qualified_test, &output);
     Ok(())
 }

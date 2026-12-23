@@ -137,9 +137,12 @@ the child exits. Trybuild derives its generated package directory and nested
 Cargo target directory from Cargo metadata, so different tests compile in
 parallel into separate trees while repeated runs of one test coordinate access
 to a reusable warm tree. The operating system releases the lock if the parent
-exits unexpectedly. A waiter may wait up to the default 3,600-second
-preparation budget for a cold sibling tree, while the active runner's own
-whole-suite deadline (1,800 seconds for verification) still bounds the run.
+exits unexpectedly; under the supervised test runner, only the runner's owned
+process tree can still hold a child after such an exit, and terminal cleanup
+reaps that tree before the runner returns. A waiter may wait up to the default
+3,600-second preparation budget for a cold sibling tree, while the active
+runner's own whole-suite deadline (1,800 seconds for verification) still bounds
+the run.
 
 Encoded flags take precedence over ordinary flags. The private parser removes
 only recognized development backend, frontend, linker and warning-policy
@@ -223,9 +226,13 @@ pinned tool version, applies the shared action's normalization (the
 `llvm-cov-target` directory, plain-libtest `%m` profile signature, dropped
 show-env-only variables, Cranelift backend overrides and unsets, and rejection
 of a separate build directory), and invokes the runner's preparation mode with
-the action's selected features. The action then reuses those trees during its
-timed fixture run. The developer's guide records the active action pin and
-inputs.
+the action's selected features. One preparation deadline, resolved from
+`--timeout`, `PODBOT_TEST_PREP_TIMEOUT`, or the 3600-second default, covers both
+`show-env` and the supervised runner. Expiry returns status 124. While the
+supervised runner is active, a `SIGTERM` sent only to the wrapper is forwarded
+to the runner, and the wrapper waits for the runner to exit so its interrupt
+cleanup can finish. The action then reuses those trees during its timed fixture
+run. The developer's guide records the active action pin and inputs.
 
 The runner does not fetch dependencies. CI runs `cargo fetch --locked` before
 the workflow contracts (including their real nested-Cargo reuse regression) and

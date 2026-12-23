@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import typing as typ
 
 import pytest
@@ -20,7 +21,9 @@ from workflow_coverage import COVERAGE_ACTION
 
 PREPARATION_COMMAND: typ.Final = "make prepare-coverage-nested"
 SHARED_ACTIONS_PREFIX: typ.Final = "leynos/shared-actions/"
-INSTALL_TOOL_ACTION: typ.Final = "leynos/shared-actions/.github/actions/install-tool"
+INSTALL_TOOL_ACTION: typ.Final = f"{SHARED_ACTIONS_PREFIX}.github/actions/install-tool"
+#: Revision of leynos/shared-actions pinned by both coverage workflows.
+SHARED_ACTIONS_PIN: typ.Final = "0eabb6bc07148981de5da395e30cd78d83f5c7c2"
 WORKFLOW_JOBS: typ.Final = (
     ("ci.yml", "build-test"),
     ("coverage-main.yml", "coverage-upload"),
@@ -47,6 +50,15 @@ def _coverage_step_index(steps: list[dict[str, object]]) -> int:
     ]
     assert len(matches) == 1, "exactly one shared coverage step is expected"
     return matches[0]
+
+
+def _run_step_indices(steps: list[dict[str, object]], command: str) -> list[int]:
+    """Return the indices of steps whose exact shell command is *command*."""
+    return [
+        index
+        for index, step in enumerate(steps)
+        if str(step.get("run", "")).strip() == command
+    ]
 
 
 @pytest.mark.parametrize(("workflow", "job"), WORKFLOW_JOBS)
@@ -83,23 +95,29 @@ def test_coverage_feature_inputs_match_the_preparation_single_source(
     steps = _job_steps(workflow, job, workflow_texts)
     coverage = steps[_coverage_step_index(steps)]
     inputs = of_type(coverage.get("with"), dict)
-    assert inputs.get("features") == "${{ env.COVERAGE_FEATURES }}"
+    assert inputs.get("features") == "${{ env.COVERAGE_FEATURES }}", (
+        "the coverage action must read the shared feature input"
+    )
     assert inputs.get("with-default-features") == (
         "${{ env.COVERAGE_WITH_DEFAULT_FEATURES }}"
+    ), "the coverage action must read the shared default-feature input"
+    assert inputs.get("use-cargo-nextest") == "${{ env.COVERAGE_USE_CARGO_NEXTEST }}", (
+        "the coverage action must read the shared nextest input"
     )
-    assert inputs.get("use-cargo-nextest") == "${{ env.COVERAGE_USE_CARGO_NEXTEST }}"
 
     document = parse_workflow(workflow, workflow_texts[workflow])
     jobs = of_type(document.get("jobs"), dict)
     env = of_type(of_type(jobs.get(job), dict).get("env"), dict)
-    assert env.get("COVERAGE_FEATURES") == COVERAGE_FEATURES
+    assert env.get("COVERAGE_FEATURES") == COVERAGE_FEATURES, (
+        "the workflow feature input must match the preparation source"
+    )
     assert (
         env.get("COVERAGE_WITH_DEFAULT_FEATURES")
         == str(COVERAGE_WITH_DEFAULT_FEATURES).lower()
-    )
+    ), "the workflow default-feature input must match the preparation source"
     assert (
         env.get("COVERAGE_USE_CARGO_NEXTEST") == str(COVERAGE_USE_CARGO_NEXTEST).lower()
-    )
+    ), "the workflow nextest input must match the preparation source"
 
 
 @pytest.mark.parametrize(("workflow", "job"), WORKFLOW_JOBS)
@@ -121,8 +139,12 @@ def test_each_coverage_lane_installs_the_pinned_llvm_cov_tool_before_preparing(
     )
     install = steps[install_indices[0]]
     inputs = of_type(install.get("with"), dict)
-    assert inputs.get("tool") == "cargo-llvm-cov"
-    assert inputs.get("version") == CARGO_LLVM_COV_VERSION
+    assert inputs.get("tool") == "cargo-llvm-cov", (
+        "the shared install step must install cargo-llvm-cov"
+    )
+    assert inputs.get("version") == CARGO_LLVM_COV_VERSION, (
+        "the installed cargo-llvm-cov version must match preparation"
+    )
     assert install_indices[0] < preparation_index, (
         f"{workflow}: install cargo-llvm-cov before preparation invokes it"
     )
@@ -131,57 +153,43 @@ def test_each_coverage_lane_installs_the_pinned_llvm_cov_tool_before_preparing(
         for reference in shared_actions_references({workflow: workflow_texts[workflow]})
         if reference.path == INSTALL_TOOL_ACTION
     ]
-    assert len(references) == 1
-    assert references[0].ref == "0eabb6bc07148981de5da395e30cd78d83f5c7c2"
+    assert len(references) == 1, (
+        "the workflow must reference the shared install-tool action once"
+    )
+    assert references[0].ref == SHARED_ACTIONS_PIN, (
+        "both workflows must pin the reviewed shared-actions revision"
+    )
+    assert re.fullmatch(r"[0-9a-f]{40}", references[0].ref), (
+        "the shared action reference must be a full commit SHA"
+    )
 
 
-def test_coverage_lanes_install_the_msrv_and_prefetch_locked_dependencies(
+@pytest.mark.parametrize(("workflow", "job"), WORKFLOW_JOBS)
+def test_locked_dependencies_are_prefetched_before_preparation(
+    workflow: str,
+    job: str,
     workflow_texts: dict[str, str],
 ) -> None:
-    """Both lanes provision the UI toolchain and prefetch before preparation."""
-    ci_steps = _job_steps("ci.yml", "build-test", workflow_texts)
-    ci_preparation = _coverage_step_index(ci_steps) - 1
-    ci_msrv = [
-        index
-        for index, step in enumerate(ci_steps)
-        if "rustup toolchain install" in str(step.get("run", ""))
-    ]
-    assert ci_msrv, "ci.yml build-test must install the manifest MSRV toolchain"
-    assert ci_msrv[0] < ci_preparation
-    main_steps = _job_steps(*CACHE_WRITER_JOB, workflow_texts)
-    main_preparation = _coverage_step_index(main_steps) - 1
-    main_msrv = [
-        index
-        for index, step in enumerate(main_steps)
-        if "rustup toolchain install" in str(step.get("run", ""))
-    ]
-    assert main_msrv, "coverage-main.yml must install the manifest MSRV toolchain"
-    assert main_msrv[0] < main_preparation
-    for workflow, steps, preparation in (
-        ("ci.yml", ci_steps, ci_preparation),
-        ("coverage-main.yml", main_steps, main_preparation),
-    ):
-        fetches = [
-            index
-            for index, step in enumerate(steps)
-            if str(step.get("run", "")).strip() == "cargo fetch --locked"
-        ]
-        assert fetches, f"{workflow}: locked dependencies must be prefetched"
-        assert fetches[0] < preparation, (
-            f"{workflow}: cargo fetch --locked must precede coverage preparation"
-        )
-    ci_contracts = [
-        index
-        for index, step in enumerate(ci_steps)
-        if str(step.get("run", "")).strip() == "make workflow-contracts"
-    ]
-    assert ci_contracts, "ci.yml must run the workflow contracts"
-    ci_fetches = [
-        index
-        for index, step in enumerate(ci_steps)
-        if str(step.get("run", "")).strip() == "cargo fetch --locked"
-    ]
-    assert ci_fetches[0] < ci_contracts[0], (
+    """Each lane fetches the locked workspace before nested preparation."""
+    steps = _job_steps(workflow, job, workflow_texts)
+    preparation = _coverage_step_index(steps) - 1
+    fetches = _run_step_indices(steps, "cargo fetch --locked")
+    assert fetches, f"{workflow}: locked dependencies must be prefetched"
+    assert fetches[0] < preparation, (
+        f"{workflow}: cargo fetch --locked must precede coverage preparation"
+    )
+
+
+def test_ci_fetches_locked_dependencies_before_workflow_contracts(
+    workflow_texts: dict[str, str],
+) -> None:
+    """The real nested-Cargo reuse test needs fetched locked dependencies."""
+    steps = _job_steps("ci.yml", "build-test", workflow_texts)
+    fetches = _run_step_indices(steps, "cargo fetch --locked")
+    contracts = _run_step_indices(steps, "make workflow-contracts")
+    assert fetches, "ci.yml build-test must prefetch locked dependencies"
+    assert contracts, "ci.yml build-test must run the workflow contracts"
+    assert fetches[0] < contracts[0], (
         "the real nested-Cargo reuse test needs fetched locked dependencies"
     )
 
@@ -198,7 +206,9 @@ def test_coverage_main_sets_up_uv_before_preparation(
         if "setup-uv" in str(step.get("uses", ""))
     ]
     assert uv, "coverage-main.yml must set up uv for make prepare-coverage-nested"
-    assert uv[0] < preparation
+    assert uv[0] < preparation, (
+        "coverage-main.yml must set up uv before nested preparation runs"
+    )
 
 
 def test_cache_writer_timeout_and_incomplete_seeding_status_are_explicit(
@@ -213,12 +223,22 @@ def test_cache_writer_timeout_and_incomplete_seeding_status_are_explicit(
     ]
     assert len(warm) == 1, "one best-effort cache writer step is expected"
     warm_index, warm_step = warm[0]
-    assert warm_step.get("id") == "warm-cache"
-    assert warm_step.get("continue-on-error") is True
-    assert warm_step.get("timeout-minutes") == 135
+    assert warm_step.get("id") == "warm-cache", (
+        "the optional cache writer must have a stable step identifier"
+    )
+    assert warm_step.get("continue-on-error") is True, (
+        "initial cache seeding must not fail the lane"
+    )
+    assert warm_step.get("timeout-minutes") == 135, (
+        "cache seeding must stay bounded below the job deadline"
+    )
     status = steps[warm_index + 1]
-    assert status.get("name") == "Report cache-seeding status"
+    assert status.get("name") == "Report cache-seeding status", (
+        "the cache writer must end with an explicit status step"
+    )
     assert status.get("if") == (
         "always() && steps.setup-rust.outputs.sccache-status != 'fallback'"
+    ), "the status step must describe only the intended cache-writer path"
+    assert "incomplete cache seeding" in str(status.get("run", "")), (
+        "the status step must explain incomplete cache seeding"
     )
-    assert "incomplete cache seeding" in str(status.get("run", ""))

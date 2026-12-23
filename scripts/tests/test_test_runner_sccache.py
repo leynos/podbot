@@ -48,14 +48,28 @@ _FAKE_SCCACHE_SCRIPT = textwrap.dedent(
     ("wrapper", "expected"),
     [
         ("/usr/bin/sccache", ("/usr/bin/sccache", "--start-server")),
+        ("/opt/build tools/sccache", ("/opt/build tools/sccache", "--start-server")),
         (
-            "/opt/cache/sccache --cache-size 2G",
-            ("/opt/cache/sccache", "--cache-size", "2G", "--start-server"),
+            "/home/o'brien/bin/sccache",
+            ("/home/o'brien/bin/sccache", "--start-server"),
         ),
+        (
+            r"C:\tools\sccache.exe",
+            (r"C:\tools\sccache.exe", "--start-server"),
+        ),
+        ("/opt/cache/sccache --cache-size 2G", None),
         ("ccache", None),
         ("", None),
     ],
-    ids=["path", "arguments", "other-wrapper", "unset"],
+    ids=[
+        "path",
+        "path-with-space",
+        "path-with-apostrophe",
+        "windows-path",
+        "arguments-are-not-a-path",
+        "other-wrapper",
+        "unset",
+    ],
 )
 def test_sccache_start_command_detects_only_sccache_wrappers(
     wrapper: str, expected: tuple[str, ...] | None
@@ -65,6 +79,27 @@ def test_sccache_start_command_detects_only_sccache_wrappers(
         sccache_module.configured_sccache_start_command({"RUSTC_WRAPPER": wrapper})
         == expected
     ), "only an sccache wrapper should receive the server-start command"
+
+
+@pytest.mark.parametrize(
+    ("previous_wrapper", "expected"),
+    [
+        ("/opt/cache/sccache", ("/opt/cache/sccache", "--start-server")),
+        ("/bin/admission", None),
+    ],
+    ids=["sccache", "other-wrapper"],
+)
+def test_coverage_wrapper_uses_preexisting_sccache_wrapper(
+    previous_wrapper: str, expected: tuple[str, ...] | None
+) -> None:
+    """cargo-llvm-cov's pre-existing wrapper still prestart configured sccache."""
+    environment = {
+        "RUSTC_WRAPPER": "/bin/cargo-llvm-cov",
+        "__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING": previous_wrapper,
+    }
+    assert sccache_module.configured_sccache_start_command(environment) == expected, (
+        "coverage preparation must prestart sccache named by the previous wrapper"
+    )
 
 
 def test_sccache_start_disables_server_idle_shutdown(
