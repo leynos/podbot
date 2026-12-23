@@ -14,7 +14,8 @@ from __future__ import annotations
 import pathlib
 import re
 import shlex
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 
 #: Variables ``cargo llvm-cov show-env`` prints that must not leak into the
 #: build environment, matching the pinned shared coverage action.
@@ -128,25 +129,44 @@ def _uses_cranelift_backend(manifest_path: pathlib.Path) -> bool:
         search_dir = parent
 
 
+def _is_profile_section(section: str) -> bool:
+    """Return whether a manifest section header configures a Cargo profile."""
+    return section == "profile" or section.startswith("profile.")
+
+
+def _section_name(line: str) -> str | None:
+    """Return the header name when the line opens a manifest section."""
+    match = _PROFILE_SECTION.match(line)
+    return None if match is None else match["section"]
+
+
+def _is_ignored_manifest_line(line: str) -> bool:
+    """Return whether a manifest line is blank, a comment, or a `//` marker."""
+    stripped = line.strip()
+    return not stripped or stripped.startswith(("#", "//"))
+
+
+def _profile_lines(content: str) -> Iterator[str]:
+    """Yield manifest lines that belong to a Cargo profile section."""
+    in_profile_section = False
+    for line in content.splitlines():
+        section = _section_name(line)
+        if section is not None:
+            in_profile_section = _is_profile_section(section)
+        elif in_profile_section and not _is_ignored_manifest_line(line):
+            yield line
+
+
 def _manifest_uses_cranelift_backend(manifest_path: pathlib.Path) -> bool:
     """Return whether any manifest profile section selects Cranelift."""
     try:
         content = manifest_path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         return False
-    in_profile_section = False
-    for line in content.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith(("#", "//")):
-            continue
-        section_match = _PROFILE_SECTION.match(line)
-        if section_match is not None:
-            section = section_match["section"]
-            in_profile_section = section == "profile" or section.startswith("profile.")
-            continue
-        if in_profile_section and _MANIFEST_CRANELIFT.match(stripped):
-            return True
-    return False
+    return any(
+        _MANIFEST_CRANELIFT.match(line.strip()) is not None
+        for line in _profile_lines(content)
+    )
 
 
 def coverage_backend_overrides(manifest_path: pathlib.Path) -> dict[str, str]:
@@ -177,6 +197,31 @@ def normalize_profile_name(profile_name: str) -> str:
     return _NEXTEST_MODULE_SIGNATURE.sub("%m", profile_name)
 
 
+def _reject_separate_build_directory(printed: Mapping[str, str]) -> None:
+    """Reject show-env output whose build directory differs from its target."""
+    build_dir = printed.get("CARGO_LLVM_COV_BUILD_DIR")
+    target_root = printed.get("CARGO_LLVM_COV_TARGET_DIR")
+    if build_dir is None or build_dir == target_root:
+        return
+    message = (
+        "coverage preparation does not support a separate Cargo build "
+        "(build.build-dir); cargo-llvm-cov reports "
+        f"{build_dir!r} apart from its target directory"
+    )
+    raise ValueError(message)
+
+
+def _coverage_target_directory(
+    target_root: str | None,
+    working_directory: pathlib.Path | None,
+) -> pathlib.Path:
+    """Resolve the effective llvm-cov target directory from show-env."""
+    target_base = pathlib.Path(target_root or "target")
+    if not target_base.is_absolute() and working_directory is not None:
+        target_base = working_directory / target_base
+    return target_base / LLVM_COV_TARGET_SUBDIR
+
+
 def build_coverage_environment(
     printed: Mapping[str, str],
     manifest_path: pathlib.Path,
@@ -191,22 +236,13 @@ def build_coverage_environment(
         If ``show-env`` reports a separate Cargo build directory, as a configured
         ``build.build-dir`` would; the shared action rejects that combination.
     """
-    build_dir = printed.get("CARGO_LLVM_COV_BUILD_DIR")
-    target_root = printed.get("CARGO_LLVM_COV_TARGET_DIR")
-    if build_dir is not None and build_dir != target_root:
-        message = (
-            "coverage preparation does not support a separate Cargo build "
-            "(build.build-dir); cargo-llvm-cov reports "
-            f"{build_dir!r} apart from its target directory"
-        )
-        raise ValueError(message)
+    _reject_separate_build_directory(printed)
     environment = {
         key: value for key, value in printed.items() if key not in SHOW_ENV_LEAKS
     }
-    target_base = pathlib.Path(target_root or "target")
-    if not target_base.is_absolute() and working_directory is not None:
-        target_base = working_directory / target_base
-    target_directory = target_base / LLVM_COV_TARGET_SUBDIR
+    target_directory = _coverage_target_directory(
+        printed.get("CARGO_LLVM_COV_TARGET_DIR"), working_directory
+    )
     profile_name = pathlib.Path(environment.get("LLVM_PROFILE_FILE", "")).name
     if profile_name:
         environment["LLVM_PROFILE_FILE"] = str(
@@ -284,7 +320,24 @@ def _environment_flag(
     raise ValueError(message)
 
 
-def coverage_inputs(inherited: Mapping[str, str]) -> tuple[str, bool, bool]:
+@dataclass(frozen=True)
+class CoverageSelection:
+    """Coverage feature and harness inputs shared with the coverage action."""
+
+    features: str = COVERAGE_FEATURES
+    with_default_features: bool = COVERAGE_WITH_DEFAULT_FEATURES
+    use_cargo_nextest: bool = COVERAGE_USE_CARGO_NEXTEST
+
+    def arguments(self) -> list[str]:
+        """Return the plain-libtest Cargo selection for these inputs."""
+        return selection_arguments(
+            self.features,
+            with_default_features=self.with_default_features,
+            use_cargo_nextest=self.use_cargo_nextest,
+        )
+
+
+def coverage_inputs(inherited: Mapping[str, str]) -> CoverageSelection:
     """Return the coverage features, default-feature switch and nextest switch.
 
     The environment values are the same ones the workflows pass to the shared
@@ -293,7 +346,7 @@ def coverage_inputs(inherited: Mapping[str, str]) -> tuple[str, bool, bool]:
     Examples
     --------
     >>> coverage_inputs({})
-    ('internal', True, False)
+    CoverageSelection(features='internal', with_default_features=True, use_cargo_nextest=False)
     """
     features = inherited.get(COVERAGE_FEATURES_VARIABLE, COVERAGE_FEATURES)
     with_default = _environment_flag(
@@ -306,16 +359,17 @@ def coverage_inputs(inherited: Mapping[str, str]) -> tuple[str, bool, bool]:
         COVERAGE_USE_CARGO_NEXTEST_VARIABLE,
         default=COVERAGE_USE_CARGO_NEXTEST,
     )
-    return features, with_default, use_nextest
+    return CoverageSelection(
+        features=features,
+        with_default_features=with_default,
+        use_cargo_nextest=use_nextest,
+    )
 
 
 def runner_arguments(
     manifest_path: pathlib.Path,
     target_directory: pathlib.Path,
-    features: str = COVERAGE_FEATURES,
-    *,
-    with_default_features: bool = COVERAGE_WITH_DEFAULT_FEATURES,
-    use_cargo_nextest: bool = COVERAGE_USE_CARGO_NEXTEST,
+    selection: CoverageSelection | None = None,
 ) -> list[str]:
     """Return the runner arguments for the coverage preparation mode.
 
@@ -331,16 +385,12 @@ def runner_arguments(
     >>> arguments[arguments.index("--features") + 1]
     'internal'
     """
-    selection = selection_arguments(
-        features,
-        with_default_features=with_default_features,
-        use_cargo_nextest=use_cargo_nextest,
-    )
+    selected = CoverageSelection() if selection is None else selection
     return [
         "--manifest-path",
         str(manifest_path),
         "--workspace",
         "--target-dir",
         str(target_directory),
-        *selection,
+        *selected.arguments(),
     ]

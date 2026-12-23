@@ -19,6 +19,7 @@ import shlex
 import subprocess
 import sys
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 from coverage_environment import (
     REJECTED_INHERITED_DIRECTORIES,
@@ -123,6 +124,74 @@ def _fail(message: str, inherited: Mapping[str, str] | None = None) -> int:
     return 2
 
 
+class _PreparationFailure(Exception):
+    """An actionable failure that stops coverage preparation before the runner."""
+
+
+def _show_env_output(
+    cargo_command: tuple[str, ...],
+    manifest_path: pathlib.Path,
+    inherited: Mapping[str, str],
+    working: pathlib.Path,
+) -> str:
+    """Return show-env output or fail with the actionable invocation error."""
+    try:
+        status, stdout, stderr = _show_env(
+            cargo_command, manifest_path, inherited, working
+        )
+    except OSError as exc:
+        message = f"could not run cargo llvm-cov show-env: {exc}"
+        raise _PreparationFailure(message) from exc
+    if status != 0:
+        if stderr:
+            sys.stderr.write(redact_diagnostic_text(stderr, inherited))
+        message = f"cargo llvm-cov show-env exited with status {status}"
+        raise _PreparationFailure(message)
+    return stdout
+
+
+@dataclass(frozen=True)
+class _PreparationContext:
+    """Manifest, environment and working directory for one preparation run."""
+
+    manifest_path: pathlib.Path
+    manifest: pathlib.Path
+    inherited: Mapping[str, str]
+    working: pathlib.Path
+    cargo_command: tuple[str, ...]
+
+
+def _preparation_environment(
+    context: _PreparationContext,
+) -> tuple[dict[str, str], pathlib.Path, list[str]]:
+    """Derive the runner environment, target directory and selection arguments."""
+    try:
+        selection = coverage_inputs(context.inherited)
+    except ValueError as exc:
+        raise _PreparationFailure(str(exc)) from exc
+    stdout = _show_env_output(
+        context.cargo_command,
+        context.manifest_path,
+        context.inherited,
+        context.working,
+    )
+    try:
+        printed = parse_show_env(stdout)
+        coverage_environment, target_directory = build_coverage_environment(
+            printed, context.manifest, working_directory=context.working
+        )
+        runner_args = runner_arguments(
+            context.manifest_path, target_directory, selection
+        )
+    except ValueError as exc:
+        raise _PreparationFailure(str(exc)) from exc
+    return (
+        runner_environment(context.inherited, coverage_environment),
+        target_directory,
+        runner_args,
+    )
+
+
 def _runner_command(
     runner_python: str,
     cargo_command: tuple[str, ...],
@@ -153,53 +222,23 @@ def main(
     parsed = _parse_arguments([] if arguments is None else arguments)
     inherited = os.environ if environment is None else environment
     working = pathlib.Path.cwd() if working_directory is None else working_directory
-    manifest_path = pathlib.Path(parsed.manifest_path)
     preflight = _preflight(inherited)
     if preflight is not None:
         return _fail(preflight, inherited)
+    manifest_path = pathlib.Path(parsed.manifest_path)
     manifest = manifest_path if manifest_path.is_absolute() else working / manifest_path
     cargo_command = _cargo_command(inherited)
+    context = _PreparationContext(
+        manifest_path, manifest, inherited, working, cargo_command
+    )
     try:
-        features, with_default, use_nextest = coverage_inputs(inherited)
-    except ValueError as exc:
-        return _fail(str(exc), inherited)
-    try:
-        status, stdout, stderr = _show_env(
-            cargo_command, manifest_path, inherited, working
-        )
-    except OSError as exc:
-        return _fail(f"could not run cargo llvm-cov show-env: {exc}", inherited)
-    if status != 0:
-        if stderr:
-            sys.stderr.write(redact_diagnostic_text(stderr, inherited))
-        return _fail(f"cargo llvm-cov show-env exited with status {status}", inherited)
-    try:
-        printed = parse_show_env(stdout)
-        coverage_environment, target_directory = build_coverage_environment(
-            printed, manifest, working_directory=working
-        )
-    except ValueError as exc:
-        return _fail(str(exc), inherited)
-    runner_env = runner_environment(inherited, coverage_environment)
-    try:
-        arguments_for_runner = runner_arguments(
-            manifest_path,
-            target_directory,
-            features,
-            with_default_features=with_default,
-            use_cargo_nextest=use_nextest,
-        )
-    except ValueError as exc:
+        runner_env, target_directory, runner_args = _preparation_environment(context)
+    except _PreparationFailure as exc:
         return _fail(str(exc), inherited)
     command = _runner_command(
-        sys.executable, cargo_command, parsed.timeout, arguments_for_runner
+        sys.executable, cargo_command, parsed.timeout, runner_args
     )
-    completed = subprocess.run(
-        command,
-        cwd=working,
-        env=runner_env,
-        check=False,
-    )
+    completed = subprocess.run(command, cwd=working, env=runner_env, check=False)
     if completed.returncode != 0:
         return completed.returncode
     print(

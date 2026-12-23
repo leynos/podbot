@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import pathlib
 import typing as typ
+from dataclasses import dataclass
 
 import pytest
 import test_runner
@@ -161,23 +162,34 @@ def test_preparation_skips_plans_that_cannot_execute_fixtures(
     )
 
 
+@dataclass(frozen=True)
+class PreparationFailureCase:
+    """Configuration, expected status and stage label for one failure test."""
+
+    configuration: FakeCargoConfiguration
+    expected_status: int
+    stage: str
+
+
 @pytest.mark.parametrize(
-    ("configuration", "expected_status", "stage"),
+    "case",
     [
-        (FakeCargoConfiguration(build_exit=19), 19, "stage=build"),
-        (FakeCargoConfiguration(test_exit=17), 17, "stage=harness execution"),
+        PreparationFailureCase(
+            FakeCargoConfiguration(build_exit=19), 19, "stage=build"
+        ),
+        PreparationFailureCase(
+            FakeCargoConfiguration(test_exit=17), 17, "stage=harness execution"
+        ),
     ],
     ids=["build-failure", "harness-failure"],
 )
 def test_preparation_failure_reports_stage_and_propagates_status(
     runner_harness: RunnerExecutionHarness,
     capsys: pytest.CaptureFixture[str],
-    configuration: FakeCargoConfiguration,
-    expected_status: int,
-    stage: str,
+    case: PreparationFailureCase,
 ) -> None:
     """Preparation failure names its phase, harness, stage and elapsed time."""
-    environment = runner_harness.fake_environment(configuration)
+    environment = runner_harness.fake_environment(case.configuration)
 
     status = test_runner.main(
         [
@@ -191,9 +203,11 @@ def test_preparation_failure_reports_stage_and_propagates_status(
     )
 
     error = capsys.readouterr().err
-    assert status == expected_status, "preparation must preserve the failing status"
+    assert status == case.expected_status, (
+        "preparation must preserve the failing status"
+    )
     assert "preparation failed for podbot:compile_contract" in error
-    assert stage in error, "the failing stage must be named"
+    assert case.stage in error, "the failing stage must be named"
     assert "after " in error and " with status " in error, (
         "the failure must report elapsed time and status"
     )
@@ -258,12 +272,22 @@ def test_offline_preparation_failure_reports_remediation(
     assert "cargo fetch --locked" in error
 
 
-def test_locked_preparation_failure_does_not_claim_offline_failure(
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("--locked", FakeCargoConfiguration(build_exit=19), 19),
+        ("--offline", FakeCargoConfiguration(test_exit=17), 17),
+    ],
+    ids=["locked-build-failure", "offline-harness-failure"],
+)
+def test_failures_without_offline_dependency_problem_get_no_prefetch_advice(
     runner_harness: RunnerExecutionHarness,
     capsys: pytest.CaptureFixture[str],
+    case: tuple[str, FakeCargoConfiguration, int],
 ) -> None:
-    """A locked build can still fetch, so it gets no offline-only advice."""
-    environment = runner_harness.fake_environment(FakeCargoConfiguration(build_exit=19))
+    """A locked build can still fetch, and a fixture failure is not missing input."""
+    flag, configuration, expected_status = case
+    environment = runner_harness.fake_environment(configuration)
 
     status = test_runner.main(
         [
@@ -271,38 +295,14 @@ def test_locked_preparation_failure_does_not_claim_offline_failure(
             environment["FAKE_CARGO"],
             "--prepare-nested",
             "--",
-            "--locked",
+            flag,
             "--test",
             "compile_contract",
         ]
     )
 
     error = capsys.readouterr().err
-    assert status == 19
-    assert "cargo fetch --locked" not in error
-
-
-def test_offline_harness_failure_does_not_claim_dependency_failure(
-    runner_harness: RunnerExecutionHarness,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """A fixture execution failure under --offline gets no prefetch advice."""
-    environment = runner_harness.fake_environment(FakeCargoConfiguration(test_exit=17))
-
-    status = test_runner.main(
-        [
-            "--cargo",
-            environment["FAKE_CARGO"],
-            "--prepare-nested",
-            "--",
-            "--offline",
-            "--test",
-            "compile_contract",
-        ]
-    )
-
-    error = capsys.readouterr().err
-    assert status == 17
+    assert status == expected_status
     assert "cargo fetch --locked" not in error
 
 

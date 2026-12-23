@@ -120,6 +120,29 @@ def _environment(target: pathlib.Path, fixture: pathlib.Path) -> dict[str, str]:
     return environment
 
 
+def _is_ui_executable_message(message: Mapping[str, object]) -> bool:
+    """Return whether a Cargo JSON message names the built ui executable."""
+    target = message.get("target")
+    has_ui_target = isinstance(target, Mapping) and target.get("name") == "ui"
+    return (
+        message.get("reason") == "compiler-artifact"
+        and has_ui_target
+        and bool(message.get("executable"))
+    )
+
+
+def _emitted_executable(output: str) -> pathlib.Path:
+    """Return the ui harness path from Cargo's JSON message stream."""
+    for line in output.splitlines():
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(message, Mapping) and _is_ui_executable_message(message):
+            return pathlib.Path(str(message["executable"]))
+    raise AssertionError("cargo emitted no executable for the ui harness")
+
+
 def _build_harness(
     fixture: pathlib.Path,
     target: pathlib.Path,
@@ -148,18 +171,7 @@ def _build_harness(
         timeout=BUILD_TIMEOUT_SECONDS,
     )
     assert completed.returncode == 0, completed.stderr
-    for line in completed.stdout.splitlines():
-        try:
-            message = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if (
-            message.get("reason") == "compiler-artifact"
-            and message.get("target", {}).get("name") == "ui"
-            and message.get("executable")
-        ):
-            return pathlib.Path(message["executable"])
-    raise AssertionError("cargo emitted no executable for the ui harness")
+    return _emitted_executable(completed.stdout)
 
 
 def _run_harness(

@@ -58,14 +58,19 @@ def test_environment_flag_rejects_invalid_values_with_the_variable_name() -> Non
 
 def test_coverage_inputs_read_the_shared_workflow_variables() -> None:
     """Preparation and the coverage action resolve the same feature selection."""
-    assert env.coverage_inputs({}) == ("internal", True, False)
-    assert env.coverage_inputs(
+    assert env.coverage_inputs({}) == env.CoverageSelection(
+        features="internal", with_default_features=True, use_cargo_nextest=False
+    )
+    custom = env.coverage_inputs(
         {
             "COVERAGE_FEATURES": "experimental",
             "COVERAGE_WITH_DEFAULT_FEATURES": "false",
             "COVERAGE_USE_CARGO_NEXTEST": "off",
         }
-    ) == ("experimental", False, False)
+    )
+    assert custom.features == "experimental"
+    assert custom.with_default_features is False
+    assert custom.use_cargo_nextest is False
 
 
 def test_runner_environment_preserves_inherited_compiler_flags_and_wrappers() -> None:

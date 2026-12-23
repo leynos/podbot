@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import time
 import typing as typ
+from dataclasses import dataclass
 
 from test_runner_cargo import (
     create_test_runtime_environment,
@@ -31,7 +32,9 @@ def run_nested_target(
     key = (target.package_id, target.name)
     status, messages = _build_nested_target(context, plan, target, phase=phase)
     if status != 0:
-        _report_stage_failure(context, phase, target, "build", started, status)
+        _report_stage_failure(
+            context, StageFailure(phase, target, "build", started, status)
+        )
         report_offline_remediation(context.environment, plan.options, phase=phase)
         return status
     try:
@@ -41,16 +44,13 @@ def run_nested_target(
             "test runner: " + redact_diagnostic_text(str(exc), context.environment),
             file=sys.stderr,
         )
-        _report_stage_failure(context, phase, target, "artefact selection", started, 2)
+        _report_stage_failure(
+            context, StageFailure(phase, target, "artefact selection", started, 2)
+        )
         return 2
     package = _selected_target_package(plan, target)
     if package is None:
-        message = (
-            "test runner: selected package "
-            f"{target.package_name} is missing from the test plan"
-        )
-        print(redact_diagnostic_text(message, context.environment), file=sys.stderr)
-        _report_stage_failure(context, phase, target, "package lookup", started, 2)
+        _report_package_lookup_failure(context, phase, target, started)
         return 2
     environment = create_test_runtime_environment(
         context, package, executable, messages
@@ -73,7 +73,8 @@ def run_nested_target(
     )
     if status != 0:
         _report_stage_failure(
-            context, phase, target, "harness execution", harness_started, status
+            context,
+            StageFailure(phase, target, "harness execution", harness_started, status),
         )
     else:
         elapsed = time.monotonic() - started
@@ -85,20 +86,25 @@ def run_nested_target(
     return status
 
 
-def _report_stage_failure(
-    context: TestRunnerContext,
-    phase: str,
-    target: Target,
-    stage: str,
-    started: float,
-    status: int,
-) -> None:
+@dataclass(frozen=True)
+class StageFailure:
+    """Identity, stage, start time and status of one nested-target failure."""
+
+    phase: str
+    target: Target
+    stage: str
+    started: float
+    status: int
+
+
+def _report_stage_failure(context: TestRunnerContext, failure: StageFailure) -> None:
     """Report phase, harness, elapsed time and failing stage on stderr."""
-    elapsed = time.monotonic() - started
+    elapsed = time.monotonic() - failure.started
     message = (
-        f"test runner: {phase} failed for "
-        f"{target.package_name}:{target.name} at stage={stage} "
-        f"after {elapsed:.1f}s with status {status}"
+        f"test runner: {failure.phase} failed for "
+        f"{failure.target.package_name}:{failure.target.name} "
+        f"at stage={failure.stage} after {elapsed:.1f}s "
+        f"with status {failure.status}"
     )
     print(
         redact_diagnostic_text(message, context.environment),
@@ -169,6 +175,23 @@ def _nested_build_command(
         "--no-run",
         "--message-format=json-render-diagnostics",
     ]
+
+
+def _report_package_lookup_failure(
+    context: TestRunnerContext,
+    phase: str,
+    target: Target,
+    started: float,
+) -> None:
+    """Explain that the selected package is missing from the test plan."""
+    message = (
+        "test runner: selected package "
+        f"{target.package_name} is missing from the test plan"
+    )
+    print(redact_diagnostic_text(message, context.environment), file=sys.stderr)
+    _report_stage_failure(
+        context, StageFailure(phase, target, "package lookup", started, 2)
+    )
 
 
 def _selected_target_package(
