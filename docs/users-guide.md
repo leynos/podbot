@@ -954,11 +954,25 @@ The default command tests all workspace targets with all features enabled. Set
 `BUILD_JOBS` controls Cargo's build parallelism. `RUST_FLAGS` is forwarded to
 Rust as `RUSTFLAGS` and defaults to `-D warnings`.
 
-The run deadline defaults to 1800 seconds. Set `TEST_TIMEOUT` when invoking
-Make, or `PODBOT_TEST_TIMEOUT` in the environment. A timeout returns status
-124; an interrupt returns 128 plus the signal number. On a timeout or
-interrupt, the runner reports its owned process tree and cleans up only that
-tree. See the
+`make test` first runs `prepare-nested-tests`, which prepares the selected
+nested-Cargo UI harnesses and their real trybuild fixtures outside the timed
+verification pass. Preparation uses the same Cargo command, compiler flags,
+features, wrappers and build directory as verification; a narrow selection that
+reaches no UI harness, `--no-run`, and libtest `--list` are successful no-ops.
+If preparation fails, the gate fails and verification does not start. Run
+`make prepare-nested-tests` directly to warm the trees explicitly. Prepared
+trees are reused on later runs; Cargo rebuilds affected output when inputs
+change. When all harnesses using a build directory have exited, its
+`ui-verification` subtree may be removed to reclaim disk space; never remove a
+live lock file or directory still in use.
+
+The verification deadline defaults to 1800 seconds. Set `TEST_TIMEOUT` when
+invoking Make, or `PODBOT_TEST_TIMEOUT` in the environment. Preparation has a
+separate 3600-second default: set `TEST_PREP_TIMEOUT`, or
+`PODBOT_TEST_PREP_TIMEOUT`. Timeouts return status 124; interrupts return 128
+plus the signal number. On a timeout or interrupt, the runner reports its owned
+process tree and cleans up only that tree. Offline preparation failures advise
+running `cargo fetch --locked` before retrying. See the
 [developer's guide](developers-guide.md#23-supported-test-orchestration) for
 the phase layout and diagnostic details.
 

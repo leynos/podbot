@@ -40,12 +40,10 @@ jobs:
       || github.event.pull_request.user.login == 'dependabot[bot]')
       && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     # An Ubicloud runner is a self-hosted just-in-time runner with no
-    # six-hour hosted cap. Provisional: sized for the first, cold run on
-    # Ubicloud, and held 15 minutes above the 1,800 s cargo watchdog below so
-    # the watchdog, not this ceiling, ends a stalled run and the diagnostics
-    # after the coverage step still run. Tightened to twice a measured warm
-    # Ubicloud run once one exists, and never below the watchdog plus setup.
-    timeout-minutes: 45
+    # six-hour hosted cap. The 16,200 s ceiling covers the 3,600 s preparation
+    # and 1,800 s coverage watchdog, plus the best-effort cache writer and
+    # setup and reporting headroom.
+    timeout-minutes: 270
     # The CodeScene token lives in this environment, whose deployment policy
     # admits `main` alone; the codescene environment contract holds it to
     # this job.
@@ -55,6 +53,11 @@ jobs:
     env:
       CARGO_TERM_COLOR: always
       BUILD_PROFILE: debug
+      # One source for the feature selection shared by preparation and the
+      # coverage action.
+      COVERAGE_FEATURES: internal
+      COVERAGE_WITH_DEFAULT_FEATURES: 'true'
+      COVERAGE_USE_CARGO_NEXTEST: 'false'
       # The same stated budget as ci.yml's build-test, for the same
       # reason: this job runs the coverage action once, with
       # `use-cargo-nextest: 'false'`, so the watchdog is the only timer
@@ -93,13 +96,33 @@ jobs:
           fi
           case "$msrv" in *.*.*) ;; *) msrv="$msrv.0" ;; esac
           rustup toolchain install "$msrv" --profile minimal --no-self-update
+      - name: Setup uv
+        uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - name: Fetch dependencies
+        # Prepares every locked dependency for coverage preparation and the
+        # UI fixtures' nested Cargo calls. Needs a committed Cargo.lock.
+        run: cargo fetch --locked
+      - name: Install cargo-llvm-cov
+        # Uses the same pinned tool manifest and resolver as the shared
+        # coverage action, installing the 0.9.0 binary into the shared
+        # Cargo bin directory before preparation needs show-env.
+        uses: leynos/shared-actions/.github/actions/install-tool@0eabb6bc07148981de5da395e30cd78d83f5c7c2
+        with:
+          tool: cargo-llvm-cov
+          version: '0.9.0'
+      - name: Prepare nested UI harnesses for coverage
+        # Required preparation: the coverage action's build-only mode never
+        # executes trybuild fixtures, and its timed run must reuse these
+        # per-test trees instead of compiling them under its own deadline.
+        run: make prepare-coverage-nested
       - name: Test and Measure Coverage
         uses: leynos/shared-actions/.github/actions/generate-coverage@0eabb6bc07148981de5da395e30cd78d83f5c7c2
         with:
-          features: internal
+          features: ${{ env.COVERAGE_FEATURES }}
+          with-default-features: ${{ env.COVERAGE_WITH_DEFAULT_FEATURES }}
           output-path: lcov.info
           format: lcov
-          use-cargo-nextest: 'false'
+          use-cargo-nextest: ${{ env.COVERAGE_USE_CARGO_NEXTEST }}
           with-ratchet: 'true'
       - name: Read the compiler cache
         # One definition for the report, the JSON write, the health check and
@@ -152,9 +175,27 @@ jobs:
         continue-on-error: true
         uses: leynos/shared-actions/.github/actions/install-whitaker@0eabb6bc07148981de5da395e30cd78d83f5c7c2
       - name: Warm the pull-request compiler cache
+        id: warm-cache
         if: steps.setup-rust.outputs.sccache-status != 'fallback'
         continue-on-error: true
-        # A cold warm-up took the job to 43 of its 45 minutes. Cut off here, it
+        # A cold warm-up also prepares nested UI trees now; cut off here, it
         # has still saved each result it built, so the next run gets further.
-        timeout-minutes: 20
+        timeout-minutes: 135
         run: make warm-cache
+      - name: Report cache-seeding status
+        # The cache writer is best effort and must never replace the upload or
+        # ratchet result, but an incomplete seeding must be visible as such.
+        if: always() && steps.setup-rust.outputs.sccache-status != 'fallback'
+        env:
+          WARM_CACHE_OUTCOME: ${{ steps.warm-cache.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "$WARM_CACHE_OUTCOME" != 'success' ]]; then
+            message="incomplete cache seeding (warm-cache outcome=${WARM_CACHE_OUTCOME:-not_run})"
+            echo "::warning title=compiler cache seeding::${message}"
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              printf '%s\n' "Cache seeding: ${message}" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            echo "::notice title=compiler cache seeding::cache seeding completed"
+          fi

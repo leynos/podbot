@@ -8,7 +8,9 @@
   operator interface; the [developer's guide](developers-guide.md) documents
   maintenance and recovery. The
   [issue 188 investigation](cargo-package-cache-investigation.md) records
-  observations about the triggering Cargo lock condition.
+  observations about the triggering Cargo lock condition. Preparation, reuse
+  and coverage-entry decisions are recorded in
+  [ADR 010](adrs/adr-0010-prepare-nested-cargo-before-timed-ui-verification.md).
 
 ## 1. Problem and goal
 
@@ -34,15 +36,15 @@ establish the cause of the original lock wait.
   has exited and the runner has selected the exact current-build artefact.
 - Preserve Cargo options, package and target selection, test filters, harness
   arguments, and the selected fail-fast policy.
-- Bound a test run with one deadline and clean up only processes owned by the
-  runner. Do not terminate unrelated Cargo work.
+- Bound preparation and verification with separate deadlines and clean up only
+  processes owned by the runner. Do not terminate unrelated Cargo work.
 - Keep diagnostics bounded and redact configured secret values. Sccache log
   excerpts must not upload or expose raw logs.
-- Keep the coverage action outside this runner; its target selection is a
-  separate workflow contract.
+- Run preparation in the same environment as the verification or coverage
+  entry point that follows it.
 
 Diagnosing or changing Cargo's internal package-cache locking, replacing the
-shared Cargo cache, and moving coverage builds into this runner are non-goals.
+shared Cargo cache, and replacing the shared coverage action are non-goals.
 
 ## 3. Architecture and phase flow
 
@@ -78,7 +80,24 @@ Doctests remain an ordinary Cargo phase because Cargo owns their harness
 generation and execution. The runner does not translate them into registered
 test executables.
 
-### 3.1. Synchronous UI verification
+### 3.1. Preparation and reuse
+
+`--prepare-nested` parses the same Cargo and libtest arguments, resolves the
+same metadata and target plan, and runs only the nested-target phase. It exits
+successfully without building for `--no-run`, libtest `--list`/`--list=...`, or
+a selection that reaches no registered harness. It cannot be combined with
+`--supervise`. `make test` depends on `prepare-nested-tests`, which invokes
+this mode through the same runner definition and `TEST_FLAGS` as verification;
+a failed preparation stops Make before verification starts.
+
+Preparation executes the real harnesses and trybuild fixtures into each test's
+locked `ui-verification` tree, so Cargo fingerprints decide reuse and
+invalidation. Distinct tests retain distinct generated `Cargo.toml` files.
+Cargo invalidates affected artefacts when sources, dependencies, lockfile
+entries, features, flags, toolchain or coverage settings change, while the
+shared Cargo cache and compiler-admission wrapper remain in use.
+
+### 3.2. Synchronous UI verification
 
 The registered nested targets `compile_contract` and `cli_feature_gating` share
 `tests/test_utils/ui_verification/mod.rs`. The runner still selects and
@@ -118,7 +137,9 @@ the child exits. Trybuild derives its generated package directory and nested
 Cargo target directory from Cargo metadata, so different tests compile in
 parallel into separate trees while repeated runs of one test coordinate access
 to a reusable warm tree. The operating system releases the lock if the parent
-exits unexpectedly.
+exits unexpectedly. A waiter may wait up to the default 3,600-second
+preparation budget for a cold sibling tree, while the active runner's own
+whole-suite deadline (1,800 seconds for verification) still bounds the run.
 
 Encoded flags take precedence over ordinary flags. The private parser removes
 only recognized development backend, frontend, linker and warning-policy
@@ -162,12 +183,13 @@ cleanup path. Process-tree readers observe current state without refreshing it
 implicitly. Cleanup applies only to the root and descendants owned by this
 runner.
 
-One monotonic deadline covers the runner's phases. The default is 1800 seconds.
-An explicit `TEST_TIMEOUT` value takes precedence over the
-`PODBOT_TEST_TIMEOUT` environment fallback; when neither is set, the default
-applies. Timeout returns status 124, and an interrupt returns 128 plus its
-signal number. The supervisor retains the first terminal reason so later
-cleanup outcomes do not replace the reason that stopped the run.
+One monotonic deadline covers the runner's phases in either mode. Verification
+defaults to 1800 seconds: an explicit `TEST_TIMEOUT` takes precedence over the
+`PODBOT_TEST_TIMEOUT` environment fallback. Preparation defaults to 3600
+seconds: `TEST_PREP_TIMEOUT` takes precedence over `PODBOT_TEST_PREP_TIMEOUT`.
+Timeout returns status 124, and an interrupt returns 128 plus its signal
+number. The supervisor retains the first terminal reason so later cleanup
+outcomes do not replace the reason that stopped the run.
 
 The standalone `--supervise` mode applies the same deadline and ownership
 boundary to one supplied command. It does not split that command into Cargo
@@ -189,28 +211,41 @@ shared cache boundary, not a replacement for the runner's process report.
 
 ## 6. Coverage boundary
 
-The pull-request coverage workflow invokes the pinned shared
-`generate-coverage` action directly. It does not invoke `make test` or this
-runner, so its Cargo lifecycle and target selection are independent. At the
-current workflow configuration, all-target and doctest selection are left at
-the action defaults; the registered compile-contract harness is therefore not
-part of that coverage run. The developer's guide records the active action pin
-and inputs. Reassess this boundary when the action version or workflow inputs
-change.
+Both coverage workflows invoke the pinned shared `generate-coverage` action,
+which runs plain libtest through `cargo llvm-cov` over test targets, including
+the registered UI harnesses. Its build-only mode never executes trybuild
+fixtures, so it cannot prepare the per-test nested trees by itself. The
+workflow therefore runs the unguarded `make prepare-coverage-nested` step
+immediately before the action.
 
-The runner does not fetch dependencies. CI runs `cargo fetch --locked` in a
-step of its own before the runner, so that the tests' nested Cargo calls find
-every locked dependency cached; the fetch is outside the runner's deadline and
-process supervision, and the CI job's time limit bounds it.
+`scripts/prepare_coverage_nested.py` runs `cargo llvm-cov show-env` with the
+pinned tool version, applies the shared action's normalization (the
+`llvm-cov-target` directory, plain-libtest `%m` profile signature, dropped
+show-env-only variables, Cranelift backend overrides and unsets, and rejection
+of a separate build directory), and invokes the runner's preparation mode with
+the action's selected features. The action then reuses those trees during its
+timed fixture run. The developer's guide records the active action pin and
+inputs.
+
+The runner does not fetch dependencies. CI runs `cargo fetch --locked` before
+the workflow contracts (including their real nested-Cargo reuse regression) and
+before the runner's test and coverage preparation steps. The fetch is outside
+the preparation and verification deadlines and process supervision, and the CI
+job's time limit bounds it.
 
 ## 7. Validation and implementation map
 
-The Make dry-run contract tests verify runner invocation, timeout resolution,
-and option forwarding. Workflow-contract tests keep CI test lanes routed
-through Make and reject direct `cargo test` workflow steps. Python tests cover
-planning, target and artefact selection, phase ordering, diagnostics,
-terminal-state precedence, and process cleanup. The Rust suite retains the
-compile-contract tests that exercise the nested-Cargo boundary.
+The Make dry-run contract tests verify preparation ordering, shared selection
+and flags, preparation/verification timeout precedence, failure propagation,
+and coverage preparation's Cargo propagation. Workflow-contract tests keep CI
+test lanes routed through Make, require coverage preparation immediately before
+the coverage action, and reject direct `cargo test` workflow steps. Python
+tests cover planning, target and artefact selection, phase ordering,
+preparation diagnostics, coverage environment parity, and process cleanup. A
+real Cargo/trybuild regression verifies warm reuse and invalidation for source,
+dependency, lockfile, feature and compiler-flag changes. The Rust suite retains
+the compile-contract tests that exercise the nested-Cargo boundary, including
+distinct generated manifests for overlapping registrations.
 
 Implementation is grouped by responsibility under `scripts/test_runner*.py`.
 The private `test_runner_cargo_messages.py` module decodes Cargo JSON lines;

@@ -151,8 +151,11 @@ fn portable_component(segment: &str) -> Option<String> {
     Some(component)
 }
 
-/// Match the standard runner budget. The runner still owns its earlier deadline.
-const LOCK_BUDGET: Duration = Duration::from_secs(1800);
+/// Cover the default preparation budget so a cold sibling build can finish.
+///
+/// The active runner still enforces its own deadline, including verification's
+/// 30-minute default, before this wait can outlive the whole suite.
+const LOCK_BUDGET: Duration = Duration::from_secs(3600);
 
 /// Acquire both or neither so an ordinary build can always make progress.
 pub(super) fn acquire_pair(

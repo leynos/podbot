@@ -130,6 +130,7 @@ def fake_cargo_environment(
         "FAKE_BUILD_RETURNED": str(tmp_path / "build-returned"),
         "FAKE_TEST_ARGS": str(tmp_path / "test-args.json"),
         "FAKE_BUILD_EXIT": str(configuration.build_exit),
+        "FAKE_BUILD_SLEEP": "0.05",
         "FAKE_TEST_EXIT": str(configuration.test_exit),
         "FAKE_ORDINARY_EXIT": str(configuration.ordinary_exit),
         "FAKE_DOCTEST_EXIT": str(configuration.doctest_exit),
@@ -190,7 +191,7 @@ def _write_fake_cargo_program(cargo_path: pathlib.Path) -> None:
                         "filenames": [str(executable)],
                     }
                     print(json.dumps(message), flush=True)
-                time.sleep(0.05)
+                time.sleep(float(os.environ.get("FAKE_BUILD_SLEEP", "0.05")))
                 raise SystemExit(0)
             if "--doc" in args:
                 raise SystemExit(int(os.environ["FAKE_DOCTEST_EXIT"]))

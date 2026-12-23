@@ -30,15 +30,22 @@ jobs:
       || github.event.pull_request.user.login == 'dependabot[bot]')
       && 'ubuntu-latest' || 'ubicloud-standard-4' }}
     # An Ubicloud runner is a self-hosted just-in-time runner with no
-    # six-hour hosted cap, so the job states its own ceiling: twice the warm
-    # standard-4 run of 27 min (run 36563787701), rounded up to 55. It sits
-    # 25 minutes above the 1,800 s cargo watchdog.
-    timeout-minutes: 55
+    # six-hour hosted cap, so the job states its own ceiling: the two test
+    # lanes may each spend 3,600 s preparing nested harnesses plus 1,800 s
+    # verifying, and the coverage lane may spend 3,600 s preparing plus
+    # 1,800 s under the coverage action, with setup and reporting headroom.
+    # The 18,000 s ceiling covers those phase budgets plus setup headroom.
+    timeout-minutes: 300
     permissions:
       contents: read
     env:
       CARGO_TERM_COLOR: always
       BUILD_PROFILE: debug
+      # One source for the feature selection shared by preparation and the
+      # coverage action.
+      COVERAGE_FEATURES: internal
+      COVERAGE_WITH_DEFAULT_FEATURES: 'true'
+      COVERAGE_USE_CARGO_NEXTEST: 'false'
       # Pinned rather than inherited. `generate-coverage` defaults the
       # cargo watchdog to 1800 s, sized for a cold sccache store; stating
       # the same value here means a later change to the action's default
@@ -70,8 +77,28 @@ jobs:
           # restate the frontend and linker next to the warning policy for make
           # lint's cargo doc and clippy.
           rustflags: '-D warnings -Zthreads=8 -Clink-arg=-fuse-ld=mold'
+      # The UI verification tests resolve the MSRV toolchain through Rustup
+      # and never install it. Provision it explicitly before either test lane
+      # or coverage preparation starts.
+      - name: Install the MSRV toolchain
+        run: |
+          set -euo pipefail
+          msrv="$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '[.packages[].rust_version | select(. != null)][0] // empty')"
+          if [[ -z "$msrv" ]]; then
+            echo "::error::no package declares rust-version, so there is no MSRV to install" >&2
+            exit 1
+          fi
+          case "$msrv" in *.*.*) ;; *) msrv="$msrv.0" ;; esac
+          rustup toolchain install "$msrv" --profile minimal --no-self-update
       - name: Setup uv
         uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+      - name: Fetch dependencies
+        # Prepares every locked dependency for the real nested-Cargo reuse test
+        # in the workflow contracts and for tests that start their own cargo.
+        # Needs a committed Cargo.lock. See docs/developers-guide.md,
+        # "Supported test orchestration".
+        run: cargo fetch --locked
       # The contracts read `.github/workflows` and need no Rust build, so
       # they fail fast. Unguarded and a command of its own: a step with an
       # `if:` can be skipped without failing anything, and the contract
@@ -124,15 +151,23 @@ jobs:
         run: make lint
       - name: No-CLI compile check
         run: cargo check --no-default-features
-      - name: Fetch dependencies
-        # Prepares every locked dependency for the tests that start their own
-        # cargo, so none resolves cold. Needs a committed Cargo.lock. See
-        # docs/developers-guide.md, "Supported test orchestration".
-        run: cargo fetch --locked
       - name: No-CLI boundary tests
         run: make test TEST_FLAGS='--no-default-features --test cli_feature_gating --test compile_contract'
       - name: Internal compatibility tests
         run: make test TEST_FLAGS='--features internal'
+      - name: Install cargo-llvm-cov
+        # Uses the same pinned tool manifest and resolver as the shared
+        # coverage action, installing the 0.9.0 binary into the shared
+        # Cargo bin directory before preparation needs show-env.
+        uses: leynos/shared-actions/.github/actions/install-tool@0eabb6bc07148981de5da395e30cd78d83f5c7c2
+        with:
+          tool: cargo-llvm-cov
+          version: '0.9.0'
+      - name: Prepare nested UI harnesses for coverage
+        # Required preparation: the coverage action's build-only mode never
+        # executes trybuild fixtures, and its timed run must reuse these
+        # per-test trees instead of compiling them under its own deadline.
+        run: make prepare-coverage-nested
       # CodeScene coverage belongs to main (CV-005): coverage-main.yml is
       # the only workflow that talks to CodeScene. This lane keeps the
       # ratchet, which gates on this repository's own baseline, needs no
@@ -140,10 +175,11 @@ jobs:
       - name: Test and Measure Coverage
         uses: leynos/shared-actions/.github/actions/generate-coverage@0eabb6bc07148981de5da395e30cd78d83f5c7c2
         with:
-          features: internal
+          features: ${{ env.COVERAGE_FEATURES }}
+          with-default-features: ${{ env.COVERAGE_WITH_DEFAULT_FEATURES }}
           output-path: lcov.info
           format: lcov
-          use-cargo-nextest: 'false'
+          use-cargo-nextest: ${{ env.COVERAGE_USE_CARGO_NEXTEST }}
           with-ratchet: 'true'
           publish-artefact: 'false'
       - name: Read the compiler cache

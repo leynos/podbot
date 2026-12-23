@@ -23,6 +23,10 @@ pub(super) fn verify(module: &str) -> io::Result<()> {
         ui_verification::reserve_pair([&first_name, &second_name]).map_err(io::Error::other)?;
     // The verified Cargo root is UTF-8 even when the system TMPDIR is not.
     let [first_guard, second_guard] = guards;
+    let target_dirs = [
+        first_guard.target_dir().to_owned(),
+        second_guard.target_dir().to_owned(),
+    ];
     let signals = tempfile::tempdir_in(first_guard.target_dir())?;
     let path = signals.path();
     let launch = |name: &str, guard| {
@@ -39,6 +43,26 @@ pub(super) fn verify(module: &str) -> io::Result<()> {
     let [first, second] = TESTS;
     if dir.read_to_string(first)? == dir.read_to_string(second)? {
         return Err(io::Error::other("UI children shared a target directory"));
+    }
+    verify_generated_manifests(&target_dirs)
+}
+
+/// Require both children to leave real, distinct trybuild manifests.
+fn verify_generated_manifests(target_dirs: &[camino::Utf8PathBuf; 2]) -> io::Result<()> {
+    let manifests = target_dirs
+        .each_ref()
+        .map(|target| target.join("tests/trybuild/podbot/Cargo.toml"));
+    for manifest in &manifests {
+        if !manifest.as_std_path().is_file() {
+            return Err(io::Error::other(format!(
+                "missing generated trybuild manifest at {manifest}"
+            )));
+        }
+    }
+    if manifests[0] == manifests[1] {
+        return Err(io::Error::other(
+            "UI children generated the same trybuild manifest",
+        ));
     }
     Ok(())
 }
