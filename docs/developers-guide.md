@@ -94,9 +94,10 @@ Windows has no standard-library binding for Job Objects, so the required
 module remains importable across platforms; `create()` loads Windows libraries
 only when `os.name == "nt"`.
 
-When `RUSTC_WRAPPER` names sccache, the phased runner calls the shared
-`start_configured_sccache` helper before entering `ProcessSupervisor`. The
-`--supervise` entry point routes through
+When `RUSTC_WRAPPER` names sccache, or cargo-llvm-cov moves a pre-existing
+sccache wrapper into `__CARGO_LLVM_COV_RUSTC_WRAPPER_PRE_EXISTING`, the phased
+runner calls the shared `start_configured_sccache` helper before entering
+`ProcessSupervisor`. The `--supervise` entry point routes through
 `test_runner_supervise.supervise_command`, which calls that helper before
 entering `ProcessSupervisor`. The helper sets `SCCACHE_IDLE_TIMEOUT=0` and
 best-effort starts the configured wrapper. Disabling idle shutdown prevents
@@ -151,27 +152,61 @@ of the parent build process, including the no-default-features CLI boundary
 test. Doctests remain a separate phase, and empty phases are reported as
 skipped.
 
-`make test` runs the runner twice unless `TEST_FLAGS` narrows the selection.
-The first call (`WARM_FLAGS` in the Makefile) selects only the registered
-trybuild targets the full pass reaches, with the pass's own build flags
-(`RUST_FLAGS`, `BUILD_JOBS` and the features and other options of `TEST_FLAGS`,
-without its target selectors), so the trybuild build trees under
-`target/tests/trybuild` are filled before the full run. Selectors combine as
-the runner combines them: a broad selector (`--all-targets`, `--tests`) reaches
-both harnesses whatever sits beside it; otherwise a named `--test NAME` or
-`--test=NAME` reaches what it names (a name with a glob character, `*`, `?` or
-`[`, may match either harness, so both are warmed; a name that matches neither
-has no warm-up); otherwise a narrow selector (`--doc`, `--lib`, `--bin(s)`,
-`--example(s)`, `--bench(es)`) reaches neither, so the run is once, as asked,
-with no warm-up; a feature-only selection such as `--features internal` reaches
-both. Arguments after a `--` are for the test binary and are never read as
-selectors or forwarded to the warm-up. Each runner call has its own
-`--timeout`, so the cold build of those trees is not charged to the full run's
-deadline. The warm-up is preparation only: if it fails, the full run still
-follows and reports the failure itself, so `--no-fail-fast` keeps its meaning.
-Keep the two calls' flags in step. The UI tests need the provisioned exact MSRV
-toolchain and refuse a workspace rustc wrapper, so unset
-`RUSTC_WORKSPACE_WRAPPER` when running them locally.
+`make test` depends on the phony `prepare-nested-tests` target. That target
+invokes the same runner with `--prepare-nested` and the same Cargo command,
+`RUST_FLAGS`, `BUILD_JOBS`, `TEST_FLAGS`, wrappers and target directory as the
+timed verification pass, so preparation cannot drift from the selection it is
+warming. The preparation mode parses the same Cargo and libtest arguments,
+loads metadata, constructs the same plan, and runs only the registered
+nested-target phase against the real harnesses and trybuild fixtures. It is a
+successful no-op for `--no-run`, libtest `--list`/`--list=...`, and narrow
+selections that reach no registered harness, so feature-only and narrow
+commands preserve their selection. It cannot be combined with `--supervise`.
+
+A failed preparation fails the gate before verification starts; there is no
+warn-and-continue warm-up. Offline preparation failures (`--offline` or
+`--frozen` in `TEST_FLAGS`) include guidance to run `cargo fetch --locked` in
+the workspace or remove the offline flag. A fixture-execution failure under
+`--offline` does not receive that misleading dependency advice. Running
+`make prepare-nested-tests` directly is supported for explicit warming.
+
+The default build location is `target/ui-verification`. Each real UI child
+receives its own deterministic `CARGO_TARGET_DIR` keyed by the qualified test
+name and holds an exclusive lock for the child's lifetime. Trybuild derives its
+generated package directory and nested target directory from Cargo metadata, so
+distinct tests compile in parallel into distinct trees and never share a
+writable `Cargo.toml`; repeated invocations of one test reuse its warm tree.
+The runner does not keep a repository-managed success stamp: Cargo fingerprints
+retain valid dependency and harness artefacts and rebuild affected trees when
+source, dependency, lockfile, feature, compiler-flag, toolchain or coverage
+inputs change. The real nested-reuse regression exercises exactly that reuse
+and invalidation path. The shared Cargo cache, compiler-admission wrapper and
+normal libtest parallelism remain in place.
+
+The UI tests need the provisioned exact MSRV toolchain and refuse a workspace
+rustc wrapper, so unset `RUSTC_WORKSPACE_WRAPPER` when running them locally. Run
+`rustup toolchain install 1.89.0` before either consumer. The private UI
+boundary converts a two-part `Cargo.toml` MSRV to its minimum patch (`1.89`
+becomes `1.89.0`); an explicit patch stays unchanged. It does not select the
+caller's toolchain or the latest installed patch. The same exact selector
+drives Rustup executable resolution, Cargo validation, and nested
+`RUSTUP_TOOLCHAIN`, avoiding tracking-channel refreshes when the toolchain is
+already installed. This conversion belongs only to the two UI consumers and
+must not become a general toolchain-selection API. The boundary resolves Cargo
+and rustc through Rustup and explicitly replaces the parent's `CARGO`, `RUSTC`
+and `RUSTUP_TOOLCHAIN` selections. Unit-separated encoded flags override
+Cargo's ambient configuration, retaining trybuild's diagnostic flags. Only the
+known development acceleration flags and warning policy are removed; compatible
+coverage instrumentation, coverage configuration and path remapping are
+retained. Unknown or unstable flag forms fail with an actionable error.
+
+Keep the scratch trees between runs to reuse compiled dependencies. Each
+fixture suite has its own build output, so a cold run can use substantially
+more disk space and compiler time. Once all harnesses sharing the build
+directory have exited, remove its `ui-verification` subtree to reclaim space.
+Never unlink a live lock file. A replacement could admit a second writer. Do
+not remove a tree while preparation or verification is running; the lock is
+what makes cleanup safe.
 
 The two UI verification consumers, `compile_contract` and `cli_feature_gating`,
 share only the synchronous boundary in
@@ -191,7 +226,38 @@ fixtures inside its closure and pass their own
 `concat!(module_path!(), "::name")`; the helper re-executes that test alone in
 a child copy of the test binary, started with `Command::env`, and the child
 constructs and drops `trybuild::TestCases`. The parent's environment is never
-changed. The private fixed-executable constructor and injected-reader builder in
+changed. Each child also receives a `CARGO_TARGET_DIR` keyed by the qualified
+test name under `ui-verification` in Cargo's build directory. `scratch/mod.rs`
+uses the parent of the absolute `CARGO_TARGET_TMPDIR` that Cargo supplies when
+compiling integration tests. By default the build directory follows the target
+directory, preserving relative paths resolved from the invoking directory and
+overrides such as `--target-dir`. A separate `build.build-dir` moves the
+scratch trees with the build directory. An explicit `--target` adds the target
+triple before `ui-verification`. A fresh metadata query from the package root
+loses invocation-specific options. Its private component encoder escapes
+uppercase and non-ASCII bytes with lowercase hexadecimal digits so filesystem
+case folding and Unicode normalization cannot alias distinct test names. Long
+encodings use 200-byte chunks with a leading plus on each non-final chunk to
+distinguish them from module boundaries. The lock retry budget covers the
+default 60-minute preparation limit so a sibling tree can finish its cold
+build. The active runner's earlier whole-suite deadline still applies, and
+verification keeps its 30-minute default. `scratch/lock_file.rs` is the narrow
+ambient boundary that opens and holds an exclusive lock file for the parent
+while the child runs, because `cap_std` has no advisory-lock API; `dylint.toml`
+excludes only that module from `no_std_fs_operations` for the two UI-suite
+integration crates. Distinct tests compile in parallel in separate trees, while
+repeated invocations of one test wait for its reusable directory. Trybuild
+derives both its generated package directory and its nested Cargo target
+directory from Cargo metadata, so no two children write one generated
+`Cargo.toml`. Only the concurrency regression uses `run_parent` to attach a
+temporary signal directory under the first UTF-8 scratch tree. Its parent
+reserves both trees in a fixed order before launching either child. A busy
+second lock releases the first before retrying, so neither ordinary fixture
+waits behind a partial reservation. Identical paths fail immediately. The two
+real callbacks record their targets there and wait up to one minute for each
+other before compilation; after both pass, the parent also checks that each
+tree generated a real `tests/trybuild/podbot/Cargo.toml` and that the two paths
+differ. The private fixed-executable constructor and injected-reader builder in
 `scope_tests.rs` serve only the sibling UI scope and boundary contracts; they
 must not resolve tooling or absorb assertions. The private `run_registration`
 composition seam is used by the child path of `run_cases` and the lifecycle
@@ -199,11 +265,11 @@ contract only; its factory, registration callback and explicit destruction must
 run in that order.
 
 The boundary creates one `mockable::DefaultEnv` reader per synchronous run, and
-passes it by reference to its private routing and flag helpers. Fixed-key reads
-use `Env::raw`, preserving the distinction between a missing variable, a
-Unicode value, and a non-Unicode native value, including its payload; flag
-handling retains its existing named-error behaviour for the last case. The
-private `has_workspace_wrapper` query applies only the policy for
+passes it by reference to its private routing, flag and scratch-directory
+helpers. Fixed-key reads use `Env::raw`, preserving the distinction between a
+missing variable, a Unicode value, and a non-Unicode native value, including
+its payload; flag handling retains its existing named-error behaviour for the
+last case. The private `has_workspace_wrapper` query applies only the policy for
 `RUSTC_WORKSPACE_WRAPPER` and is used by this boundary and its sibling policy
 tests. It is not a general environment adapter. Policy tests inject a mock
 reader instead of changing the process environment. These helpers follow the
@@ -211,25 +277,6 @@ ownership limits for shared test utilities in
 [section 8.2.4](#824-shared-integration-test-utilities). Profile-backend
 rejection still enumerates the process variables, passed in as an iterator; the
 fixed-key reader does not replace that separate requirement.
-
-UI children use the package minimum supported Rust version (MSRV), currently
-1.89, and LLVM, even when the parent harness uses a development nightly. The
-root toolchain file pins a dated nightly for ordinary setup, including CI,
-coverage and audit, so the minimum is a separate install: run
-`rustup toolchain install 1.89.0` before running either consumer. The private
-UI boundary converts a two-part `Cargo.toml` MSRV to its minimum patch (`1.89`
-becomes `1.89.0`); an explicit patch stays unchanged. It does not select the
-caller's toolchain or the latest installed patch. The same exact selector
-drives Rustup executable resolution, Cargo validation, and nested
-`RUSTUP_TOOLCHAIN`, avoiding tracking-channel refreshes when the toolchain is
-already installed. This conversion belongs only to the two UI consumers and
-must not become a general toolchain-selection API. The boundary resolves Cargo
-and rustc through Rustup and explicitly replaces the parent's `CARGO`, `RUSTC`
-and `RUSTUP_TOOLCHAIN` selections. Unit-separated encoded flags override
-Cargo's ambient configuration, retaining trybuild's diagnostic flags. Only the
-known development acceleration flags and warning policy are removed; compatible
-coverage instrumentation, coverage configuration and path remapping are
-retained. Unknown or unstable flag forms fail with an actionable error.
 
 The coverage wrapper, its private context, admission wrapper and
 `LLVM_PROFILE_FILE` remain unchanged. The boundary also supports the known
@@ -269,21 +316,20 @@ report its normal error. A private selector helper applies that exception only
 within `_unique_selected_targets`; plural category selectors continue to filter
 against enabled features.
 
-Each runner call has one bounded deadline, so a `make test` that runs the
-trybuild warm-up first can take up to twice the value, each call against its
-own budget. Set `TEST_TIMEOUT` as a Make variable, or `PODBOT_TEST_TIMEOUT` in
-the environment; the default is 1800 seconds. The cold trybuild build measured
-in this repository's CI is far below it (the warm-up call took about 454 s). A
-timeout exits with status 124. An interrupt exits with 128 plus the signal
-number. Periodic and terminal diagnostics include the command, process ancestry
-and elapsed time, toolchain details, and recognized Cargo cache or target-lock
-owners and waiters. On timeout or interruption the runner cleans up and reaps
-only its owned process tree. Read the report before retrying; it distinguishes
-an owned parent/descendant lock cycle from ordinary external contention where
-the platform exposes the lock data. Let unrelated Cargo work finish before
-retrying. Do not delete Cargo lock files, use a separate `CARGO_HOME`, or
-terminate unrelated processes. These diagnostics describe the observed process
-and lock state; they do not establish a Cargo-internal cause.
+Each runner call has one bounded deadline. Verification defaults to 1800
+seconds: set `TEST_TIMEOUT` as a Make variable, or `PODBOT_TEST_TIMEOUT` in the
+environment. Preparation defaults to 3600 seconds: set `TEST_PREP_TIMEOUT`, or
+`PODBOT_TEST_PREP_TIMEOUT`. A timeout exits with status 124. An interrupt exits
+with 128 plus the signal number. Periodic and terminal diagnostics include the
+command, process ancestry and elapsed time, toolchain details, and recognized
+Cargo cache or target-lock owners and waiters. On timeout or interruption the
+runner cleans up and reaps only its owned process tree. Read the report before
+retrying; it distinguishes an owned parent/descendant lock cycle from ordinary
+external contention where the platform exposes the lock data. Let unrelated
+Cargo work finish before retrying. Do not delete Cargo lock files, use a
+separate `CARGO_HOME`, or terminate unrelated processes. These diagnostics
+describe the observed process and lock state; they do not establish a
+Cargo-internal cause.
 
 Use
 `uv run --no-project --python 3.14 python scripts/test_runner.py
@@ -294,39 +340,57 @@ directly; it does not split Cargo test phases. See
 [the issue 188 investigation](cargo-package-cache-investigation.md) for the
 bounded Rust 1.88 attempt and its limitations.
 
-CI runs `cargo fetch --locked` as its own step after the lint steps and before
-the `make test` steps. Its purpose is to prepare every locked dependency for
-the tests that start their own nested Cargo. A nested Cargo that resolves cold
-can wait on another repository's build for the package-cache lock, so the fetch
-moves every download into one step with no test waiting. It needs a valid,
-committed `Cargo.lock` and network access to any dependency the runner has not
-cached. `make test` does not fetch: the runner honours `--offline` and
-`--frozen` in `TEST_FLAGS`, and a bare fetch before it would ignore both. The
-fetch sits outside `TEST_TIMEOUT` and is bounded by the CI job's own time
-limit. The estate lint rule `nested-cargo-offline-tests` checks the step.
+CI runs `cargo fetch --locked` as its own step after `Setup uv` and before the
+workflow contracts and `make test` steps. Its purpose is to prepare every
+locked dependency for the workflow contracts' real nested-Cargo reuse
+regression and for tests that start their own nested Cargo. A nested Cargo that
+resolves cold can wait on another repository's build for the package-cache
+lock, so the fetch moves every download into one step with no test waiting. It
+needs a valid, committed `Cargo.lock` and network access to any dependency the
+runner has not cached. `make test` does not fetch: the runner honours
+`--offline` and `--frozen` in `TEST_FLAGS`, and a bare fetch before it would
+ignore both. The fetch sits outside the preparation and verification deadlines
+and is bounded by the CI job's own time limit. The estate lint rule
+`nested-cargo-offline-tests` checks the step.
 
 ### 2.4. Coverage action boundary
 
-The pull-request coverage step pins shared-actions
-[`generate-coverage` at `6cec89bac47a21cf756d68d638a9a510998e57f8`](https://github.com/leynos/shared-actions/tree/6cec89bac47a21cf756d68d638a9a510998e57f8/.github/actions/generate-coverage).
-The workflow supplies `features: internal` and `use-cargo-nextest: 'false'`;
-the action's Rust runner invokes `cargo llvm-cov`. At this pin, `all-targets`
-defaults to false; enabling it adds benches, examples, and every test target.
-The `doctests` input also defaults to false and runs
-`cargo test --doc --workspace` when enabled. Neither input is set by the
-workflow, so the current selection does not include every test target or the
-registered `compile_contract` target. The action remains outside the repository
-test runner, and its current selection does not run the nested compile-contract
-tests.
+Both coverage lanes pin shared-actions
+[`generate-coverage` at `0eabb6bc07148981de5da395e30cd78d83f5c7c2`](https://github.com/leynos/shared-actions/tree/0eabb6bc07148981de5da395e30cd78d83f5c7c2/.github/actions/generate-coverage).
+The workflows supply `features: internal`, `with-default-features: 'true'` and
+`use-cargo-nextest: 'false'` through the shared `COVERAGE_FEATURES`,
+`COVERAGE_WITH_DEFAULT_FEATURES` and `COVERAGE_USE_CARGO_NEXTEST` environment
+variables. The action's Rust runner invokes plain-libtest `cargo llvm-cov` over
+test targets, including the registered compile-contract harness. Its build-only
+mode never executes trybuild fixtures, so it cannot prepare nested trees.
+
+Both workflows therefore run the required, unguarded
+`make prepare-coverage-nested` step immediately before the action. That target
+calls `scripts/prepare_coverage_nested.py`, which derives the same normalized
+environment with `cargo llvm-cov show-env` using the pinned cargo-llvm-cov
+0.9.0 tool, rewrites the profile name to plain libtest's `%m`, drops
+show-env-only variables, applies Cranelift backend overrides and unsets,
+rejects separate build directories, and invokes the runner's `--prepare-nested`
+mode with the action's selected features and `llvm-cov-target` directory. One
+preparation deadline covers both `show-env` and the supervised runner. While
+the supervised runner is active, a `SIGTERM` sent only to the wrapper is
+forwarded to the runner, and the wrapper waits for the runner to exit. The
+action then reuses those per-test build trees during its timed fixture run.
+Preparation failure stops the lane before coverage starts. cargo-llvm-cov
+0.9.0's partial clean removes profiles, report directories, doctest binaries,
+trybuild's `tests/trybuild` artefacts and the `ui` directory, while preserving
+the `ui-verification` scratch trees that preparation populated. See
+[ADR 010](adrs/adr-0010-prepare-nested-cargo-before-timed-ui-verification.md).
 
 The workflow sets `RUN_RUST_CARGO_WAIT_TIMEOUT` to 1800 seconds. The pinned
 action's watchdog terminates the Cargo process it started; its implementation
 does not provide the repository runner's process-tree supervision. Reassess
-this boundary if the action's target selection broadens. The pinned sources are
-[`action.yml`](https://github.com/leynos/shared-actions/blob/6cec89bac47a21cf756d68d638a9a510998e57f8/.github/actions/generate-coverage/action.yml),
-[`scripts/run_rust.py`](https://github.com/leynos/shared-actions/blob/6cec89bac47a21cf756d68d638a9a510998e57f8/.github/actions/generate-coverage/scripts/run_rust.py),
+this boundary if the action's target selection or environment normalization
+changes. The pinned sources are
+[`action.yml`](https://github.com/leynos/shared-actions/blob/0eabb6bc07148981de5da395e30cd78d83f5c7c2/.github/actions/generate-coverage/action.yml),
+[`scripts/run_rust.py`](https://github.com/leynos/shared-actions/blob/0eabb6bc07148981de5da395e30cd78d83f5c7c2/.github/actions/generate-coverage/scripts/run_rust.py),
 and
-[`scripts/_cargo_runner.py`](https://github.com/leynos/shared-actions/blob/6cec89bac47a21cf756d68d638a9a510998e57f8/.github/actions/generate-coverage/scripts/_cargo_runner.py).
+[`scripts/_cargo_runner.py`](https://github.com/leynos/shared-actions/blob/0eabb6bc07148981de5da395e30cd78d83f5c7c2/.github/actions/generate-coverage/scripts/_cargo_runner.py).
 
 The sccache diagnostic contract tests keep their cache-job parsing helper local
 to `test_sccache_diagnostic_contracts.py`. Only the paired setup and diagnostic
@@ -578,15 +642,15 @@ Mocked-daemon tests that must not read the harness's stdin call the hidden,
 `exec_with_client_for_tests`), which selects an empty host reader through the
 private exec-session options. Configuration tests inject a `mockable::Env`. The
 UI verification harness runs trybuild in a child copy of the test binary
-started with `Command::env`, because trybuild reads the inherited environment.
-The sandbox end-to-end helpers no longer mutate the process environment:
-`testcontainers` still has no public client-injection seam, so each scenario
-re-runs its own libtest case in a child process whose `DOCKER_HOST` is supplied
-with `Command::env`. The feature's selector step names the libtest case, the
-parent skips via the `@allow_skipped` feature tag, and the child runs only that
-selected test with the inherited variable. The parent accepts the run only when
-the exact selected test line, a clean one-test summary, and the completion
-marker are present.
+started with `Command::env`, including its per-test `CARGO_TARGET_DIR`, because
+trybuild reads the inherited environment. The sandbox end-to-end helpers no
+longer mutate the process environment: `testcontainers` still has no public
+client-injection seam, so each scenario re-runs its own libtest case in a child
+process whose `DOCKER_HOST` is supplied with `Command::env`. The feature's
+selector step names the libtest case, the parent skips via the `@allow_skipped`
+feature tag, and the child runs only that selected test with the inherited
+variable. The parent accepts the run only when the exact selected test line, a
+clean one-test summary, and the completion marker are present.
 
 For screen readers: The following class diagram summarizes the stable exec
 Application Programming Interface (API) request and outcome types, the cached
@@ -1092,6 +1156,13 @@ Reusable integration-test support has explicit ownership boundaries:
   shutdown-race tests. These doubles are for deterministic suspension,
   checkpoint ordering, and resource observation only; use the session harness
   for wiring production coordinator paths.
+- `tests/test_utils/ui_verification/scratch/lock_file.rs` owns the exclusive
+  advisory lock over a UI verification scratch lock file. It opens the file
+  through the scratch directory's `cap_std` capability and adapts the handle to
+  `std::fs::File::try_lock` only because `cap_std` has no lock API; it is the
+  sole module excluded from `no_std_fs_operations` for the UI-suite integration
+  crates and must not gain another filesystem operation. The sibling
+  `scratch/mod.rs` owns path derivation and directory creation.
 
 These helpers are test seams, not additional production APIs. New shared
 helpers should be added to the narrowest owning support module and composed by
@@ -2285,7 +2356,7 @@ _Table 2: Workflow contract modules._
 ### 19.3. The uploader pin and its trust anchor
 
 The publisher runs `upload-codescene-coverage` at shared-actions
-`6cec89bac47a21cf756d68d638a9a510998e57f8`. At that commit the action pins the
+`0eabb6bc07148981de5da395e30cd78d83f5c7c2`. At that commit the action pins the
 cs-coverage CLI through its committed `cli-manifest.json`, which names the
 approved version and the archive's digest. It rejects a non-empty
 `installer-checksum` outright. This repository therefore passes no checksum
@@ -2365,20 +2436,18 @@ because fork pull requests are rare here. An Ubicloud runner is a self-hosted
 just-in-time runner, so GitHub's six-hour cap for hosted jobs does not apply to
 it. Every job whose `runs-on` can select Ubicloud therefore states its own
 `timeout-minutes`, and the same module asserts that inventory exactly:
-`coverage-upload` at a provisional 45 minutes, held 15 minutes above its 1,800
-s cargo watchdog so the watchdog, not the ceiling, ends a stalled run, and
-`build-test` at 55 minutes, twice its warm `standard-4` run of 27 minutes (run
-36563787701). Neither may sit below the watchdog plus setup. `build-test` is
-`standard-4` on a measured shortfall: its first warm run on `standard-2` spent
-19 minutes in lint and reached its 35-minute ceiling mid-test (run
-36559052173), against a hosted median of 14.8 minutes.
+`coverage-upload` at 270 minutes and `build-test` at 300 minutes. Both ceilings
+leave room for setup, preparation and the timed coverage or test phases; the
+preparation budget defaults to 3,600 seconds and the verification/coverage
+watchdog remains 1,800 seconds. Neither may sit below the watchdog plus setup.
 
 sccache keys on the compiler flags, so `coverage-upload` passes `setup-rust`
 the same `rustflags` as `build-test`. After its upload it installs Whitaker and
 runs `make warm-cache`, which compiles the profiles a pull request lints,
-checks and tests, and runs no test. Both steps may fail without failing the
-job. The warm-up step stops after 20 minutes, so a cold one cannot take the job
-to its ceiling; sccache has saved each result built by then. A gate that starts
+checks and tests and prepares the no-default-features and internal UI harnesses
+with real fixture execution. Both steps may fail without failing the job. The
+warm-up step has a 135-minute ceiling, so a cold one cannot take the job to its
+ceiling; sccache has saved each result built by then. A gate that starts
 compiling a new profile adds its line to `warm-cache`.
 
 Both coverage lanes also check the compiler cache after reporting on it, and

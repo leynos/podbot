@@ -103,9 +103,70 @@ def _run_doctest_phase(
     return (status,), should_stop
 
 
+def run_nested_preparation(context: TestRunnerContext, plan: CargoTestPlan) -> int:
+    """Prepare selected nested-Cargo harnesses without running other phases.
+
+    Preparation is a required precondition for timed verification, not a
+    best-effort warm-up. It runs the same registered harnesses and forwards
+    the same filter and libtest arguments, so Cargo fingerprinting decides
+    whether a tree is reused or invalidated. Plans that cannot execute
+    fixtures, including narrow selections, ``--no-run`` and libtest
+    ``--list``, succeed without doing work.
+
+    Parameters
+    ----------
+    context:
+        Runner context carrying Cargo options, environment and supervision.
+    plan:
+        Selected test plan whose nested targets are prepared.
+
+    Returns
+    -------
+    int
+        Zero when preparation completes or is not applicable, otherwise the
+        first preparation failure status.
+
+    Examples
+    --------
+    A plan selecting only the compile-contract target prepares that target.
+    """
+    if plan.options.no_run:
+        print(
+            "== Preparation skipped: --no-run compiles without executing fixtures ==",
+            flush=True,
+        )
+        return 0
+    if _lists_tests(plan.options):
+        print(
+            "== Preparation skipped: libtest --list does not execute fixtures ==",
+            flush=True,
+        )
+        return 0
+    if not plan.nested_targets:
+        print(
+            "== No nested-Cargo targets selected; skipping preparation ==", flush=True
+        )
+        return 0
+    print("== Preparing nested-Cargo targets before timed verification ==", flush=True)
+    statuses, _ = _run_nested_phase(context, plan, phase="preparation")
+    if context.supervisor.terminal_status is not None:
+        return context.supervisor.terminal_status
+    return first_failure(statuses)
+
+
+def _lists_tests(options: CargoTestOptions) -> bool:
+    """Whether libtest was asked only to list tests."""
+    return any(
+        argument == "--list" or argument.startswith("--list=")
+        for argument in options.harness_args
+    )
+
+
 def _run_nested_phase(
     context: TestRunnerContext,
     plan: CargoTestPlan,
+    *,
+    phase: str = "verification",
 ) -> tuple[tuple[int, ...], bool]:
     """Run nested-Cargo tests and report whether fail-fast stopped work."""
     if not plan.nested_targets:
@@ -115,7 +176,7 @@ def _run_nested_phase(
         context,
         plan,
         plan.nested_targets,
-        lambda target: run_nested_target(context, plan, target),
+        lambda target: run_nested_target(context, plan, target, phase=phase),
     )
 
 

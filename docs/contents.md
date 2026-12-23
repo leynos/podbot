@@ -83,6 +83,8 @@ guide.
   records secret-handling and trust-boundary rules.
 - [ADR 009: Define control-plane observability, recovery, and replay](adrs/adr-0009-define-control-plane-observability-recovery-and-replay.md)
   records observability and replay expectations.
+- [ADR 010: Prepare nested Cargo builds before timed UI verification](adrs/adr-0010-prepare-nested-cargo-before-timed-ui-verification.md)
+  records preparation, reuse, invalidation, and coverage entry-point decisions.
 
 ## Reference material
 
