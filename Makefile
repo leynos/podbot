@@ -210,7 +210,11 @@ interrogate: ## Enforce complete Python docstring coverage
 lint: interrogate yamllint actionlint ## Run Clippy and the Whitaker Dylint suite with warnings denied
 	RUSTDOCFLAGS="$(RUSTDOC_FLAGS)" $(CARGO) doc --no-deps
 	$(CARGO) clippy $(CLIPPY_FLAGS)
-	RUSTFLAGS="$(RUST_FLAGS)" $(WHITAKER) --all -- $(CARGO_FLAGS)
+# TODO: drop -A no_expect_outside_tests once leynos/whitaker#311 is fixed:
+# rolling suite build 4e8a8ab regressed the #[cfg(test)] companion-module
+# exemption and flags expect() calls in test-only helper functions under
+# src/**/tests/.
+	RUSTFLAGS="$(RUST_FLAGS) -A no_expect_outside_tests" $(WHITAKER) --all -- $(CARGO_FLAGS)
 
 # Main's compiler-cache writer runs this so that a pull request restores what
 # `lint`, the no-CLI check and `test` would otherwise compile cold. sccache keys
