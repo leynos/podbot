@@ -379,6 +379,15 @@ requests, applies the `dependencies` and `github-actions` labels, checks daily,
 and uses a seven-day default cooldown. Keep this file as the source of truth
 when changing the update scope or cadence.
 
+### 2.7. CI runner telemetry
+
+The `build-test` job starts `ci-telemetry-start` after checkout and ends with
+`ci-telemetry-finish`. Between them a sampler records cores in use, peak
+memory, free disk and compiler-cache statistics. The finish step prints one
+`DF12_CI_TELEMETRY` line, which is the evidence for choosing the runner size.
+Both steps carry `continue-on-error`, so a measurement cannot fail the required
+check. Keep the finish step last, so that it sees the whole job.
+
 ## 3. Repository layout (exec subsystem)
 
 The exec subsystem lives under `src/engine/connection/exec/` and implements
