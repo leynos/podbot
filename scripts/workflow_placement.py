@@ -212,8 +212,14 @@ DEPENDABOT_CONDITION: typ.Final[str] = (
     "github.event.pull_request.user.login == 'dependabot[bot]'"
 )
 
-#: The exact condition under which a pull request takes the hosted arm.
-HOSTED_CONDITION: typ.Final[str] = f"({FORK_CONDITION} || {DEPENDABOT_CONDITION})"
+#: The repository variable that sends every run to the hosted pool when "off".
+#: Unset behaves as on.
+SWITCH_CONDITION: typ.Final[str] = "vars.UBICLOUD_RUNNERS == 'off'"
+
+#: The exact condition under which a run takes the hosted arm.
+HOSTED_CONDITION: typ.Final[str] = (
+    f"({SWITCH_CONDITION} || {FORK_CONDITION} || {DEPENDABOT_CONDITION})"
+)
 
 #: The estate shape: a condition, a quoted hosted arm and a quoted other arm.
 _ESTATE_SHAPE: typ.Final[re.Pattern[str]] = re.compile(
@@ -223,12 +229,15 @@ _ESTATE_SHAPE: typ.Final[re.Pattern[str]] = re.compile(
 
 
 def selected_runner(
-    value: object, is_fork: bool, is_dependabot: bool = False
+    value: object,
+    is_fork: bool,
+    is_dependabot: bool = False,
+    switched_off: bool = False,
 ) -> str | None:
     """Return the label a `runs-on` value selects for a run.
 
     Returns None when the value is not the estate's
-    `(<fork> || <dependabot>) && '<hosted>' || '<label>'` shape. A literal label is not the
+    `(<switch> || <fork> || <dependabot>) && '<hosted>' || '<label>'` shape. A literal label is not the
     shape: a lane that never falls back cannot serve a fork, and a lane
     that never leaves the hosted pool is not placed at all.
 
@@ -243,6 +252,8 @@ def selected_runner(
     is_dependabot : bool
         True for a pull request Dependabot opened, which takes the hosted
         arm as a fork's does.
+    switched_off : bool
+        True when `UBICLOUD_RUNNERS` is "off", which takes the hosted arm too.
 
     Returns
     -------
@@ -252,7 +263,8 @@ def selected_runner(
     Examples
     --------
     >>> value = (
-    ...     "${{ (github.event.pull_request.head.repo.fork "
+    ...     "${{ (vars.UBICLOUD_RUNNERS == 'off' "
+    ...     "|| github.event.pull_request.head.repo.fork "
     ...     "|| github.event.pull_request.user.login == 'dependabot[bot]') "
     ...     "&& 'ubuntu-latest' || 'ubicloud-standard-2' }}"
     ... )
@@ -268,4 +280,5 @@ def selected_runner(
     shape = _ESTATE_SHAPE.fullmatch(value.strip()) if isinstance(value, str) else None
     if shape is None or shape["condition"] != HOSTED_CONDITION:
         return None
-    return shape["hosted" if is_fork or is_dependabot else "other"]
+    hosted = is_fork or is_dependabot or switched_off
+    return shape["hosted" if hosted else "other"]
