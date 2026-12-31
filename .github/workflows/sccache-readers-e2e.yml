@@ -45,7 +45,7 @@ jobs:
           #!/bin/sh
           echo "$*" >> "$RUNNER_TEMP/sccache-calls.log"
           case "$*" in
-            *json*) echo '{"cache_location": "ghac, name: e2e", "stats": {"compile_requests": 1, "cache_writes": 1}}' ;;
+            *json*) echo '{"cache_location": "Local disk: e2e", "stats": {"compile_requests": 1, "cache_writes": 1}}' ;;
             *) echo "sccache shim: no server" ;;
           esac
           SHIM
@@ -93,7 +93,7 @@ jobs:
               || { echo "::error::$leg: the JSON write did not run"; exit 1; }
             [ -s sccache-stats.json ] \
               || { echo "::error::$leg: the JSON write left no statistics file"; exit 1; }
-            grep -qF -- 'check_sccache_health.py --expect-location ghac sccache-stats.json' \
+            grep -qF -- 'check_sccache_health.py --expect-location Local disk sccache-stats.json' \
               "$RUNNER_TEMP/python-calls.log" \
               || { echo "::error::$leg: the health check did not run"; exit 1; }
           fi

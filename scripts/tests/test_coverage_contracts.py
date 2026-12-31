@@ -313,7 +313,8 @@ READER_STEPS: typ.Final[tuple[tuple[str, str], ...]] = (
         "always() && inputs.sccache-status != 'fallback'",
     ),
     (
-        "python3 scripts/check_sccache_health.py --expect-location ghac sccache-stats.json",
+        "python3 scripts/check_sccache_health.py "
+        '--expect-location "$EXPECTED_LOCATION" sccache-stats.json',
         "always() && inputs.sccache-status != 'fallback'",
     ),
 )
