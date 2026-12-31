@@ -2446,14 +2446,13 @@ script that leaves no other trace). The last step fails the leg unless, under
 `check_sccache_health.py` did not run; and, under any other status, the shim
 saw both reads, the statistics file exists and the log shows
 `check_sccache_health.py --expect-location Local disk sccache-stats.json`, the
-expectation for that hosted runner. The
-stray-reader contract that keeps lanes from reading sccache themselves uses
-`reads_cache_statistics`, which matches any whitespace between `sccache` and
-`--show-stats`; its own parametrized test holds the single-space, double-space
-and tab forms, so the rule cannot pass vacuously. The workflow runs only when
-the action, either caller workflow, the workflow itself or
-`check_sccache_health.py` changes, and costs one hosted job of about a minute
-per status.
+expectation for that hosted runner. The stray-reader contract that keeps lanes
+from reading sccache themselves uses `reads_cache_statistics`, which matches
+any whitespace between `sccache` and `--show-stats`; its own parametrized test
+holds the single-space, double-space and tab forms, so the rule cannot pass
+vacuously. The workflow runs only when the action, either caller workflow, the
+workflow itself or `check_sccache_health.py` changes, and costs one hosted job
+of about a minute per status.
 
 ### 20.1. sccache diagnostic logs
 
