@@ -151,6 +151,10 @@ jobs:
         if: steps.setup-rust.outputs.sccache-status != 'fallback'
         continue-on-error: true
         uses: leynos/shared-actions/.github/actions/install-whitaker@0eabb6bc07148981de5da395e30cd78d83f5c7c2
+      - name: Setup uv
+        if: steps.setup-rust.outputs.sccache-status != 'fallback'
+        continue-on-error: true
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Warm the pull-request compiler cache
         if: steps.setup-rust.outputs.sccache-status != 'fallback'
         continue-on-error: true
