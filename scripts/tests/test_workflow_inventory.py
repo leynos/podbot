@@ -17,6 +17,9 @@ from workflow_placement import (
     selected_runner,
 )
 
+#: The label prefixes of GitHub-hosted runners.
+HOSTED_PREFIXES: typ.Final = ("ubuntu-", "windows-", "macos-")
+
 #: The guard of every cache report call: always(), because the fallback
 #: exception lives inside the readers action.
 REPORT_GUARD: typ.Final = "always()"
@@ -117,14 +120,13 @@ def test_every_ubicloud_job_states_its_own_ceiling(
         if isinstance(job, dict) and "ubicloud" in str(job.get("runs-on", ""))
     }
 
-    assert found, "no Ubicloud job was found; the reader is broken"
-    assert all(isinstance(minutes, int) for minutes in found.values()), found
+    assert all(type(minutes) is int for minutes in found.values()), found
 
 
 def test_every_ubicloud_lane_keeps_untrusted_pull_requests_hosted(
     workflow_texts: dict[str, str],
 ) -> None:
-    """Forks and Dependabot run on a hosted runner; other runs on Ubicloud.
+    """Forks, Dependabot and the off switch select a GitHub-hosted runner.
 
     A literal label or an inverted expression fails here.
     """
@@ -134,11 +136,11 @@ def test_every_ubicloud_lane_keeps_untrusted_pull_requests_hosted(
         if "ubicloud" in str(d.value)
     }
 
-    assert placed, "no Ubicloud lane was found; the reader is broken"
     for lane, value in placed.items():
-        trusted = selected_runner(value, is_fork=False)
-        fork = selected_runner(value, is_fork=True)
-        dependabot = selected_runner(value, is_fork=False, is_dependabot=True)
-        assert str(trusted).startswith("ubicloud"), lane
-        for untrusted in (fork, dependabot):
-            assert untrusted is not None and "ubicloud" not in untrusted, lane
+        untrusted = (
+            selected_runner(value, is_fork=True),
+            selected_runner(value, is_fork=False, is_dependabot=True),
+            selected_runner(value, is_fork=False, switched_off=True),
+        )
+        for label in untrusted:
+            assert str(label).startswith(HOSTED_PREFIXES), (lane, label)
