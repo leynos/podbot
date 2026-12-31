@@ -37,9 +37,16 @@ runs:
       # would report that nothing was wrapped and turn the job red, hiding
       # a fallback the action already announced as an annotation and in the
       # job summary. The next step keeps the skip visible.
+      # The expected backend depends on the runner. setup-rust keeps the cache
+      # on local disk on a GitHub-hosted runner, where Dependabot and fork
+      # pull requests run, and uses the cache service (ghac) everywhere else.
+      # Read from the runner, not from setup-rust's own choice, so an Ubicloud
+      # job that slipped to local disk still fails.
       if: always() && inputs.sccache-status != 'fallback'
       shell: bash
-      run: python3 scripts/check_sccache_health.py --expect-location ghac sccache-stats.json
+      env:
+        EXPECTED_LOCATION: ${{ runner.environment == 'github-hosted' && 'Local disk' || 'ghac' }}
+      run: python3 scripts/check_sccache_health.py --expect-location "$EXPECTED_LOCATION" sccache-stats.json
     - name: Note the skipped compiler cache health check
       if: always() && inputs.sccache-status == 'fallback'
       shell: bash

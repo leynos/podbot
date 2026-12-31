@@ -2397,14 +2397,19 @@ it once, after its coverage step and under `always()`, passing `setup-rust`'s
 `sccache-status` output as the action's `sccache-status` input. The action
 reports `sccache --show-stats`, writes
 `sccache --show-stats --stats-format json > sccache-stats.json`, and runs
-`scripts/check_sccache_health.py --expect-location ghac`, ported from Whitaker,
+`scripts/check_sccache_health.py --expect-location`, ported from Whitaker,
 which fails the job only when the integration is structurally broken. That
-means one of: the cache location is not the GitHub Actions backend; sccache
+means one of: the cache location is not the one this runner should use; sccache
 handled no compile requests; every store failed; or every read failed. Isolated
 read errors, write errors and timeouts only produce a warning: one failed store
 costs one compile, and failing on it would make the lane as flaky as the cache
 service. The calls run under `always()`, so a red lane is still judged, and the
 coverage contracts assert the call after every coverage step.
+
+The expected location depends on the runner. On a GitHub-hosted runner, where
+Dependabot and fork pull requests run, `setup-rust` keeps the cache on local
+disk, so the check expects `Local disk`. On any other runner it expects `ghac`,
+the cache service, so an Ubicloud job that slipped to local disk still fails.
 
 The one exception is a declared fallback: `setup-rust` gives sccache a startup
 timeout and, if the server still will not start, clears the compiler wrapper,
@@ -2440,14 +2445,14 @@ script that leaves no other trace). The last step fails the leg unless, under
 `fallback`, the `sccache` shim saw no call, no statistics file was written and
 `check_sccache_health.py` did not run; and, under any other status, the shim
 saw both reads, the statistics file exists and the log shows
-`check_sccache_health.py --expect-location ghac sccache-stats.json`. The
-stray-reader contract that keeps lanes from reading sccache themselves uses
-`reads_cache_statistics`, which matches any whitespace between `sccache` and
-`--show-stats`; its own parametrized test holds the single-space, double-space
-and tab forms, so the rule cannot pass vacuously. The workflow runs only when
-the action, either caller workflow, the workflow itself or
-`check_sccache_health.py` changes, and costs one hosted job of about a minute
-per status.
+`check_sccache_health.py --expect-location Local disk sccache-stats.json`, the
+expectation for that hosted runner. The stray-reader contract that keeps lanes
+from reading sccache themselves uses `reads_cache_statistics`, which matches
+any whitespace between `sccache` and `--show-stats`; its own parametrized test
+holds the single-space, double-space and tab forms, so the rule cannot pass
+vacuously. The workflow runs only when the action, either caller workflow, the
+workflow itself or `check_sccache_health.py` changes, and costs one hosted job
+of about a minute per status.
 
 ### 20.1. sccache diagnostic logs
 
