@@ -12,7 +12,7 @@ infrastructure while the agent container operates in a low-trust playpen.
 
 ## Installation
 
-Podbot requires Rust 1.89 or later. The
+Podbot requires Rust 1.97 or later. The
 [0.2.0 migration guide](podbot-0.2.0-migration-guide.md) records the
 requirements that changed since the previous release.
 

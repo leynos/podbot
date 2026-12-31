@@ -39,5 +39,5 @@ fn provisioned_exact_minimum_resolves_without_distribution_access() {
         ],
     )
     .expect("the provisioned exact MSRV must resolve offline through Rustup");
-    assert_eq!(executables.toolchain, "1.89.0", "resolve the exact minimum");
+    assert_eq!(executables.toolchain, "1.97.0", "resolve the exact minimum");
 }

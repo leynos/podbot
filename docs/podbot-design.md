@@ -557,7 +557,7 @@ user-friendliness with diagnostic transparency.
 OrthoConfig provides layered configuration with predictable precedence: CLI
 flags override environment variables, which override configuration files, which
 override defaults.[^6] Podbot declares `ortho_config = "0.12.0"` with the
-default `serde_json` and `toml` features and requires Rust 1.89.0.
+default `serde_json` and `toml` features and requires Rust 1.97.
 
 Podbot does not use the derive-generated loader. `src/config/loader/mod.rs`
 composes layers with `MergeComposer`, merges them through
