@@ -154,3 +154,9 @@ required-features = ["cli"]
 [profile.dev]
 incremental = false
 debug = 0
+
+# What a fresh consumer of the published crate is checked with: see
+# "Consumer check" in docs/developers-guide.md.
+[package.metadata.df12.consumer]
+canary = "consumer/canary.rs"
+no-default-features = true
