@@ -34,62 +34,6 @@ import yaml
 #: nobody thought to add.
 SHARED_ACTIONS_PREFIX: typ.Final[str] = "leynos/shared-actions/"
 
-#: Pins of the shared-actions repository whose `setup-rust` is known to
-#: export `RUSTC_WRAPPER` and select a backend, so a reference on one of
-#: them compiles through sccache.
-#:
-#: An allowlist, and the direction matters more than the contents. The
-#: first draft of this contract named the pins known to be *wrapper-less*,
-#: and a reviewer pointed out that the set cannot be complete: any commit
-#: outside it passes every other rule here while restoring exactly the
-#: no-cache state this file exists to prevent, and Dependabot chooses from
-#: the whole history rather than from a list. Refusing an unknown pin
-#: until someone checks it fails closed; accepting one until someone
-#: blacklists it fails open, and the failure is silent because a cache
-#: that is never consulted reports nothing.
-#:
-#: The export landed at `c6125f1` on 2026-09-04. A descendant of it on
-#: shared-actions' default branch belongs here, once someone has verified
-#: that descent; that verification is the cost of a repin, and it is the
-#: work this contract is asking for rather than an obstacle to it.
-WRAPPER_EXPORTING_PINS: typ.Final[frozenset[str]] = frozenset(
-    {
-        # 0e3c4d24, 2026-09-14. Verified descendant of `c6125f1`, and of
-        # both pins this repository used before the repin that added this
-        # file.
-        "0e3c4d24e43aa48b511d94f3b902711eb02138df",
-        # a5765019, 2026-09-17. Verified descendant of `c6125f1` and of
-        # `0e3c4d24` on shared-actions' default branch; the uploader's
-        # committed CLI manifest arrived here.
-        "a5765019912a8ab6882b12db049c7cde635f3a85",
-        # 6dea5677, 2026-09-29. Verified descendant of `a5765019` (ahead by
-        # 18, behind by 0 on the GitHub compare API) and so of `c6125f1`;
-        # the change that made `install-whitaker` carry the install rules.
-        "6dea5677a84fec60ca51b07202570e3af12ffdb4",
-        # 6cec89bac47a21cf756d68d638a9a510998e57f8, 2026-09-30.
-        # Verified descendant of `6dea5677` (ahead by
-        # 28, behind by 0 on the GitHub compare API); it gives sccache's
-        # server startup 60 s and fails open when it cannot start.
-        "6cec89bac47a21cf756d68d638a9a510998e57f8",
-        # 5a99aed78ce68dcebd3052b75c31e6f173162b1e, 2026-10-30. Verified
-        # descendant of `6cec89ba` (ahead by 54, behind by 0 on the GitHub compare
-        # API); `install-whitaker`
-        # defaults to whitaker-installer 0.2.11 here, which builds the Dylint
-        # driver from a verified Clippy snapshot.
-        "5a99aed78ce68dcebd3052b75c31e6f173162b1e",
-        # 0eabb6bc07148981de5da395e30cd78d83f5c7c2, 2026-11-09. Verified
-        # descendant of `5a99aed7` (ahead by 21, behind by 0 on shared-actions'
-        # default branch); `install-whitaker` defaults to whitaker-installer
-        # 0.2.12 here.
-        "0eabb6bc07148981de5da395e30cd78d83f5c7c2",
-    }
-)
-
-#: The commit at which `setup-rust` began exporting the wrapper, named so
-#: a diagnostic can tell a reader what to check rather than only that the
-#: pin is unknown.
-WRAPPER_EXPORT_COMMIT: typ.Final[str] = "c6125f1"
-
 WORKFLOWS_DIRECTORY: typ.Final[pathlib.Path] = (
     pathlib.Path(__file__).resolve().parents[1] / ".github" / "workflows"
 )
