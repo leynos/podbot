@@ -307,26 +307,26 @@ limit. The estate lint rule `nested-cargo-offline-tests` checks the step.
 
 ### 2.4. Coverage action boundary
 
-The pull-request coverage step pins shared-actions
-[`generate-coverage` at `6cec89bac47a21cf756d68d638a9a510998e57f8`](https://github.com/leynos/shared-actions/tree/6cec89bac47a21cf756d68d638a9a510998e57f8/.github/actions/generate-coverage).
-The workflow supplies `features: internal` and `use-cargo-nextest: 'false'`;
-the action's Rust runner invokes `cargo llvm-cov`. At this pin, `all-targets`
-defaults to false; enabling it adds benches, examples, and every test target.
-The `doctests` input also defaults to false and runs
-`cargo test --doc --workspace` when enabled. Neither input is set by the
-workflow, so the current selection does not include every test target or the
-registered `compile_contract` target. The action remains outside the repository
-test runner, and its current selection does not run the nested compile-contract
-tests.
+The pull-request coverage step uses shared-actions
+[`generate-coverage`](https://github.com/leynos/shared-actions/tree/main/.github/actions/generate-coverage)
+at the full commit SHA the workflow names, which Dependabot moves. The
+workflow supplies `features: internal` and `use-cargo-nextest: 'false'`; the
+action's Rust runner invokes `cargo llvm-cov`. `all-targets` defaults to false;
+enabling it adds benches, examples, and every test target. The `doctests` input
+also defaults to false and runs `cargo test --doc --workspace` when enabled.
+Neither input is set by the workflow, so the current selection does not include
+every test target or the registered `compile_contract` target. The action
+remains outside the repository test runner, and its current selection does not
+run the nested compile-contract tests.
 
-The workflow sets `RUN_RUST_CARGO_WAIT_TIMEOUT` to 1800 seconds. The pinned
-action's watchdog terminates the Cargo process it started; its implementation
-does not provide the repository runner's process-tree supervision. Reassess
-this boundary if the action's target selection broadens. The pinned sources are
-[`action.yml`](https://github.com/leynos/shared-actions/blob/6cec89bac47a21cf756d68d638a9a510998e57f8/.github/actions/generate-coverage/action.yml),
-[`scripts/run_rust.py`](https://github.com/leynos/shared-actions/blob/6cec89bac47a21cf756d68d638a9a510998e57f8/.github/actions/generate-coverage/scripts/run_rust.py),
+The workflow sets `RUN_RUST_CARGO_WAIT_TIMEOUT` to 1800 seconds. The action's
+watchdog terminates the Cargo process it started; its implementation does not
+provide the repository runner's process-tree supervision. Reassess this
+boundary if the action's target selection broadens. The sources are
+[`action.yml`](https://github.com/leynos/shared-actions/blob/main/.github/actions/generate-coverage/action.yml),
+[`scripts/run_rust.py`](https://github.com/leynos/shared-actions/blob/main/.github/actions/generate-coverage/scripts/run_rust.py),
 and
-[`scripts/_cargo_runner.py`](https://github.com/leynos/shared-actions/blob/6cec89bac47a21cf756d68d638a9a510998e57f8/.github/actions/generate-coverage/scripts/_cargo_runner.py).
+[`scripts/_cargo_runner.py`](https://github.com/leynos/shared-actions/blob/main/.github/actions/generate-coverage/scripts/_cargo_runner.py).
 
 The sccache diagnostic contract tests keep their cache-job parsing helper local
 to `test_sccache_diagnostic_contracts.py`. Only the paired setup and diagnostic
@@ -2293,28 +2293,20 @@ _Table 2: Workflow contract modules._
 
 ### 19.3. The uploader pin and its trust anchor
 
-The publisher runs `upload-codescene-coverage` at shared-actions
-`6cec89bac47a21cf756d68d638a9a510998e57f8`. At that commit the action pins the
-cs-coverage CLI through its committed `cli-manifest.json`, which names the
-approved version and the archive's digest. It rejects a non-empty
-`installer-checksum` outright. This repository therefore passes no checksum
-input. The `CODESCENE_CLI_SHA256` repository variable that used to feed it has
-no consumer. The `get-codescene-sha.yml` dispatch workflow that refreshed the
-variable must not return. `archive-checksum` is not a renamed
-`installer-checksum`: it could only repeat the manifest's digest, so it is not
-passed either. The shared contract's retired-checksum clause refuses the input,
-the variable and the workflow.
+The publisher runs shared-actions `upload-codescene-coverage`, which pins the
+cs-coverage CLI through its committed `cli-manifest.json`; that file names the
+approved version and the archive's digest. The action rejects a non-empty
+`installer-checksum` outright, so this repository passes no checksum input. The
+`CODESCENE_CLI_SHA256` repository variable that used to feed it has no
+consumer, and the `get-codescene-sha.yml` dispatch workflow that refreshed it
+must not return. `archive-checksum` is not a renamed `installer-checksum`: it
+could only repeat the manifest's digest, so it is not passed either. The shared
+contract's retired-checksum clause refuses the input, the variable and the
+workflow.
 
-To move the uploader pin, take these steps in the same commit:
-
-1. Diff the action's `action.yml` inputs across the old and new SHAs, because a
-   repin drops an undeclared input with only a warning.
-2. Confirm that the new commit is on shared-actions' default branch and
-   descends from `c6125f1`.
-3. Add the new commit to `WRAPPER_EXPORTING_PINS` (section 20).
-
-The pin contract in section 20 requires every shared-actions reference to name
-one commit, so the other references move with it.
+When an update moves the uploader pin, compare the action's `action.yml` inputs
+across the old and new commits, because a repin drops an undeclared input with
+only a warning.
 
 ## 20. Pin, budget and placement contract readers
 
@@ -2349,14 +2341,12 @@ value cannot refuse it.
 Parsing refuses a mapping that declares a key twice, because PyYAML would
 otherwise keep only the second of two `runs-on` lines. Workflow file suffixes
 are compared case-folded, because GitHub runs `CI.YML` too. Every contract over
-the real files also checks that its reader found something. That alone cannot
-show that nothing was dropped, so `test_workflow_inventory.py` asserts the
-inventory of every coverage step and its cache report, and every runner
-declaration, raw and parsed. A change that adds or removes one of those entries
-fails that module until its expected inventory is updated in the same commit.
-Shared-actions references are not listed: the pin rules apply to whatever the
-reader finds, and a constructed case proves it reads a job-level
-reusable-workflow call.
+the real files also checks that its reader found something. The rules are
+stated over whatever the workflows declare, so adding a job needs no test edit.
+Every `leynos/shared-actions` reference names a full commit SHA; which commit
+is Dependabot's to move, but it must descend from `c6125f1`, where `setup-rust`
+began exporting `RUSTC_WRAPPER`. A constructed case proves the reader finds a
+job-level reusable-workflow call.
 
 `build-test`, on `ubicloud-standard-4`, and `coverage-upload`, main's only
 cache writer, on `ubicloud-standard-2`, run on Ubicloud, and a pull request
@@ -2373,14 +2363,14 @@ restores a hosted cache that main no longer refreshes, which is accepted
 because fork pull requests are rare here. An Ubicloud runner is a self-hosted
 just-in-time runner, so GitHub's six-hour cap for hosted jobs does not apply to
 it. Every job whose `runs-on` can select Ubicloud therefore states its own
-`timeout-minutes`, and the same module asserts that inventory exactly:
-`coverage-upload` at a provisional 45 minutes, held 15 minutes above its 1,800
-s cargo watchdog so the watchdog, not the ceiling, ends a stalled run, and
-`build-test` at 55 minutes, twice its warm `standard-4` run of 27 minutes (run
-36563787701). Neither may sit below the watchdog plus setup. `build-test` is
-`standard-4` on a measured shortfall: its first warm run on `standard-2` spent
-19 minutes in lint and reached its 35-minute ceiling mid-test (run
-36559052173), against a hosted median of 14.8 minutes.
+`timeout-minutes`, which the same module requires. `coverage-upload` has a
+provisional 45 minutes, held 15 minutes above its 1,800 s cargo watchdog so the
+watchdog, not the ceiling, ends a stalled run, and `build-test` at 55 minutes,
+twice its warm `standard-4` run of 27 minutes (run 36563787701). Neither may
+sit below the watchdog plus setup. `build-test` is `standard-4` on a measured
+shortfall: its first warm run on `standard-2` spent 19 minutes in lint and
+reached its 35-minute ceiling mid-test (run 36559052173), against a hosted
+median of 14.8 minutes.
 
 sccache keys on the compiler flags, so `coverage-upload` passes `setup-rust`
 the same `rustflags` as `build-test`. After its upload it installs Whitaker and

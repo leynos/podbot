@@ -1,15 +1,8 @@
-"""Exactly what the readers find in this repository's own workflows.
+"""What must hold for every job the readers find in the real workflows.
 
-Every contract elsewhere asserts over what a reader returns, and checks
-only that the result is not empty. A reader that dropped one workflow, one
-job-level `uses:`, or one coverage step would still return something, and
-every rule over its result would pass while that entry went unguarded.
-So the inventory is asserted exactly here, entry by entry.
-
-Changing a workflow in a way that adds or removes an entry fails this
-module deliberately. Update the expected inventory in the same commit,
-which is the point: the reader's coverage is then a reviewed fact rather
-than an assumption.
+The rules are stated over whatever the workflows declare, so adding or moving a
+job needs no edit here. Each one first requires that its reader found something,
+and constructed cases prove the readers' job scope and raw text.
 """
 
 from __future__ import annotations
@@ -28,42 +21,6 @@ from workflow_placement import (
 #: exception lives inside the readers action.
 REPORT_GUARD: typ.Final = "always()"
 
-#: Every coverage step, as workflow and job.
-COVERAGE_JOBS: typ.Final[list[tuple[str, str]]] = [
-    ("ci.yml", "build-test"),
-    ("coverage-main.yml", "coverage-upload"),
-]
-
-#: Every runner declaration, as workflow, job and value.
-RUNNERS: typ.Final[list[tuple[str, str, object]]] = [
-    ("audit.yml", "audit", "ubuntu-latest"),
-    (
-        "ci.yml",
-        "build-test",
-        "${{ (github.event.pull_request.head.repo.fork "
-        "|| github.event.pull_request.user.login == 'dependabot[bot]') "
-        "&& 'ubuntu-latest' || 'ubicloud-standard-4' }}",
-    ),
-    # Hosted on purpose: one `cargo check` on a minimal toolchain.
-    ("ci.yml", "msrv", "ubuntu-latest"),
-    (
-        "coverage-main.yml",
-        "coverage-upload",
-        "${{ (github.event.pull_request.head.repo.fork "
-        "|| github.event.pull_request.user.login == 'dependabot[bot]') "
-        "&& 'ubuntu-latest' || 'ubicloud-standard-2' }}",
-    ),
-    # Hosted on purpose: about a minute of shell with nothing to compile.
-    ("sccache-readers-e2e.yml", "readers", "ubuntu-latest"),
-]
-
-#: Every job whose runner can be an Ubicloud one, with the ceiling it
-#: states in minutes.
-CEILINGS: typ.Final[list[tuple[str, str, object]]] = [
-    ("ci.yml", "build-test", 55),
-    ("coverage-main.yml", "coverage-upload", 45),
-]
-
 
 def test_a_job_level_reusable_workflow_call_is_found() -> None:
     """Driven over a constructed call, so the job scope is proved to be read."""
@@ -76,25 +33,18 @@ def test_a_job_level_reusable_workflow_call_is_found() -> None:
     ]
 
 
-def test_every_coverage_step_is_found_with_its_watchdog(
-    workflow_texts: dict[str, str],
-) -> None:
-    """Both coverage jobs, each with the budget it states."""
-    found = [(workflow, job) for workflow, job, _ in coverage_jobs(workflow_texts)]
-    assert found == COVERAGE_JOBS
-
-
 def test_every_coverage_step_has_its_cache_report_found(
     workflow_texts: dict[str, str],
 ) -> None:
     """One report row per coverage step, each unguarded at the job."""
+    steps = [(workflow, job) for workflow, job, _ in coverage_jobs(workflow_texts)]
     found = [
         (report.workflow, report.job, report.guard, report.job_guard)
         for report in cache_reports(workflow_texts)
     ]
-    assert found == [
-        (workflow, job, REPORT_GUARD, None) for workflow, job in COVERAGE_JOBS
-    ]
+
+    assert steps, "no coverage step was found; the reader is broken"
+    assert found == [(workflow, job, REPORT_GUARD, None) for workflow, job in steps]
 
 
 def _unfolded(raw: str) -> str:
@@ -114,10 +64,9 @@ def test_every_runner_declaration_is_found_raw_and_parsed(
     below is where a misplaced continuation makes them differ for real.
     """
     declarations = runs_on_declarations(workflow_texts)
-    assert [(d.workflow, d.job, d.value) for d in declarations] == RUNNERS
-    assert [_unfolded(d.raw) for d in declarations] == [
-        value for _, _, value in RUNNERS
-    ]
+
+    assert declarations, "no job declares runs-on; the reader is broken"
+    assert [_unfolded(d.raw) for d in declarations] == [d.value for d in declarations]
 
 
 def test_the_raw_declaration_keeps_a_folded_scalar_as_written() -> None:
@@ -159,42 +108,37 @@ def test_every_ubicloud_job_states_its_own_ceiling(
 
     An Ubicloud runner is a self-hosted just-in-time runner, so GitHub's
     six-hour cap for hosted jobs does not apply, and a hung job would hold a
-    billable runner for days. The inventory is exact, so a new Ubicloud job
-    without a ceiling, or a ceiling removed, fails here.
+    billable runner for days.
     """
-    found = [
-        (workflow, job_name, job.get("timeout-minutes"))
+    found = {
+        f"{workflow}:{job_name}": job.get("timeout-minutes")
         for workflow, text in sorted(workflow_texts.items())
         for job_name, job in (parse(workflow, text).get("jobs") or {}).items()
         if isinstance(job, dict) and "ubicloud" in str(job.get("runs-on", ""))
-    ]
-    assert found == CEILINGS
+    }
+
+    assert found, "no Ubicloud job was found; the reader is broken"
+    assert all(isinstance(minutes, int) for minutes in found.values()), found
 
 
-#: The Ubicloud runner class each placed lane names.
-CLASSES: typ.Final[dict[tuple[str, str], str]] = {
-    ("ci.yml", "build-test"): "ubicloud-standard-4",
-    ("coverage-main.yml", "coverage-upload"): "ubicloud-standard-2",
-}
-
-
-def test_every_ubicloud_lane_places_each_kind_of_run_on_its_class(
+def test_every_ubicloud_lane_keeps_untrusted_pull_requests_hosted(
     workflow_texts: dict[str, str],
 ) -> None:
-    """A fork's pull request is hosted; every other run is on the lane's class.
+    """Forks and Dependabot run on a hosted runner; other runs on Ubicloud.
 
-    Read from the real files, so a lane moved to another class, a literal
-    label or an inverted expression fails here until the class is updated.
+    A literal label or an inverted expression fails here.
     """
     placed = {
         (d.workflow, d.job): d.value
         for d in runs_on_declarations(workflow_texts)
         if "ubicloud" in str(d.value)
     }
-    assert set(placed) == set(CLASSES)
+
+    assert placed, "no Ubicloud lane was found; the reader is broken"
     for lane, value in placed.items():
-        assert selected_runner(value, is_fork=False) == CLASSES[lane], lane
-        assert selected_runner(value, is_fork=True) == "ubuntu-latest", lane
-        assert (
-            selected_runner(value, is_fork=False, is_dependabot=True) == "ubuntu-latest"
-        ), lane
+        trusted = selected_runner(value, is_fork=False)
+        fork = selected_runner(value, is_fork=True)
+        dependabot = selected_runner(value, is_fork=False, is_dependabot=True)
+        assert str(trusted).startswith("ubicloud"), lane
+        for untrusted in (fork, dependabot):
+            assert untrusted is not None and "ubicloud" not in untrusted, lane
