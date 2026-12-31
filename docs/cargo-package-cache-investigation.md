@@ -76,12 +76,14 @@ toolchain change was evaluated; issue
 ## CI and coverage boundary
 
 The workflow observations in this section are a historical snapshot from
-2026-09-28, not the current workflow configuration. At the current PR revision,
-`coverage-main.yml` pins shared-actions `generate-coverage` at
-`6cec89bac47a21cf756d68d638a9a510998e57f8`; the current action boundary and
-inputs are documented in the
-[developer's guide](developers-guide.md#24-coverage-action-boundary). The
-pin-specific analysis below applies to the earlier `a576501` revision only.
+2026-09-28, not the current workflow configuration. Both coverage workflows now
+pin shared-actions `generate-coverage` at
+`0eabb6bc07148981de5da395e30cd78d83f5c7c2`, run required nested preparation
+before the action, and select the coverage harnesses; the current action
+boundary and inputs are documented in the
+[developer's guide](developers-guide.md#24-coverage-action-boundary) and
+[ADR 010](adrs/adr-0010-prepare-nested-cargo-before-timed-ui-verification.md).
+The pin-specific analysis below applies to the earlier `a576501` revision only.
 
 The two CI test lanes now use `make test`: the no-default-features boundary
 lane selects `cli_feature_gating` and `compile_contract`, and the internal lane
@@ -91,12 +93,12 @@ separate.
 The pull-request coverage workflow pins shared-actions `generate-coverage` at
 [`a5765019912a8ab6882b12db049c7cde635f3a85`](https://github.com/leynos/shared-actions/tree/a5765019912a8ab6882b12db049c7cde635f3a85/.github/actions/generate-coverage).
 It supplies `features: internal` and disables nextest. At this revision, the
-action defaults `all-targets` and `doctests` to false, so it does not select
-the registered compile-contract target. Its `RUN_RUST_CARGO_WAIT_TIMEOUT` is
-1800 seconds; its watchdog stops the Cargo process it started and does not
-demonstrate process-tree cleanup. The current coverage selection therefore does
-not invoke trybuild. Reassess it if target selection changes; this work does
-not modify the shared action.
+action defaults `all-targets` and `doctests` to false. Its
+`RUN_RUST_CARGO_WAIT_TIMEOUT` is 1800 seconds; its watchdog stops the Cargo
+process it started and does not demonstrate process-tree cleanup. At that
+earlier revision the coverage selection was treated as excluding the UI
+harnesses, so it did not prepare or invoke trybuild. Reassess it if target
+selection changes; this work does not modify the shared action.
 
 The review of shared-action behaviour used the pinned
 [`action.yml`](https://github.com/leynos/shared-actions/blob/a5765019912a8ab6882b12db049c7cde635f3a85/.github/actions/generate-coverage/action.yml),

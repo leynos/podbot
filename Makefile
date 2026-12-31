@@ -9,7 +9,7 @@ MDTABLEFIX_RULES = --wrap --renumber --breaks --ellipsis --fences
 
 .PHONY: help all clean test build release lint typecheck fmt check-fmt audit rust-audit \
         markdownlint nixie spelling test-workflow-contracts workflow-contracts interrogate \
-        warm-cache
+        warm-cache prepare-nested-tests prepare-coverage-nested
 
 SHELL := bash
 
@@ -21,41 +21,17 @@ RUST_FLAGS ?= -D warnings
 CARGO_FLAGS ?= --all-targets --all-features
 CLIPPY_FLAGS ?= $(CARGO_FLAGS) -- $(RUST_FLAGS)
 TEST_FLAGS ?= $(CARGO_FLAGS)
-# What the trybuild warm-up runs: only the registered harnesses the full pass
-# reaches, with the pass's own build flags (features, jobs) and none of its
-# target selectors, so it never runs ordinary tests twice. Selectors combine, as
-# the runner combines them:
-#   - a broad selector (`--all-targets`, `--tests`) reaches both harnesses,
-#     whatever narrow or named selectors sit beside it;
-#   - otherwise a named `--test NAME` or `--test=NAME` reaches what it names;
-#   - otherwise a narrow selector (`--doc`, `--lib`, `--bin(s)`, `--example(s)`,
-#     `--bench(es)`, attached values included) reaches neither, and no warm-up runs;
-#   - otherwise (a feature-only selection) both harnesses are reached.
-WARM_HARNESSES ?= compile_contract cli_feature_gating
-WARM_BROAD ?= --all-targets --tests
-WARM_NARROW ?= --doc --lib --bin --bins --example --examples --bench --benches --bin=% --example=% --bench=%
-WARM_PAIRED ?= --test --bin --example --bench
-# The words of $(1) before a `--`: what follows it is for the test binary, never a
-# Cargo selector.
-warm_head = $(if $(1),$(if $(filter --,$(firstword $(1))),,$(firstword $(1)) $(call warm_head,$(wordlist 2,$(words $(1)),$(1)))))
-WARM_HEAD = $(call warm_head,$(TEST_FLAGS))
-# The words of $(1) with every paired selector and the value after it dropped.
-warm_without_pairs = $(if $(1),$(if $(filter $(WARM_PAIRED),$(firstword $(1))),$(call warm_without_pairs,$(wordlist 3,$(words $(1)),$(1))),$(firstword $(1)) $(call warm_without_pairs,$(wordlist 2,$(words $(1)),$(1)))))
-# The values after `--test` in $(1).
-warm_named = $(if $(1),$(if $(filter --test,$(firstword $(1))),$(word 2,$(1)) )$(call warm_named,$(wordlist 2,$(words $(1)),$(1))))
-# The shell removes the quotes around a value (`--test "compile_contract"`) before
-# Cargo sees it, so they are removed here before the names are matched.
-WARM_NAMED = $(subst ",,$(subst ',,$(strip $(call warm_named,$(WARM_HEAD)) $(patsubst --test=%,%,$(filter --test=%,$(WARM_HEAD))))))
-# The registered harnesses a named selection matches. A plain name matches itself;
-# a name with a glob character (`*`, `?`, `[`: the runner matches with `fnmatch`,
-# which Make's `%` cannot express) may match either, so both are warmed. Other
-# named targets are ordinary tests the full pass runs and the warm-up leaves alone.
-WARM_GLOBBED = $(findstring *,$(WARM_NAMED))$(findstring ?,$(WARM_NAMED))$(findstring [,$(WARM_NAMED))
-WARM_MATCHED = $(if $(WARM_GLOBBED),$(WARM_HARNESSES),$(sort $(filter $(WARM_HARNESSES),$(WARM_NAMED))))
-WARM_TARGETS = $(strip $(if $(filter $(WARM_BROAD),$(WARM_HEAD)),$(WARM_HARNESSES),$(if $(WARM_NAMED),$(WARM_MATCHED),$(if $(filter $(WARM_NARROW),$(WARM_HEAD)),,$(WARM_HARNESSES)))))
-WARM_BUILD_FLAGS = $(filter-out $(WARM_BROAD) $(WARM_NARROW) --test=%,$(call warm_without_pairs,$(WARM_HEAD)))
-WARM_FLAGS ?= $(if $(WARM_TARGETS),$(addprefix --test ,$(WARM_TARGETS)) $(if $(strip $(BUILD_JOBS)),$(BUILD_JOBS) )$(WARM_BUILD_FLAGS))
+# One runner invocation definition is shared by preparation and verification so
+# both receive the same Cargo, warning flags, toolchain, wrappers, target
+# directory, build jobs, and Cargo/libtest selection. The runner's preparation
+# mode parses the selection again: plans without a selected nested-Cargo target,
+# `--no-run`, and libtest `--list` are successful no-ops.
+TEST_RUNNER = RUSTFLAGS="$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(UV_ENV) $(UV) run --no-project --python 3.14 python scripts/test_runner.py --cargo "$(CARGO)"
+TEST_RUNNER_ARGUMENTS = $(if $(strip $(BUILD_JOBS)),$(BUILD_JOBS) )$(TEST_FLAGS)
+TEST_PREP_TIMEOUT ?=$(if $(PODBOT_TEST_PREP_TIMEOUT),$(PODBOT_TEST_PREP_TIMEOUT),3600)
+NESTED_PREPARE = $(TEST_RUNNER) --prepare-nested --timeout "$(TEST_PREP_TIMEOUT)" --
 TEST_TIMEOUT ?=$(if $(PODBOT_TEST_TIMEOUT),$(PODBOT_TEST_TIMEOUT),1800)
+COVERAGE_PREPARE = CARGO="$(CARGO)" $(UV_ENV) $(UV) run --no-project --python 3.14 python scripts/prepare_coverage_nested.py
 MDLINT ?= $(shell command -v markdownlint-cli2 2>/dev/null || printf '%s' "$$HOME/.bun/bin/markdownlint-cli2")
 WHITAKER ?= whitaker
 NIXIE ?= nixie
@@ -91,6 +67,8 @@ WORKFLOW_CONTRACTS_PYTEST = $(UV_ENV) $(UV) run --no-project --python 3.14 \
 WORKFLOW_PY_SRCS := \
 	scripts/workflow_contracts.py scripts/workflow_commands.py \
 	scripts/workflow_condition.py scripts/workflow_coverage.py scripts/workflow_placement.py \
+	scripts/coverage_environment.py scripts/coverage_selection.py \
+	scripts/prepare_coverage_nested.py \
 	scripts/test_runner.py scripts/test_runner_cargo.py \
 	scripts/test_runner_cargo_messages.py \
 	scripts/test_runner_context.py \
@@ -125,6 +103,17 @@ WORKFLOW_PY_SRCS := \
 	scripts/tests/test_workflow_inventory.py \
 	scripts/tests/test_runner_placement_rule.py \
 	scripts/tests/test_runner_fixtures.py \
+	scripts/tests/test_coverage_environment_parity.py \
+	scripts/tests/test_coverage_preparation.py \
+	scripts/tests/test_coverage_preparation_entry.py \
+	scripts/tests/test_coverage_preparation_lifecycle.py \
+	scripts/tests/test_coverage_preparation_parity.py \
+	scripts/tests/test_coverage_workflow_preparation.py \
+	scripts/tests/test_preparation_contracts.py \
+	scripts/tests/test_preparation_diagnostics.py \
+	scripts/tests/test_test_runner_preparation.py \
+	scripts/tests/test_test_runner_phase_timeouts.py \
+	scripts/tests/test_nested_reuse.py \
 	scripts/tests/test_test_runner_selection.py \
 	scripts/tests/test_test_runner_target_selection.py \
 	scripts/tests/test_test_runner_options.py \
@@ -162,24 +151,14 @@ clean: ## Remove build artefacts
 	$(CARGO) clean
 	rm -rf .uv-cache .uv-tools
 
-test: ## Run tests with warnings treated as errors
-	@# Pay for the trybuild builds before the full pass, under a runner call (and
-	@# so a deadline) of their own: the runner builds and runs the two registered
-	@# nested-Cargo targets once, with the flags of the pass, so the full run below
-	@# finds their build trees warm. A pass that narrows to `--doc`, `--lib` or
-	@# another target kind that never reaches them runs as asked, with no warm-up.
-	@# The warm-up is preparation only: if it fails, the full run still follows and
-	@# reports the failure itself, so `--no-fail-fast` keeps its meaning.
-	@# The guard is decided by Make, never by a shell test: the flags may carry
-	@# quotes (`--features "a b"`) that a shell test would misread.
-	$(if $(strip $(WARM_FLAGS)),RUSTFLAGS="$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(UV_ENV) $(UV) run --no-project --python 3.14 \
-		python scripts/test_runner.py --cargo "$(CARGO)" \
-		--timeout "$(TEST_TIMEOUT)" -- $(WARM_FLAGS) \
-		|| echo 'warning: the trybuild warm-up failed; the full run follows' >&2)
-	RUSTFLAGS="$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(UV_ENV) $(UV) run --no-project --python 3.14 \
-		python scripts/test_runner.py --cargo "$(CARGO)" \
-		--timeout "$(TEST_TIMEOUT)" -- \
-		$(if $(strip $(BUILD_JOBS)),$(BUILD_JOBS) )$(TEST_FLAGS)
+prepare-nested-tests: ## Prepare selected nested-Cargo UI harnesses before timed verification
+	$(NESTED_PREPARE) $(TEST_RUNNER_ARGUMENTS)
+
+prepare-coverage-nested: ## Prepare UI harnesses in the coverage environment before timed coverage
+	$(COVERAGE_PREPARE) --timeout "$(TEST_PREP_TIMEOUT)"
+
+test: prepare-nested-tests ## Run tests with warnings treated as errors
+	$(TEST_RUNNER) --timeout "$(TEST_TIMEOUT)" -- $(TEST_RUNNER_ARGUMENTS)
 
 target/%/$(TARGET): ## Build binary in debug or release mode
 	$(CARGO) build $(BUILD_JOBS) $(if $(findstring release,$(@)),--release) --bin $(TARGET)
@@ -214,16 +193,20 @@ lint: interrogate yamllint actionlint ## Run Clippy and the Whitaker Dylint suit
 
 # Main's compiler-cache writer runs this so that a pull request restores what
 # `lint`, the no-CLI check and `test` would otherwise compile cold. sccache keys
-# on the flags, so each line builds with the flags its gate uses. It only
-# compiles: no test runs.
-warm-cache: ## Compile the pull-request build profiles without running tests
+# on the flags, so each line builds with the flags its gate uses. The outer
+# `cargo test --no-run` lines seed ordinary test artifacts; the preparation
+# lines also execute the registered UI harnesses so their per-test scratch
+# trees hold real fixture builds for a later timed `make test`.
+warm-cache: ## Compile the pull-request build profiles and prepare UI harnesses
 	RUSTDOCFLAGS="$(RUSTDOC_FLAGS)" $(CARGO) doc --no-deps
 	$(CARGO) clippy $(CLIPPY_FLAGS)
 	RUSTFLAGS="$(RUST_FLAGS)" $(WHITAKER) --all -- $(CARGO_FLAGS)
 	$(CARGO) check --no-default-features
 	RUSTFLAGS="$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(CARGO) test --no-run \
 		--no-default-features --test cli_feature_gating --test compile_contract
+	$(NESTED_PREPARE) --no-default-features --test cli_feature_gating --test compile_contract
 	RUSTFLAGS="$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(CARGO) test --no-run --features internal
+	$(NESTED_PREPARE) --features internal
 
 typecheck: ## Type-check the workspace
 	RUSTFLAGS="$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(CARGO) check $(CARGO_FLAGS) $(BUILD_JOBS)

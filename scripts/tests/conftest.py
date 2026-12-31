@@ -9,9 +9,11 @@ normally, rather than each carrying its own bootstrap.
 
 from __future__ import annotations
 
-import sys
-import json
+import collections.abc as cabc
 import dataclasses
+import json
+import subprocess
+import sys
 import typing as typ
 from pathlib import Path
 
@@ -45,6 +47,89 @@ class RunnerExecutionHarness:
         return test_runner.main(
             ["--cargo", environment["FAKE_CARGO"], "--", *cargo_arguments]
         )
+
+
+def fake_coverage_show_env(
+    calls: list[dict[str, typ.Any]],
+    show_env_output: str,
+    *,
+    show_env_status: int = 0,
+) -> cabc.Callable[..., subprocess.CompletedProcess[str]]:
+    """Build a ``subprocess.run`` replacement recording show-env calls.
+
+    Parameters
+    ----------
+    calls:
+        Shared invocation log that receives the recorded call.
+    show_env_output:
+        Standard output returned when ``show_env_status`` is zero.
+    show_env_status:
+        Exit status of the simulated ``cargo llvm-cov show-env`` command.
+
+    Returns
+    -------
+    collections.abc.Callable[..., subprocess.CompletedProcess[str]]
+        Replacement for ``subprocess.run``.
+    """
+
+    def run(command: list[str], **options: typ.Any) -> subprocess.CompletedProcess[str]:
+        """Record one show-env invocation and return its configured outcome."""
+        calls.append(
+            {
+                "command": list(command),
+                "env": dict(options.get("env") or {}),
+                "cwd": options.get("cwd"),
+                "timeout": options.get("timeout"),
+            }
+        )
+        return subprocess.CompletedProcess(
+            command,
+            show_env_status,
+            stdout=show_env_output if show_env_status == 0 else "",
+            stderr="" if show_env_status == 0 else "show-env failed\n",
+        )
+
+    return run
+
+
+def fake_coverage_runner(
+    calls: list[dict[str, typ.Any]],
+    *,
+    runner_status: int = 0,
+) -> cabc.Callable[..., int]:
+    """Build a runner replacement recording prepared commands and environments.
+
+    Parameters
+    ----------
+    calls:
+        Shared invocation log that receives the recorded call.
+    runner_status:
+        Exit status returned by the simulated preparation runner.
+
+    Returns
+    -------
+    collections.abc.Callable[..., int]
+        Replacement for ``prepare_coverage_nested._run_runner``.
+    """
+
+    def run_runner(
+        command: list[str],
+        context: typ.Any,
+        timeout: float,
+        environment: cabc.Mapping[str, str],
+    ) -> int:
+        """Record the runner command, environment and remaining budget."""
+        calls.append(
+            {
+                "command": list(command),
+                "env": dict(environment),
+                "cwd": context.working,
+                "timeout": timeout,
+            }
+        )
+        return runner_status
+
+    return run_runner
 
 
 @pytest.fixture

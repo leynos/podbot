@@ -3,14 +3,19 @@
 #[path = "test_utils/ui_verification/mod.rs"]
 mod ui_verification;
 
+#[path = "test_utils/ui_overlap.rs"]
+mod ui_overlap;
+
 /// Register `register`'s fixtures for the calling test, named `test`.
 ///
 /// `test` must be the calling test function's own name: the UI boundary
 /// re-executes that test alone in a child process.
 fn run_fixtures(test: &str, register: impl FnOnce(&trybuild::TestCases)) {
-    ui_verification::run_cases(&format!("{}::{test}", module_path!()), register).expect(
-        "UI verification requires the provisioned exact MSRV/LLVM route; see resolver error",
-    );
+    ui_verification::run_cases(&format!("{}::{test}", module_path!()), |cases| {
+        ui_overlap::signal_registration(test).expect("both children must reach registration");
+        register(cases);
+    })
+    .expect("UI verification requires the provisioned exact MSRV/LLVM route; see resolver error");
 }
 
 #[test]
@@ -83,4 +88,14 @@ fn stable_api_without_cli_compiles() {
         test_cases.pass("tests/ui/stable_exec_context_no_cli.rs");
         test_cases.compile_fail("tests/ui/stable_embedder_cannot_use_engine_without_internal.rs");
     });
+}
+
+/// Distinct UI tests must compile together without sharing a scratch tree.
+///
+/// Each child re-runs an existing test, which executes its own real fixture
+/// registration, so overlapping two of them exercises trybuild project
+/// generation in separate directories.
+#[test]
+fn ui_children_use_isolated_scratch() {
+    ui_overlap::verify(module_path!()).expect("both UI children must overlap and pass");
 }

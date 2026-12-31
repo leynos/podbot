@@ -31,8 +31,9 @@ from test_runner_diagnostics import (
     redact_diagnostic_text,
 )
 from test_runner_models import RunnerError
+from test_runner_nested import report_offline_remediation
 from test_runner_options import parse_cargo_test_options
-from test_runner_phases import run_test_plan
+from test_runner_phases import run_nested_preparation, run_test_plan
 from test_runner_plan import create_test_plan
 from test_runner_sccache import start_configured_sccache
 from test_runner_supervise import supervise_command
@@ -130,8 +131,11 @@ def _parse_arguments(
     parser.add_argument(
         "--timeout",
         type=_positive_float,
-        default=os.environ.get("PODBOT_TEST_TIMEOUT", "1800"),
-        help="maximum total run time in seconds (default: 1800)",
+        default=None,
+        help=(
+            "maximum total run time in seconds "
+            "(default: 1800 for verification, 3600 for preparation)"
+        ),
     )
     parser.add_argument(
         "--watch-interval",
@@ -144,8 +148,36 @@ def _parse_arguments(
         action="store_true",
         help="run the command after `--` with bounded process supervision",
     )
+    parser.add_argument(
+        "--prepare-nested",
+        action="store_true",
+        help=(
+            "run only the selected nested-Cargo harnesses to prepare their "
+            "scratch trees before timed verification"
+        ),
+    )
     parser.add_argument("cargo_arguments", nargs=argparse.REMAINDER)
-    return parser.parse_args(arguments)
+    parsed = parser.parse_args(arguments)
+    if parsed.prepare_nested and parsed.supervise:
+        parser.error("--prepare-nested cannot be combined with --supervise")
+    if parsed.timeout is None:
+        try:
+            parsed.timeout = _default_timeout(parsed.prepare_nested, environment)
+        except argparse.ArgumentTypeError as exc:
+            variable = (
+                "PODBOT_TEST_PREP_TIMEOUT"
+                if parsed.prepare_nested
+                else "PODBOT_TEST_TIMEOUT"
+            )
+            parser.error(f"{variable}: {exc}")
+    return parsed
+
+
+def _default_timeout(prepare_nested: bool, environment: Mapping[str, str]) -> float:
+    """Resolve the phase-specific timeout from its stated environment fallback."""
+    variable = "PODBOT_TEST_PREP_TIMEOUT" if prepare_nested else "PODBOT_TEST_TIMEOUT"
+    fallback = "3600" if prepare_nested else "1800"
+    return _positive_float(environment.get(variable, fallback))
 
 
 def _cargo_arguments(parsed: argparse.Namespace) -> list[str]:
@@ -191,12 +223,19 @@ def _run_cargo_tests(
         enable_subreaper=enable_subreaper,
     ) as supervisor:
         context = TestRunnerContext(cargo_command, cwd, environment, supervisor)
-        metadata = load_cargo_metadata(context, options)
+        try:
+            metadata = load_cargo_metadata(context, options)
+        except RunnerCommandFailure:
+            if parsed.prepare_nested:
+                report_offline_remediation(environment, options, phase="preparation")
+            raise
         plan = create_test_plan(metadata, options)
         environment["CARGO_TARGET_DIR"] = str(plan.target_directory)
         context = TestRunnerContext(
             cargo_command, plan.workspace_root, environment, supervisor
         )
+        if parsed.prepare_nested:
+            return run_nested_preparation(context, plan)
         return run_test_plan(context, plan)
 
 
