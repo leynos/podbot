@@ -1,4 +1,4 @@
-error[E0412]: cannot find type `StepResult` in this scope
+error[E0425]: cannot find type `StepResult` in this scope
   --> tests/ui/../test_utils/exec_client_mock.rs
    |
    |           fn configure_resize(client: &mut $mock_type, mode: $exec_mode) -> StepResult<()> {
@@ -16,8 +16,3 @@ error[E0412]: cannot find type `StepResult` in this scope
    | |_- in this macro invocation
    |
    = note: this error originates in the macro `define_exec_client_mock` (in Nightly builds, run with -Z macro-backtrace for more info)
-help: consider importing this type alias
-  --> tests/ui/exec_client_mock_missing_step_result.rs:3:1
-   |
-3  + use rstest_bdd::StepResult;
-   |
