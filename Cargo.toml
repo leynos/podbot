@@ -61,7 +61,7 @@ clap = { version = "4.5.60", features = ["derive"], optional = true }
 
 # Environment abstraction for testability
 mockable = { version = "3.0.0", default-features = false, features = ["clock"] }
-metrics = "0.24.6"
+metrics = "0.25.1"
 
 [dev-dependencies]
 mockable = { version = "3.0.0", default-features = false, features = ["clock", "mock"] }
