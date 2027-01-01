@@ -214,16 +214,16 @@ lint: interrogate yamllint actionlint ## Run Clippy and the Whitaker Dylint suit
 
 # Main's compiler-cache writer runs this so that a pull request restores what
 # `lint`, the no-CLI check and `test` would otherwise compile cold. sccache keys
-# on the flags, so each line builds with the flags its gate uses. It only
-# compiles: no test runs.
-warm-cache: ## Compile the pull-request build profiles without running tests
+# on the flags, so each line builds with the flags its gate uses. The UI
+# harnesses build their fixtures only when they run, so the last line runs the
+# no-CLI gate, the costly one on a cold pull request; no other test runs.
+warm-cache: ## Compile the pull-request build profiles and the no-CLI UI fixtures
 	RUSTDOCFLAGS="$(RUSTDOC_FLAGS)" $(CARGO) doc --no-deps
 	$(CARGO) clippy $(CLIPPY_FLAGS)
 	RUSTFLAGS="$(RUST_FLAGS)" $(WHITAKER) --all -- $(CARGO_FLAGS)
 	$(CARGO) check --no-default-features
-	RUSTFLAGS="$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(CARGO) test --no-run \
-		--no-default-features --test cli_feature_gating --test compile_contract
 	RUSTFLAGS="$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(CARGO) test --no-run --features internal
+	$(MAKE) test TEST_FLAGS='--no-default-features --test cli_feature_gating --test compile_contract'
 
 typecheck: ## Type-check the workspace
 	RUSTFLAGS="$(RUST_FLAGS) $(STANDARD_RUSTFLAGS)" $(CARGO) check $(CARGO_FLAGS) $(BUILD_JOBS)
