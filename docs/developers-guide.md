@@ -2378,11 +2378,12 @@ sccache keys on the compiler flags, so `coverage-upload` passes `setup-rust`
 the same `rustflags` as `build-test`. After its upload it installs Whitaker and
 runs `make warm-cache`, which compiles the profiles a pull request lints,
 checks and tests. The UI harnesses build their fixtures only when they run, so
-it also runs the no-CLI `make test` selection; it runs no other test. Both
-steps may fail without failing the job. The warm-up step stops after 20
-minutes, so a cold one cannot take the job to its ceiling; sccache has saved
-each result built by then. A gate that starts compiling a new profile adds its
-line to `warm-cache`.
+it also runs the no-CLI `make test` selection; it runs no other test. The job
+sets up `uv` before the warm-up, because that selection runs through the test
+runner under `uv run`. Both steps may fail without failing the job. The warm-up
+step stops after 20 minutes, so a cold one cannot take the job to its ceiling;
+sccache has saved each result built by then. A gate that starts compiling a new
+profile adds its line to `warm-cache`.
 
 Both coverage lanes also check the compiler cache after reporting on it, and
 they do it through one local composite action,
