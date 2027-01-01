@@ -30,10 +30,7 @@ fn token_metadata_uses_one_hour_lifetime(acquired_at: SystemTime, expiry_buffer:
 
     assert_eq!(token.token(), FIXTURE_TOKEN);
     assert_eq!(token.acquired_at(), acquired_at);
-    assert_eq!(
-        token.expires_at(),
-        acquired_at + Duration::from_hours(1)
-    );
+    assert_eq!(token.expires_at(), acquired_at + Duration::from_hours(1));
 }
 
 #[rstest]
