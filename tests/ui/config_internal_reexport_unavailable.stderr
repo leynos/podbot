@@ -7,10 +7,7 @@ error[E0425]: cannot find value `merge_from_layers_for_tests` in module `podbot:
 note: found an item that was configured out
  --> src/config/mod.rs
   |
+  | #[cfg(feature = "internal")]
+  |       -------------------- the item is gated behind the `internal` feature
   | pub use types::merge_from_layers_for_tests;
   |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-note: the item is gated behind the `internal` feature
- --> src/config/mod.rs
-  |
-  | #[cfg(feature = "internal")]
-  |       ^^^^^^^^^^^^^^^^^^^^
