@@ -31,7 +31,8 @@ from workflow_placement import (
 
 #: The fork-fallback expression, as the estate writes it.
 EXPRESSION: typ.Final[str] = (
-    "${{ (github.event.pull_request.head.repo.fork "
+    "${{ (vars.UBICLOUD_RUNNERS == 'off' "
+    "|| github.event.pull_request.head.repo.fork "
     "|| github.event.pull_request.user.login == 'dependabot[bot]')\n"
     "&& 'ubuntu-latest' || 'ubicloud-standard-2' }}"
 )
@@ -187,7 +188,8 @@ def test_a_break_nested_in_a_shape_is_found(runs_on: str, expected: bool) -> Non
         ("ubuntu-latest", False, False, None),
         ("ubicloud-standard-2", True, False, None),
         (
-            "${{ (github.event.pull_request.head.repo.fork "
+            "${{ (vars.UBICLOUD_RUNNERS == 'off' "
+            "|| github.event.pull_request.head.repo.fork "
             "|| github.event.pull_request.user.login == 'dependabot[bot]') "
             "&& 'ubicloud-standard-2' || 'ubuntu-latest' }}",
             True,
@@ -209,7 +211,8 @@ def test_a_break_nested_in_a_shape_is_found(runs_on: str, expected: bool) -> Non
             None,
         ),
         (
-            "${{ (github.event.pull_request.head.repo.fork "
+            "${{ (vars.UBICLOUD_RUNNERS == 'off' "
+            "|| github.event.pull_request.head.repo.fork "
             "|| github.actor == 'dependabot[bot]') "
             "&& 'ubuntu-latest' || 'ubicloud-standard-2' }}",
             False,
