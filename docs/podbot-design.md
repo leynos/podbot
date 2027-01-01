@@ -448,18 +448,19 @@ the installation method acquires scoped tokens with automatic caching.
 The `github::load_private_key` function reads a PEM-encoded RSA private key
 from the filesystem path specified in `GitHubConfig.private_key_path`. It opens
 the parent directory using `cap_std::fs_utf8::Dir` with ambient authority,
-reads the file, validates the PEM format, and returns a
-`jsonwebtoken::EncodingKey` suitable for `OctocrabBuilder::app()`.
+reads the file, validates the PEM format, and returns a `EncodingKey` (the
+`jsonwebtoken` type Octocrab re-exports) suitable for `OctocrabBuilder::app()`.
 
 Only RSA keys are accepted. Octocrab v0.51.0 signs GitHub App JWTs with RS256,
 and the GitHub API only supports RS256 for App authentication. Podbot enables
-Octocrab's `jwt-aws-lc-rs` feature and uses `jsonwebtoken` with the `aws_lc_rs`
-backend so JWT signing avoids the deprecated RustCrypto RSA path flagged by
-RustSec while keeping PEM parsing support through `use_pem`. Ed25519 and ECDSA
-keys are rejected at load time with clear error messages rather than deferring
-failure to JWT signing. Supported PEM formats are PKCS#1 (`RSA PRIVATE KEY`)
-and PKCS#8 (`PRIVATE KEY`); the latter is ambiguous across key types, so
-validation is deferred to `EncodingKey::from_rsa_pem`.
+Octocrab's `jwt-aws-lc-rs` feature and takes `jsonwebtoken` only through
+Octocrab, with the `aws_lc_rs` backend so JWT signing avoids the deprecated
+RustCrypto RSA path flagged by RustSec while keeping PEM parsing support through
+`use_pem`. Ed25519 and ECDSA keys are rejected at load time with clear error
+messages rather than deferring failure to JWT signing. Supported PEM formats
+are PKCS#1 (`RSA PRIVATE KEY`) and PKCS#8 (`PRIVATE KEY`); the latter is
+ambiguous across key types, so validation is deferred to
+`EncodingKey::from_rsa_pem`.
 
 Errors are reported via `GitHubError::PrivateKeyLoadFailed { path, message }`
 with diagnostic messages covering: missing parent directory, unreadable file,

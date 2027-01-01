@@ -8,7 +8,7 @@ use cap_std::ambient_authority;
 use cap_std::fs_utf8::Dir;
 use rstest_bdd_macros::{given, when};
 
-use jsonwebtoken::EncodingKey;
+use octocrab::EncodingKey;
 use podbot::error::GitHubError;
 use podbot::github::{
     BoxFuture, GitHubAppClient, test_classify_error_message, validate_with_factory,

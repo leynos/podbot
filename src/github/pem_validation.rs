@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 
 use camino::Utf8Path;
-use jsonwebtoken::EncodingKey;
+use octocrab::EncodingKey;
 
 use crate::error::GitHubError;
 
