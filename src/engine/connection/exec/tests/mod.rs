@@ -4,6 +4,7 @@ use super::terminal::TerminalSize;
 use super::*;
 use crate::error::ContainerError;
 use rstest::rstest;
+mod attached_cancel_tests;
 mod attached_tests;
 mod detached_helpers;
 mod detached_tests;

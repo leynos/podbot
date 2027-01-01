@@ -1,5 +1,6 @@
 //! Unit tests for credential upload planning and archive generation.
 
+mod cancel_tests;
 mod tar_archive;
 mod upload_flow;
 mod upload_flow_filesystem_errors;

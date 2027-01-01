@@ -17,7 +17,7 @@ mod archive;
 mod error_mapping;
 mod plan_builder;
 
-use super::EngineConnector;
+use super::{CancelToken, EngineConnector};
 use crate::config::AppConfig;
 use crate::error::{ContainerError, PodbotError};
 #[cfg(test)]
@@ -263,6 +263,33 @@ impl EngineConnector {
         request: &CredentialUploadRequest,
     ) -> Result<CredentialUploadResult, PodbotError> {
         runtime.block_on(Self::upload_credentials_async(uploader, request))
+    }
+
+    /// Upload selected host credentials, racing the engine request against
+    /// `cancel`.
+    ///
+    /// Cancellation releases a pending daemon upload request and returns
+    /// `ContainerError::UploadFailed` with a cancellation message. Host-side
+    /// archive construction happens before the request is awaited.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::upload_credentials_async`], plus an
+    /// `UploadFailed` cancellation error when `cancel` fires first.
+    pub async fn upload_credentials_async_with_cancel<U: ContainerUploader>(
+        uploader: &U,
+        request: &CredentialUploadRequest,
+        cancel: &CancelToken,
+    ) -> Result<CredentialUploadResult, PodbotError> {
+        let container_id = request.container_id().to_owned();
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(PodbotError::from(ContainerError::UploadFailed {
+                container_id,
+                message: String::from("credential upload was cancelled"),
+            })),
+            result = Self::upload_credentials_async(uploader, request) => result,
+        }
     }
 
     /// Upload selected host credentials into a container, using a pre-opened

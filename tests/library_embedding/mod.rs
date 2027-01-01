@@ -15,9 +15,9 @@ mod test_utils;
 
 use rstest::rstest;
 
-use podbot::api::{CommandOutcome, RunRequest};
+use podbot::api::RunRequest;
 #[cfg(feature = "experimental")]
-use podbot::api::{list_containers, run_agent, run_token_daemon, stop_container};
+use podbot::api::{DaemonShutdown, run_agent, run_token_daemon};
 #[cfg(feature = "experimental")]
 use podbot::config::AppConfig;
 use podbot::config::{CommandIntent, ConfigLoadOptions, ConfigOverrides, load_config};
@@ -87,7 +87,7 @@ fn error_types_are_matchable() {
 }
 
 // -------------------------------------------------------------------------
-// Stub orchestration functions
+// Orchestration functions
 // -------------------------------------------------------------------------
 
 #[rstest]
@@ -101,24 +101,37 @@ fn run_request_can_be_constructed_without_cli_types() {
 
 #[rstest]
 #[cfg(feature = "experimental")]
-fn stub_orchestration_functions_return_success() {
+fn orchestration_functions_reject_incomplete_configuration() {
     let config = AppConfig::default();
     let request = RunRequest::new("owner/name", "main").expect("run request should be valid");
 
+    let run_error = run_agent(&config, &request)
+        .expect_err("run_agent should reject incomplete GitHub configuration");
     assert!(
-        matches!(run_agent(&config, &request), Ok(CommandOutcome::Success)),
-        "run_agent should return Success"
+        matches!(
+            run_error,
+            PodbotError::Config(ConfigError::MissingRequired { ref field })
+                if field == "github.app_id, github.installation_id, github.private_key_path"
+        ),
+        "run_agent should report the missing GitHub fields, got {run_error:?}"
     );
-    assert!(
-        matches!(list_containers(), Ok(CommandOutcome::Success)),
-        "list_containers should return Success"
+    assert_eq!(
+        run_error.to_string(),
+        "missing required configuration: github.app_id, github.installation_id, github.private_key_path"
     );
+
+    let daemon_error = run_token_daemon(&config, "   ", DaemonShutdown::new())
+        .expect_err("run_token_daemon should reject a blank container identifier");
     assert!(
-        matches!(stop_container("test-ctr"), Ok(CommandOutcome::Success)),
-        "stop_container should return Success"
+        matches!(
+            daemon_error,
+            PodbotError::Config(ConfigError::MissingRequired { ref field })
+                if field == "container_id"
+        ),
+        "run_token_daemon should report the container_id field, got {daemon_error:?}"
     );
-    assert!(
-        matches!(run_token_daemon("test-ctr"), Ok(CommandOutcome::Success)),
-        "run_token_daemon should return Success"
+    assert_eq!(
+        daemon_error.to_string(),
+        "missing required configuration: container_id"
     );
 }

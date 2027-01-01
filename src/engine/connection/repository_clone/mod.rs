@@ -3,9 +3,16 @@
 //! Builds Git commands with credential-free argv and uses `GIT_ASKPASS` to let
 //! Git obtain credentials from the mounted helper inside the container.
 
+#[cfg(test)]
+mod cancel_tests;
+mod git_runner;
+
+use self::git_runner::GitCommandRunner;
 use crate::api::{AskpassPath, BranchName, RepositoryRef, WorkspacePath};
-use crate::engine::{ContainerExecClient, EngineConnector, ExecMode, ExecRequest};
-use crate::error::{ContainerError, PodbotError};
+use crate::engine::ContainerExecClient;
+#[cfg(test)]
+use crate::error::ContainerError;
+use crate::error::PodbotError;
 
 /// Request for cloning a repository into a container workspace.
 pub struct RepositoryCloneRequest<'a> {
@@ -41,8 +48,41 @@ pub fn clone_repository_into_workspace<C: ContainerExecClient + Sync>(
     client: &C,
     request: &RepositoryCloneRequest<'_>,
 ) -> Result<RepositoryCloneResult, PodbotError> {
-    run_clone(runtime, client, request)?;
-    verify_checked_out_branch(runtime, client, request)?;
+    clone_repository_into_workspace_with_cancel(runtime, client, request, None)
+}
+
+/// Clone a repository, interrupting preparation when `cancel` fires.
+///
+/// The token daemon is already running while preparation executes, so a daemon
+/// failure must release a pending clone or branch verification rather than
+/// leaving the caller to wait for Git to finish on its own.
+///
+/// Cancellation releases only the host-side wait: dropping the engine call
+/// does not establish that the in-container Git process has stopped.
+///
+/// # Parameters
+/// - `runtime`: Handle of the runtime that drives the blocking exec calls.
+/// - `client`: Exec port used to run the clone and branch verification.
+/// - `request`: Validated clone coordinates and container identifier.
+/// - `cancel`: Optional cancellation token. `None` preserves the uncancellable
+///   execution behaviour of [`clone_repository_into_workspace`].
+///
+/// # Returns
+/// The workspace path and the branch verified as checked out once both Git
+/// commands exit successfully.
+///
+/// # Errors
+///
+/// Returns the same errors as [`clone_repository_into_workspace`], plus
+/// `ContainerError::ExecFailed` when cancellation interrupts a command.
+pub fn clone_repository_into_workspace_with_cancel<C: ContainerExecClient + Sync>(
+    runtime: &tokio::runtime::Handle,
+    client: &C,
+    request: &RepositoryCloneRequest<'_>,
+    cancel: Option<&crate::engine::CancelToken>,
+) -> Result<RepositoryCloneResult, PodbotError> {
+    run_clone(runtime, client, request, cancel)?;
+    verify_checked_out_branch(runtime, client, request, cancel)?;
 
     Ok(RepositoryCloneResult {
         workspace_path: String::from(request.workspace_base_dir.as_str()),
@@ -54,8 +94,14 @@ fn run_clone<C: ContainerExecClient + Sync>(
     runtime: &tokio::runtime::Handle,
     client: &C,
     request: &RepositoryCloneRequest<'_>,
+    cancel: Option<&crate::engine::CancelToken>,
 ) -> Result<(), PodbotError> {
-    let runner = GitCommandRunner::new(runtime, client, request);
+    let runner = GitCommandRunner {
+        runtime,
+        client,
+        request,
+        cancel,
+    };
     let command = vec![
         String::from("git"),
         String::from("clone"),
@@ -72,8 +118,14 @@ fn verify_checked_out_branch<C: ContainerExecClient + Sync>(
     runtime: &tokio::runtime::Handle,
     client: &C,
     request: &RepositoryCloneRequest<'_>,
+    cancel: Option<&crate::engine::CancelToken>,
 ) -> Result<(), PodbotError> {
-    let runner = GitCommandRunner::new(runtime, client, request);
+    let runner = GitCommandRunner {
+        runtime,
+        client,
+        request,
+        cancel,
+    };
     let command = vec![
         String::from("sh"),
         String::from("-c"),
@@ -91,47 +143,6 @@ fn run_git_command<C: ContainerExecClient + Sync>(
     label: &str,
 ) -> Result<(), PodbotError> {
     runner.run(command, label)
-}
-
-struct GitCommandRunner<'a, C: ContainerExecClient + Sync> {
-    runtime: &'a tokio::runtime::Handle,
-    client: &'a C,
-    request: &'a RepositoryCloneRequest<'a>,
-}
-
-impl<'a, C: ContainerExecClient + Sync> GitCommandRunner<'a, C> {
-    const fn new(
-        runtime: &'a tokio::runtime::Handle,
-        client: &'a C,
-        request: &'a RepositoryCloneRequest<'a>,
-    ) -> Self {
-        Self {
-            runtime,
-            client,
-            request,
-        }
-    }
-
-    fn run(&self, command: Vec<String>, label: &str) -> Result<(), PodbotError> {
-        let exec_request =
-            ExecRequest::new(self.request.container_id, command, ExecMode::Detached)?.with_env(
-                Some(vec![
-                    format!("GIT_ASKPASS={}", self.request.askpass_path.as_str()),
-                    String::from("GIT_TERMINAL_PROMPT=0"),
-                ]),
-            );
-        let result = EngineConnector::exec(self.runtime, self.client, &exec_request)?;
-
-        if result.exit_code() != 0 {
-            return Err(ContainerError::ExecFailed {
-                container_id: String::from(self.request.container_id),
-                message: format!("{label} failed with exit code {}", result.exit_code()),
-            }
-            .into());
-        }
-
-        Ok(())
-    }
 }
 
 fn github_remote(request: &RepositoryCloneRequest<'_>) -> String {

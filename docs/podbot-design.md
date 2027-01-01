@@ -371,13 +371,14 @@ The token strategy works as follows:
 <!-- markdownlint-disable MD029 -->
 
 1. On container creation, the host process establishes a runtime directory at
-   `$XDG_RUNTIME_DIR/podbot/<container_id>/`.
+   `$XDG_RUNTIME_DIR/podbot/<session_id>/`.
 
 2. The host process writes the initial token to `ghapp_token` within this
    directory, with mode `0600` and directory mode `0700`.
 
-3. The container receives a read-only bind mount:
-   `<token_path>:/run/secrets/ghapp_token:ro`.
+3. The container receives the session directory as a read-only bind mount:
+   `<session_dir>:/run/secrets:ro`, placing `ghapp_token` at
+   `/run/secrets/ghapp_token`.
 
 4. The token daemon refreshes the token with a time buffer using Octocrab's
    `installation_token_with_buffer` method,[^2] writing atomically via rename
@@ -385,6 +386,10 @@ The token strategy works as follows:
 
 5. Inside the container, `GIT_ASKPASS` reads the mounted file, ensuring Git
    operations continue working after token refresh.
+
+The session identifier is the key for the token store: it combines the process
+ID, clock nanoseconds, and a process-local counter, so two runs never share a
+directory, and the container name and session label derive from the same value.
 
 <!-- markdownlint-enable MD029 -->
 
@@ -1052,7 +1057,10 @@ src/
 ├── main.rs             # Thin CLI adapter over library APIs
 ├── error.rs            # Error types and conversions
 ├── api/                # Orchestration API: run, host, exec, stop, ps, token daemon
-│   ├── mod.rs          # CommandOutcome type, stub functions, re-exports
+│   ├── mod.rs          # CommandOutcome type and re-exports
+│   ├── containers/     # list_containers and stop_container orchestration
+│   ├── run_agent/      # Full agent lifecycle orchestration
+│   ├── token_daemon/   # run_token_daemon entry point
 │   ├── exec.rs         # Exec orchestration (extracted from main.rs)
 │   └── tests.rs        # Unit tests for API module
 ├── config/             # Configuration module (types + loader)
@@ -1064,8 +1072,11 @@ src/
 │   │   └── discovery.rs # Injected discovery snapshot and sentinel
 │   └── tests.rs        # Unit tests for configuration types and loading
 ├── engine/             # Bollard wrapper: connect, create, upload, exec
-├── github.rs           # Octocrab App authentication, token acquisition
-├── token_daemon.rs     # Token refresh loop, atomic file writes
+├── github/             # Octocrab App authentication and token management
+│   ├── mod.rs          # Client construction and credential validation
+│   ├── private_key.rs  # PEM private-key loading
+│   ├── token_daemon/   # Shared token refresh loop
+│   └── token_store/    # Atomic host-side token store
 ├── launch_plan.rs      # LaunchRequest/LaunchPlan normalization and validation
 ├── run_flow.rs         # Interactive orchestration internals
 └── host_flow.rs        # Protocol-hosting orchestration internals
@@ -1073,7 +1084,7 @@ src/
 
 The `engine/` module directory (exposed as `podbot::engine`) encapsulates all
 Bollard interactions, providing a testable abstraction over container
-operations. The `github.rs` module handles Octocrab configuration and token
+operations. The `github/` module handles Octocrab configuration and token
 acquisition without exposing API details to calling code.
 
 Public versus internal intent:
@@ -1086,7 +1097,8 @@ Public versus internal intent:
   reachable for tests and short-term compatibility, but they are not part of
   the documented stable embedding boundary.
 - Internal library modules (subject to refactor): `run_flow.rs`,
-  `host_flow.rs`, `launch_plan.rs`, and `token_daemon.rs`.
+  `host_flow.rs`, `launch_plan.rs`, `github::token_daemon/`, and
+  `github::token_store/`.
 
 ### Library API boundary requirements
 
@@ -1110,8 +1122,8 @@ The stable library boundary should follow these constraints:
   `podbot::api::{ExecRequest, ExecMode, ExecContext, exec}` rather than
   engine-owned traits or runtime handles.
 - `RunRequest` is the stable, library-owned request type for interactive run
-  sessions. The current `run_agent` orchestration function remains experimental
-  while the full agent lifecycle is still a stub.
+  sessions. `run_agent` is implemented and remains experimental until its
+  public signature is frozen.
 - Hook, validation, session, and MCP contracts remain experimental until their
   ADRs and consumer-facing integration notes converge on one request/response
   taxonomy.
