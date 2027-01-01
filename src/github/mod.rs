@@ -23,7 +23,7 @@ use std::sync::Arc;
 use camino::Utf8Path;
 use cap_std::ambient_authority;
 use cap_std::fs_utf8::Dir;
-use jsonwebtoken::EncodingKey;
+use octocrab::EncodingKey;
 
 use octocrab::Octocrab;
 use octocrab::models::{AppId, InstallationId};
