@@ -448,7 +448,7 @@ the installation method acquires scoped tokens with automatic caching.
 The `github::load_private_key` function reads a PEM-encoded RSA private key
 from the filesystem path specified in `GitHubConfig.private_key_path`. It opens
 the parent directory using `cap_std::fs_utf8::Dir` with ambient authority,
-reads the file, validates the PEM format, and returns a `EncodingKey` (the
+reads the file, validates the PEM format, and returns an `EncodingKey` (the
 `jsonwebtoken` type Octocrab re-exports) suitable for `OctocrabBuilder::app()`.
 
 Only RSA keys are accepted. Octocrab v0.51.0 signs GitHub App JWTs with RS256,
