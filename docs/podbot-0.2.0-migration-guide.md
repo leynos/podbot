@@ -4,12 +4,14 @@ This guide records the changes between Podbot 0.1.0 and the next minor release,
 0.2.0, that can affect source builds, configuration discovery, or library
 embedders.
 
-## Rust 1.89 or later
+## Rust 1.97 or later
 
-The minimum supported Rust version moves from 1.88 to 1.89.0, matching the
-`ortho_config` v0.12.0 floor. Source builds on Rust 1.88 and earlier now fail,
-so upgrade the toolchain before building. The [user's guide](users-guide.md) and
-[developer's guide](developers-guide.md) state the same floor.
+The minimum supported Rust version moves from 1.88 to 1.97. A new dependant
+resolves the newest dependencies, and `octocrab` builds with `cargo_metadata`,
+whose `cargo-platform` 0.3.5 requires Rust 1.97. Source builds on Rust 1.96 and
+earlier are not supported, so upgrade the toolchain before building. The
+[user's guide](users-guide.md) and [developer's guide](developers-guide.md)
+state the same floor.
 
 ## Configuration discovery
 
@@ -50,7 +52,7 @@ appending to them.
 
 ## Upgrade steps
 
-1. Upgrade the Rust toolchain to 1.89.0 or later.
+1. Upgrade the Rust toolchain to 1.97 or later.
 2. Audit configuration directories that relied on an empty XDG or Windows
    environment base, and name the intended directory explicitly.
 3. Embedders that pass a synthetic environment to `load_config_with_env`

@@ -16,7 +16,7 @@ use tracing::{info, warn};
 use crate::error::GitHubError;
 use crate::github::classify::classify_github_api_error;
 
-const GITHUB_INSTALLATION_TOKEN_LIFETIME: Duration = Duration::from_secs(60 * 60);
+const GITHUB_INSTALLATION_TOKEN_LIFETIME: Duration = Duration::from_hours(1);
 
 /// A GitHub App installation token and its non-secret scheduling metadata.
 #[derive(Clone, Eq, PartialEq)]

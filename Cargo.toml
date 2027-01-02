@@ -2,7 +2,7 @@
 name = "podbot"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89.0"
+rust-version = "1.97"
 description = "A sandboxed execution environment for running AI coding agents"
 license = "MIT"
 repository = "https://github.com/leynos/podbot"
@@ -153,3 +153,9 @@ required-features = ["cli"]
 [profile.dev]
 incremental = false
 debug = 0
+
+# What a fresh consumer of the published crate is checked with: see
+# "Consumer check" in docs/developers-guide.md.
+[package.metadata.df12.consumer]
+canary = "consumer/canary.rs"
+no-default-features = true

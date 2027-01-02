@@ -213,12 +213,12 @@ rejection still enumerates the process variables, passed in as an iterator; the
 fixed-key reader does not replace that separate requirement.
 
 UI children use the package minimum supported Rust version (MSRV), currently
-1.89, and LLVM, even when the parent harness uses a development nightly. The
+1.97, and LLVM, even when the parent harness uses a development nightly. The
 root toolchain file pins a dated nightly for ordinary setup, including CI,
 coverage and audit, so the minimum is a separate install: run
-`rustup toolchain install 1.89.0` before running either consumer. The private
-UI boundary converts a two-part `Cargo.toml` MSRV to its minimum patch (`1.89`
-becomes `1.89.0`); an explicit patch stays unchanged. It does not select the
+`rustup toolchain install 1.97.0` before running either consumer. The private
+UI boundary converts a two-part `Cargo.toml` MSRV to its minimum patch (`1.97`
+becomes `1.97.0`); an explicit patch stays unchanged. It does not select the
 caller's toolchain or the latest installed patch. The same exact selector
 drives Rustup executable resolution, Cargo validation, and nested
 `RUSTUP_TOOLCHAIN`, avoiding tracking-channel refreshes when the toolchain is
@@ -2584,6 +2584,20 @@ Install mdtablefix 0.6.0 or later locally with
 `cargo install --locked mdtablefix@0.6.1`. Install markdownlint-cli2 with
 `bun add --global markdownlint-cli2` or
 `npm install --global markdownlint-cli2`.
+
+## Consumer check
+
+`[package.metadata.df12.consumer]` in `Cargo.toml` declares how the crate is
+checked as a new dependant would use it: built from its packaged archive, at
+`rust-version`, with freshly resolved dependencies. `consumer/canary.rs` is the
+program the check builds and runs. It must use the public API and need no
+network, credential or fixture.
+
+The check is the `fresh-consumer` action in `leynos/shared-actions`; its README
+describes every key. CI runs it in `.github/workflows/fresh-consumer.yml`, on
+every pull request that changes more than documentation, and weekly, because a
+dependency's release can break a consumer with no change here. A failed weekly
+run raises an issue. The check is not required for merging.
 
 ## YAML lint
 
