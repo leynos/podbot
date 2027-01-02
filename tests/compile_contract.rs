@@ -66,12 +66,34 @@ fn exec_client_mock_contract_compiles() {
 }
 
 #[test]
+#[cfg(feature = "internal")]
+fn exec_context_with_client_for_tests_is_available_with_internal() {
+    run_fixtures(
+        "exec_context_with_client_for_tests_is_available_with_internal",
+        |test_cases| {
+            test_cases.pass("tests/ui/exec_context_with_client_for_tests_available.rs");
+        },
+    );
+}
+
+#[test]
 #[cfg(not(feature = "internal"))]
 fn config_internal_reexport_is_unavailable_without_internal() {
     run_fixtures(
         "config_internal_reexport_is_unavailable_without_internal",
         |test_cases| {
             test_cases.compile_fail("tests/ui/config_internal_reexport_unavailable.rs");
+        },
+    );
+}
+
+#[test]
+#[cfg(not(feature = "internal"))]
+fn exec_context_with_client_for_tests_is_unavailable_without_internal() {
+    run_fixtures(
+        "exec_context_with_client_for_tests_is_unavailable_without_internal",
+        |test_cases| {
+            test_cases.compile_fail("tests/ui/exec_context_with_client_for_tests_unavailable.rs");
         },
     );
 }

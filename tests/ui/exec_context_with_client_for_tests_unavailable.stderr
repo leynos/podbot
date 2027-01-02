@@ -1,0 +1,14 @@
+error[E0599]: no function or associated item named `with_client_for_tests` found for struct `ExecContext` in the current scope
+ --> tests/ui/exec_context_with_client_for_tests_unavailable.rs:8:26
+  |
+8 |     let _ = ExecContext::with_client_for_tests((), &runtime);
+  |                          ^^^^^^^^^^^^^^^^^^^^^ function or associated item not found in `ExecContext`
+  |
+note: if you're trying to build a new `ExecContext`, consider using `ExecContext::connect` which returns `Result<ExecContext, PodbotError>`
+ --> src/api/exec.rs
+  |
+  | /     pub fn connect(
+  | |         config: &AppConfig,
+  | |         runtime_handle: &tokio::runtime::Handle,
+  | |     ) -> PodbotResult<Self> {
+  | |___________________________^
