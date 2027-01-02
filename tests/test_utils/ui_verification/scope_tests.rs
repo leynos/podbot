@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     env::VarError,
     ffi::{OsStr, OsString},
+    path::Path,
 };
 
 use mockable::MockEnv;
@@ -76,7 +77,11 @@ fn route_with_flags(flags: &str) -> VerificationRoute {
 fn child_command_selects_the_route_and_leaves_inherited_context_intact() {
     let route = route_with_flags("verification-flags");
     let command = route
-        .child_command(&compatibility_executables(), "crate_name::module::a_test")
+        .child_command(
+            &compatibility_executables(),
+            "crate_name::module::a_test",
+            Path::new("/target/ui-verification/crate_name/module/a_test"),
+        )
         .expect("the test binary path should resolve");
     let set: HashMap<&OsStr, Option<&OsStr>> = command.get_envs().collect();
     for (key, expected) in [
@@ -84,6 +89,10 @@ fn child_command_selects_the_route_and_leaves_inherited_context_intact() {
         ("RUSTUP_TOOLCHAIN", "1.89.0"),
         ("CARGO", "/compatibility/cargo"),
         ("RUSTC", "/compatibility/rustc"),
+        (
+            "CARGO_TARGET_DIR",
+            "/target/ui-verification/crate_name/module/a_test",
+        ),
         (CHILD_MARKER, "1"),
     ] {
         assert_eq!(
